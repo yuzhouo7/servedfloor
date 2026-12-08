@@ -71,7 +71,12 @@ Kernel classes, de-skewed ms per pure-decode step, kernel durations only, mean o
 
 On this node the torch profiler (Kineto, CUDA activities only) slowed graph replay for both stacks to 1.4–2.5% of the unprofiled step rate (profiled-window steps/s over neighbouring unprofiled windows: stock 0.021 and 0.025, tuned 0.016 and 0.014). The host-side graph launch took about 50–330 ms instead of about 0.3 ms. On another node of the same type, on an earlier date, the stock stack ran at 97% of its unprofiled rate under the same profiler configuration, so the tuned kernels are not the cause; which difference between the two nodes, builds or dates is, was not isolated.
 
-Kernel durations are timed on the GPU and stay usable. Anything that contains waiting does not: collectives (they absorb cross-rank skew), the draft loop, host gaps and in-graph bubbles. Here is `servedfloor diff` on the B1 trace slices:
+Kernel durations are timed on the GPU. Whether they stay usable when the GPU sits idle most of the time (a lower clock would lengthen every kernel) was checked two ways:
+
+- **Inside a graph replay the stall is a few long pauses, not slow kernels.** More than 99% of graph kernels start back to back; 0.4% start after a pause of more than 1 ms. The first kernel after a pause runs 1.19–1.37× the median of the same kernel started back to back, the kernels after it are back within a few percent by the second or third, and the extra time is at most 0.7% of any class, against class changes of 22–47% ([`examples/case-study/idle_check.py`](../examples/case-study/idle_check.py) on the slices).
+- **The stock B1 classes are no higher than in a window that did not stall.** The bundled census was profiled at 97% of its unprofiled rate (earlier vLLM 0.33 build, another node): `moe` 11.01 against 11.05 ms, `gemm` 8.00 against 8.47 ms, `attention` 3.33 against 3.57 ms.
+
+A clock lowered evenly for the whole window would pass the first check; the second argues against it, across builds. Anything that contains waiting is not usable: collectives (they absorb cross-rank skew), the draft loop, host gaps and in-graph bubbles. Here is `servedfloor diff` on the B1 trace slices:
 
 ```text
 servedfloor diff: base (8r, 14 steps) -> cand (8r, 13 steps)
@@ -96,6 +101,7 @@ Read on these traces:
 - **Ignore** the `comm`, `draft`, `host_gap` and `in_graph_bubble` lines and the "de-skewed step" total (1,929 ms where the unprofiled step is 34 ms). They are profiler artefacts.
 - **Ignore** the `% gain` column and "gap closed": both are relative to that total.
 - **Ignore** `comm` kernels in the kernel-delta list and in the `diagnose` ranking, for the same reason.
+- The kernel-delta list also counts launches inside the draft graphs, which the waterfall books under `draft`, so the rows of one class do not add up to that class's line: with `--top 1000` the B1 `other` rows sum to +1.45 ms against +1.05 ms in the waterfall.
 
 This is the rule already in [method.md](method.md#assumptions-and-limitations) and [diagnose.md](diagnose.md#1-capture): never use a profiled window's wall or step time. This case adds that the size of the stall varies by node, and that it reaches every line that includes a wait, not only the total.
 
@@ -129,6 +135,8 @@ servedfloor check --device mi308x examples/case-study/*.json
 servedfloor diff --model glm53 --scenario rocm_stock --cand-scenario rocm_tuned --device mi308x --tp 8 --batch 1 --rows 6 --ctx 8192 case-study-traces/glm53-mi308x-stock-b1 case-study-traces/glm53-mi308x-tuned-b1
 
 servedfloor diagnose --model glm53 --scenario rocm_stock --device mi308x --tp 8 --batch 1 --rows 6 --ctx 8192 case-study-traces/glm53-mi308x-stock-b1
+
+python3 examples/case-study/idle_check.py case-study-traces/glm53-mi308x-*
 ```
 
 For C8, use `--batch 8` and the `-c8` folders. Each slice is 40 s of one window (11–14 pure-decode steps), so its class numbers differ slightly from the full-window table: the slice deltas are moe -5.21, gemm -2.60, attention -1.32, other +1.05 at B1 and moe -4.03, gemm -2.74, attention -1.58, other +0.33 at C8. The largest difference in a class value is tuned C8 `moe`, 13.83 ms in the slice against 14.07 ms over the full window.
