@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.1.1] - Unreleased
+
+### Changed
+
+- README leads with a reproducible `servedfloor check` of the bundled GLM-5.3 kernel-class census: what the class table shows that the total hides, what not to chase, and which inputs are not independent of it.
+
 ## [0.1.0] - 2026-12-08
 
 First public release.

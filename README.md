@@ -2,14 +2,30 @@
 
 [![ci](https://github.com/yuzhouo7/servedfloor/actions/workflows/ci.yml/badge.svg)](https://github.com/yuzhouo7/servedfloor/actions/workflows/ci.yml)
 
-How far is one LLM decode or prefill step from the hardware? servedfloor gives two numbers per step and GPU rank: a **roofline bound** (bytes the step must read ÷ measured bandwidth, or FLOPs ÷ measured peak) and a **kernel-level estimate** (every kernel priced from measured times, launches included). Bytes come from the checkpoint's safetensors headers in the formats the engine actually serves. It ships one measured AMD Instinct MI308X profile and a collector that measures your own GPU on ROCm or CUDA.
-
-![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
+Where does a served LLM step lose time, and which of those milliseconds are worth chasing? servedfloor prices one decode or prefill step per GPU rank twice: a **roofline bound** (bytes the step must read ÷ measured bandwidth, or FLOPs ÷ measured peak) and a **kernel-level estimate** (every kernel priced from measured times, launches included), then lines both up with a profiled step class by class. Bytes come from the checkpoint's safetensors headers in the formats the engine actually serves. It ships one measured AMD Instinct MI308X profile and a collector that measures your own GPU on ROCm or CUDA.
 
 ```bash
-pip install git+https://github.com/yuzhouo7/servedfloor
-servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 8 --ctx 8192
+git clone https://github.com/yuzhouo7/servedfloor && cd servedfloor && pip install .
+servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json
 ```
+
+```text
+GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round
+  roofline 4.00 ms | kernel est 28.19 ms | measured kernels 35.32 ms | measured step 33.84 ms | measured/model 1.20 | roofline gap 8.45
+  class      calls model calls meas    est ms  meas ms meas/model
+  attention          219        265      3.98     3.59       0.90
+  comm               156        158      1.46     2.16       1.47
+  draft              216        239      2.91     5.00       1.72
+  gemm               514        514     11.04     8.47       0.77  BELOW_ESTIMATE: bytes, routing or ceiling overstated
+  moe                 75         75      6.83    11.05       1.62
+  other              849        849      1.97     5.05       2.56
+```
+
+- **The total hides the story.** The step is 1.20× the estimate, but GEMMs run *faster* than their cold micro-benchmarks (0.77×, warm in a graph) while routed MoE (1.62×, +4.2 ms), small kernels (2.56×, +3.1 ms) and the draft passes (1.72×, +2.1 ms) run slower. Those three are where the next milliseconds are.
+- **And what not to chase.** All-reduce is 2.2 ms of a 33.8 ms step; a faster collective library cannot buy much here. The roofline bound (4.0 ms) is 8× away: at B1 this step is bound by kernel count and per-kernel efficiency, not bandwidth.
+- **Not an independent test.** This model's kernel counts were calibrated from this same trace, and the MI308X MoE and attention tables were measured at its shapes; the read bandwidth (4,924 GB/s) is a marginal rate fitted to serving decode, not what every kernel reaches (the stream micro-benchmark reads 3,124 GB/s). [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) says which rows are independent.
+
+![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
 It does not predict tokens per second and does not simulate scheduling, queueing or prefill interference; for serving-level throughput use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
 
@@ -17,8 +33,8 @@ It does not predict tokens per second and does not simulate scheduling, queueing
 
 | Command | What it does |
 |---|---|
-| `servedfloor decode` / `prefill` | Roofline bound and kernel-level estimate for a decode step or chunked prefill |
-| `servedfloor validate` / `check` | Both numbers next to measured steps, class by class (`validate` reproduces the figure above from a clone; the cases are not in the wheel) |
+| `servedfloor decode` / `prefill` | Roofline bound and kernel-level estimate for a decode step or chunked prefill, e.g. `servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 8 --ctx 8192` |
+| `servedfloor check` / `validate` | Both numbers next to one measured step or every bundled case, class by class (`validate` reproduces the figure from a clone; the cases are not in the wheel) |
 | `servedfloor diagnose` / `diff` | Where a profiled serving step loses time against the roofline, and what an optimisation saved ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md)) |
 | `servedfloor-collect` | Measure a GPU node: read bandwidth, GEMMs, MoE, attention, minimum kernel time, all-reduce ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md)) |
 | `servedfloor selfcheck`, `kernel`, `device`, `inventory` | Interpolation error, per-kernel binding, profile building, safetensors byte inventory |
@@ -37,4 +53,4 @@ It does not predict tokens per second and does not simulate scheduling, queueing
 
 ## Status
 
-0.1.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
+0.1.1, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
