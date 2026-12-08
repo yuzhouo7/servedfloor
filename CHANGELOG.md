@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.1.4] - 2026-12-08
+
+### Fixed
+
+- `diagnose` and `diff` class AITER `fused_attn_*` kernels as `attention`; they were `other`, which shifted time between the two classes and misdirected the attention entries of the ranking. The case-study traces contain no such kernel, so its numbers are unchanged.
+- `diagnose` and `diff` with `--model` but no `--device` now say on stderr that they price against the bundled `mi308x` profile, instead of assuming it silently.
+
+### Added
+
+- `pip install servedfloor[collect]` declares PyTorch for `servedfloor-collect`. pip installs its default PyTorch build when none is present; on ROCm install your PyTorch first ([collect.md](docs/collect.md)).
+- Case study: a check that the profiler stall does not lengthen the kernel durations it relies on ([`examples/case-study/idle_check.py`](examples/case-study/idle_check.py): more than 99% of graph kernels start back to back, the pauses add at most 0.7% to any class; the stock B1 classes are no higher than in the unstalled census), and a note that `diff`'s kernel-delta rows include draft-graph launches, so one class's rows do not sum to its waterfall line.
+
 ## [0.1.3] - 2026-12-08
 
 ### Added
