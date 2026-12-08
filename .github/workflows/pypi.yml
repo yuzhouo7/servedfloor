@@ -1,0 +1,39 @@
+name: pypi
+
+# Uploads the wheel and sdist of a GitHub Release to PyPI, byte for byte the files attached to that release.
+# Runs after the release workflow succeeds, or by hand for an existing tag (Actions -> pypi -> Run workflow).
+# Authentication is PyPI Trusted Publishing: no token is stored in this repository.
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload, e.g. v0.1.4"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/servedfloor/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the release's wheel and sdist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.whl' -p '*.tar.gz' -D dist
+          ls -l dist
+          test "$(ls dist | wc -l)" = 2
+      - uses: pypa/gh-action-pypi-publish@release/v1
