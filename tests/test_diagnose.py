@@ -212,6 +212,31 @@ class DiagnoseUnitTests(unittest.TestCase):
             statuses = {k["kernel"]: k["status"] for k in diff["top_kernel_deltas"]}
             self.assertEqual(statuses.get("aiter::dynamic_per_group_scaled_quant_kernel"), "ELIMINATED")
             self.assertIn("per-component ablation waterfall", buf.getvalue())
+            self.assertFalse(diff["summary"]["profiler_dominated"])
+            self.assertTrue(any(w["share_of_gain_pct"] is not None for w in diff["waterfall"]))
+
+    def test_diff_profiler_dominated_drops_shares(self):
+        """When host gaps dominate the step (a stalled profiler), % gain and gap closed are withheld."""
+        with tempfile.TemporaryDirectory() as d:
+            dirs = {side: Path(d) / side for side in ("base", "cand")}
+            for side, mono in (("base", 300.0), ("cand", 200.0)):
+                dirs[side].mkdir()
+                for r in (0, 1):
+                    tr = _make_trace(r, ar_dur_us=100.0, mono_dur_us=mono, host_gap_us=80_000.0)
+                    (dirs[side] / f"tp{r}_rank{r}.pt.trace.json.gz").write_bytes(gzip.compress(json.dumps(tr).encode()))
+            diff = D.diff_traces([dirs["base"]], [dirs["cand"]], model=sf.Model("glm53"), device=sf.load_device("mi308x"),
+                                 tp=8, batch=8, rows=6, ctx=8192)
+            s = diff["summary"]
+            self.assertTrue(s["profiler_dominated"])
+            self.assertGreater(min(s["waiting_share"].values()), 0.5)
+            self.assertIsNone(s["gap_closed_pct"])
+            self.assertTrue(all(w["share_of_gain_pct"] is None for w in diff["waterfall"]))
+            att = {w["component"]: w for w in diff["waterfall"]}["attention"]
+            self.assertAlmostEqual(att["delta_ms"], -0.2, places=2)  # class deltas are still reported
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                D.print_diff_report(diff)
+            self.assertIn("profiler stalled graph replay", buf.getvalue())
 
     def test_diagnose_efficiency_and_bmm_scenario(self):
         dev = core.load_device("mi308x")

@@ -29,7 +29,7 @@ What it does:
 - Per class: roofline efficiency (`roofline_eff_pct`), achieved bandwidth (`achieved_gbps`), and a gap waterfall from the de-skewed step down to the irreducible floor (the roofline bound plus the de-skewed collective time), with the launch-floor and cross-rank-skew shares as separate buckets.
 - `--pmc FILE` adds a rocprofv3 counter summary (JSON, JSONL or CSV) per kernel family.
 
-`diff` aligns the two traces the same way and reports the time saved per class and per kernel family, marked `WIN`, `REGRESSION`, `ELIMINATED` (gone in the candidate) or `NEW`.
+`diff` aligns the two traces the same way and reports the time saved per class and per kernel family, marked `WIN`, `REGRESSION`, `ELIMINATED` (gone in the candidate) or `NEW`. When host gaps and in-graph bubbles are more than half of either de-skewed step, the profiler has stalled graph replay: `diff` says so and withholds `% gain` and "gap closed", which would be shares of the stall; the per-class `delta ms` still holds ([case study](case-study-glm53-mi308x.md#the-profiler-lesson)). The kernel-delta list includes launches inside draft graphs, which the waterfall books under `draft`.
 
 ## 4. Numbers to take back into a model spec
 

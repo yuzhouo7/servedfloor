@@ -23,6 +23,9 @@ from . import core
 RANK_RE = re.compile(r"(?:^|[/_.-])rank(\d+)(?:$|[/_.-])", re.I)
 TP_RE = re.compile(r"(?:^|[/_.-])tp(\d+)(?:$|[/_.-])", re.I)
 
+# diff: above this share of host gaps + in-graph bubbles in the de-skewed step, the total is the profiler, not the kernels.
+WAITING_DOMINATED = 0.5
+
 # Kernel classification rules (first match wins).
 _COMM_RE = re.compile(
     r"allreduce|all_reduce|allgather|all_gather|reducescatter|reduce_scatter|alltoall|all_to_all|"
@@ -859,8 +862,14 @@ def diff_traces(
     bref = base.get("model_reference")
     cref = cand.get("model_reference")
     roof_plus_ar = bref["roofline_plus_comm_ms"] if bref else None
+    # A profiler that stalls graph replay turns most of the de-skewed step into host gaps and in-graph bubbles. The
+    # total then measures the stall, not the kernels, and shares of its change are meaningless.
+    waiting_share = {side: (ss["min_rank_host_gap_ms"] + ss["in_graph_bubble_ms"]) / ss["deskewed_step_ms"]
+                     if ss["deskewed_step_ms"] > 0 else 0.0 for side, ss in (("base", bs), ("cand", cs))}
+    profiler_dominated = max(waiting_share.values()) > WAITING_DOMINATED
+    shares = saved_ms > 1e-6 and not profiler_dominated
     gap_closed_pct = None
-    if roof_plus_ar is not None and base_ms > roof_plus_ar:
+    if roof_plus_ar is not None and base_ms > roof_plus_ar and not profiler_dominated:
         gap_closed_pct = round(100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar), 1)
 
     b_cls = {c["class"]: c for c in base["classes"]}
@@ -877,7 +886,7 @@ def diff_traces(
             "base_ms": round(bm, 3),
             "cand_ms": round(cm, 3),
             "delta_ms": dm,
-            "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if abs(saved_ms) > 1e-6 else None,
+            "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if shares else None,
         })
     for comp, key in (("host_gap", "min_rank_host_gap_ms"), ("in_graph_bubble", "in_graph_bubble_ms")):
         bm, cm = bs[key], cs[key]
@@ -888,7 +897,7 @@ def diff_traces(
                 "base_ms": round(bm, 3),
                 "cand_ms": round(cm, 3),
                 "delta_ms": dm,
-                "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if abs(saved_ms) > 1e-6 else None,
+                "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if shares else None,
             })
 
     b_kerns = {k["kernel"]: k for k in base.get("all_kernels", base["top_bottlenecks"])}
@@ -929,6 +938,8 @@ def diff_traces(
             "speedup_pct": speedup_pct,
             "roofline_plus_comm_ms": roof_plus_ar,
             "gap_closed_pct": gap_closed_pct,
+            "waiting_share": {k: round(v, 3) for k, v in waiting_share.items()},
+            "profiler_dominated": profiler_dominated,
         },
         "waterfall": waterfall,
         "top_kernel_deltas": kernel_deltas[:top_n],
@@ -946,6 +957,11 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
     if s["roofline_plus_comm_ms"] is not None and s["gap_closed_pct"] is not None:
         line += f" | roofline+AR {s['roofline_plus_comm_ms']:.2f} ms | gap closed {s['gap_closed_pct']:.1f}%"
     print(line)
+    if s.get("profiler_dominated"):
+        w = s["waiting_share"]
+        print(f"  note: host gaps and in-graph bubbles are {w['base']:.0%} (base) and {w['cand']:.0%} (cand) of the "
+              "de-skewed step: the profiler stalled graph replay. Compare kernel-class delta ms only; the step total, "
+              "% gain and gap closed are not meaningful")
     if bref:
         print(f"  model: {bref['model']} on {bref['device']} {bref['layout']} B={bref['batch']} rows={bref['rows']} ctx={bref['ctx']}")
 

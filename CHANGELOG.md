@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Throughput validation cases (`"kind": "throughput"`): nine closed-loop benchmark arms from seven sessions, 40 held-out cells (GLM-5.3 TP8 MTP5 and DeepSeek-V4.1-Flash TP4/EP4 on MI308X, 8K–107K input, C1–C10); `validate` scores them: median error 3.6%, max 14.9%.
 - Validation case `glm53-cold8k-prefill` (C1 TTFT of a cold 8K prompt), the prefill calibration for the GLM-5.3 throughput cases.
 
+### Fixed
+
+- `diff` no longer prints `% gain` and "gap closed" when host gaps and in-graph bubbles are more than half of either de-skewed step (a profiler that stalled graph replay); it says so instead. Shares of such a total had meaningless signs (−291% for a 5 ms MoE saving in the case study). JSON adds `summary.waiting_share` and `summary.profiler_dominated`.
+
 ## [0.1.4] - 2026-12-08
 
 ### Fixed

@@ -80,26 +80,27 @@ A clock lowered evenly for the whole window would pass the first check; the seco
 
 ```text
 servedfloor diff: base (8r, 14 steps) -> cand (8r, 13 steps)
-  de-skewed step: 1928.88 -> 1930.67 ms (+1.79 ms, -0.09%) | roofline+AR 6.19 ms | gap closed -0.1%
+  de-skewed step: 1928.88 -> 1930.67 ms (+1.79 ms, -0.09%)
+  note: host gaps and in-graph bubbles are 97% (base) and 97% (cand) of the de-skewed step: the profiler stalled graph replay. Compare kernel-class delta ms only; the step total, % gain and gap closed are not meaningful
   model: GLM-5.3 on mi308x TP8/EP1 B=1 rows=6 ctx=8192
 
 per-component ablation waterfall (de-skewed ms/step):
   component          base ms   cand ms  delta ms   % gain
-  moe                  10.98      5.77     -5.21  -291.0%
-  gemm                  7.99      5.39     -2.60  -145.3%
-  attention             3.30      1.98     -1.32   -73.6%
-  comm                 22.78     21.88     -0.91   -50.8%
-  other                 3.93      4.97     +1.05   +58.5%
-  draft                29.59     72.68    +43.09 +2408.6%
-  host_gap             68.89     15.88    -53.01 -2963.3%
-  in_graph_bubble    1795.75   1862.97    +67.22 +3757.4%
+  moe                  10.98      5.77     -5.21        -
+  gemm                  7.99      5.39     -2.60        -
+  attention             3.30      1.98     -1.32        -
+  comm                 22.78     21.88     -0.91        -
+  other                 3.93      4.97     +1.05        -
+  draft                29.59     72.68    +43.09        -
+  host_gap             68.89     15.88    -53.01        -
+  in_graph_bubble    1795.75   1862.97    +67.22        -
 ```
 
 Read on these traces:
 
 - **Use** the `base ms`, `cand ms` and `delta ms` columns of `moe`, `gemm`, `attention` and `other`, and the kernel-delta list for kernels of those classes.
 - **Ignore** the `comm`, `draft`, `host_gap` and `in_graph_bubble` lines and the "de-skewed step" total (1,929 ms where the unprofiled step is 34 ms). They are profiler artefacts.
-- **Ignore** the `% gain` column and "gap closed": both are relative to that total.
+- From 0.2.0 `diff` detects this (host gaps and in-graph bubbles over half the step) and withholds `% gain` and "gap closed", which are relative to that total; 0.1.x printed them with meaningless signs.
 - **Ignore** `comm` kernels in the kernel-delta list and in the `diagnose` ranking, for the same reason.
 - The kernel-delta list also counts launches inside the draft graphs, which the waterfall books under `draft`, so the rows of one class do not add up to that class's line: with `--top 1000` the B1 `other` rows sum to +1.45 ms against +1.05 ms in the waterfall.
 
