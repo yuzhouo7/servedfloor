@@ -96,8 +96,10 @@ class Validate(unittest.TestCase):
         cls.res = sf.validate_cases(sorted(CASES.glob("*.json")), DEVICE)
 
     def test_runs_every_case(self):
-        self.assertEqual({r["case"] for r in self.res["cases"]}, {p.stem for p in CASES.glob("*.json")})
-        self.assertEqual(len(self.res["cases"]), 15)
+        ran = {r["case"] for r in self.res["cases"]} | {t["case"] for t in self.res["throughput"]}
+        self.assertEqual(ran, {p.stem for p in CASES.glob("*.json")})
+        self.assertEqual(len(self.res["cases"]), 16)
+        self.assertEqual(len(self.res["throughput"]), 9)
         self.assertEqual(self.res["devices"], ["a30", "mi308x"])
 
     def test_case_names_its_own_device(self):
@@ -127,9 +129,10 @@ class Validate(unittest.TestCase):
         rows = [r for r in self.res["cases"] if r["device"] == "mi308x"]
         self.assertEqual({r["phase"] for r in rows}, {"decode", "prefill"})
         pre = [r for r in rows if r["phase"] == "prefill"]
-        self.assertEqual(len(pre), 1)
-        self.assertEqual((pre[0]["ctx"], pre[0]["batch"]), (131072, None))
-        self.assertAlmostEqual(pre[0]["measured_ms"] / 1e3, 36.6, delta=0.1)
+        self.assertEqual(sorted(r["ctx"] for r in pre), [8192, 131072])
+        big = next(r for r in pre if r["ctx"] == 131072)
+        self.assertIsNone(big["batch"])
+        self.assertAlmostEqual(big["measured_ms"] / 1e3, 36.6, delta=0.1)
         decode_models = {r["model"] for r in rows if r["phase"] == "decode"}
         self.assertEqual(len(decode_models), 3)  # GLM-5.3 and DeepSeek-V4.1-Flash in two scenarios
 

@@ -30,6 +30,18 @@ Kernel durations from a profiled window are fine for per-class time; the profile
 
 `"kind": "prefill"` with `layout` = `tp`, `ep`, `new`, `cached`, `chunk` and `measured_ttft_s`. The output has the per-class kernel-level estimate summed over chunks and the measured-to-model ratio for the total; per-class prefill measurements are not compared yet.
 
+## Throughput cases
+
+`"kind": "throughput"`: one closed-loop client benchmark, scored by `servedfloor validate` ([throughput.md](throughput.md)).
+
+| Key | Meaning |
+|---|---|
+| `model`, `scenario`, `device`, `label`, `measured_basis`, `measured_note` | As above. |
+| `layout` | `tp`, `ep`, `rows`, `chunk` (max-num-batched-tokens). |
+| `calibrate_from` | Names (file stems, in the same directory) of the decode and prefill cases that give the ratios. A case may not name itself. |
+| `calibrate_cells` | Optional labels of this case's own cells used as benchmark calibration (they fit the prefill ratio, or one ratio, and are not scored). |
+| `cells` | One per measured cell: `label`, `concurrency`, `input`, `cached`, `output`, `yield` (1 + accepted / drafts over the same window), `output_tok_s` (total output tokens ÷ wall time); optional `tpot_ms_p50`, `ttft_s_p50`, `e2e_s_p50`, `requests`, `wall_s`, `engine_steps`, `drafts`, `known_outlier` (text). |
+
 ## Kernel records (`servedfloor kernel`)
 
 JSON lines, one per kernel: `kernel` (name), `us` (duration), `bytes` (bytes moved, e.g. from hardware counters), `flops`, and `dtype` (`bf16`, `fp8`, `a16w4`, `a8w4` or a peak family of the device). See [`examples/kernels.jsonl`](../examples/kernels.jsonl).

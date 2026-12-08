@@ -31,13 +31,14 @@ A worked case of the same reading, end to end: [one ROCm optimisation of this mo
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
-It does not predict tokens per second and does not simulate scheduling, queueing or prefill interference; for serving-level throughput use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
+It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload (held-out GLM-5.3 benchmarks on MI308X: median error 3.6%, max 14.9%; [details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)); uncalibrated it is not a prediction. For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `servedfloor decode` / `prefill` | Roofline bound and kernel-level estimate for a decode step or chunked prefill, e.g. `servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 8 --ctx 8192` |
+| `servedfloor throughput` | Closed-loop output tok/s, E2E and TPOT interval for C requests of fixed input/output length, calibrated from measured steps on your stack ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)) |
 | `servedfloor check` / `validate` | Both numbers next to one measured step or every bundled case, class by class (`validate` reproduces the figure from a clone; the cases are not in the wheel) |
 | `servedfloor diagnose` / `diff` | Where a profiled serving step loses time against the roofline, and what an optimisation saved ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md)) |
 | `servedfloor-collect` | Measure a GPU node: read bandwidth, GEMMs, MoE, attention, minimum kernel time, all-reduce ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md)) |
@@ -53,7 +54,7 @@ It does not predict tokens per second and does not simulate scheduling, queueing
 
 ## Documentation
 
-[Method and limitations](https://github.com/yuzhouo7/servedfloor/blob/main/docs/method.md) · [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) · [Collector](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md) · [Trace diagnosis](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md) · [Case study: GLM-5.3 on MI308X, stock vs tuned](https://github.com/yuzhouo7/servedfloor/blob/main/docs/case-study-glm53-mi308x.md) · [Model TOML](https://github.com/yuzhouo7/servedfloor/blob/main/docs/model-spec.md) · [Bundled data](https://github.com/yuzhouo7/servedfloor/blob/main/docs/bundled-data.md) · [Measurement records](https://github.com/yuzhouo7/servedfloor/blob/main/docs/measurement-records.md) · [Related work](https://github.com/yuzhouo7/servedfloor/blob/main/docs/related-work.md)
+[Method and limitations](https://github.com/yuzhouo7/servedfloor/blob/main/docs/method.md) · [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) · [Throughput](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md) · [Collector](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md) · [Trace diagnosis](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md) · [Case study: GLM-5.3 on MI308X, stock vs tuned](https://github.com/yuzhouo7/servedfloor/blob/main/docs/case-study-glm53-mi308x.md) · [Model TOML](https://github.com/yuzhouo7/servedfloor/blob/main/docs/model-spec.md) · [Bundled data](https://github.com/yuzhouo7/servedfloor/blob/main/docs/bundled-data.md) · [Measurement records](https://github.com/yuzhouo7/servedfloor/blob/main/docs/measurement-records.md) · [Related work](https://github.com/yuzhouo7/servedfloor/blob/main/docs/related-work.md)
 
 ## Status
 

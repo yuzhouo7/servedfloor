@@ -1,0 +1,69 @@
+{
+ "kind": "throughput",
+ "model": "glm53",
+ "label": "GLM-5.3 TP8 MTP5, vLLM 0.34 (pre-release) ROCm, stock path: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8, fixed yield, run A",
+ "measured_basis": "client output tok/s, closed loop, unprofiled",
+ "measured_note": "closed-loop client benchmark: synthetic token prompts of the stated input length, exactly `output` tokens per request, `requests` requests at `concurrency` in flight; output tok/s = total output tokens / wall time; yield = 1 + accepted / drafts from the engine's speculative-decoding counters over the same window; max-num-batched-tokens 8192; unprofiled; acceptance fixed at 3.48 by the engine's synthetic-acceptance setting",
+ "layout": {
+  "tp": 8,
+  "ep": 1,
+  "rows": 6,
+  "chunk": 8192
+ },
+ "calibrate_from": [
+  "glm53-hot8k-b1-stepfit",
+  "glm53-hot8k-b4-stepfit",
+  "glm53-hot8k-b8-stepfit",
+  "glm53-cold8k-prefill"
+ ],
+ "cells": [
+  {
+   "label": "cold8k-c8",
+   "concurrency": 8,
+   "input": 8192,
+   "cached": 0,
+   "output": 1024,
+   "yield": 3.476,
+   "output_tok_s": 314.9,
+   "tpot_ms_p50": 20.81,
+   "ttft_s_p50": 4.631,
+   "e2e_s_p50": 26.1,
+   "requests": 64,
+   "wall_s": 208.1,
+   "engine_steps": 2403,
+   "drafts": 18862
+  },
+  {
+   "label": "hot50k-c8",
+   "concurrency": 8,
+   "input": 53763,
+   "cached": 49984,
+   "output": 1024,
+   "yield": 3.472,
+   "output_tok_s": 348.4,
+   "tpot_ms_p50": 20.57,
+   "ttft_s_p50": 2.425,
+   "e2e_s_p50": 23.08,
+   "requests": 64,
+   "wall_s": 188.1,
+   "engine_steps": 2397,
+   "drafts": 18879
+  },
+  {
+   "label": "hot100k-c8",
+   "concurrency": 8,
+   "input": 107527,
+   "cached": 99968,
+   "output": 1024,
+   "yield": 3.485,
+   "output_tok_s": 232.0,
+   "tpot_ms_p50": 29.86,
+   "ttft_s_p50": 4.731,
+   "e2e_s_p50": 35.26,
+   "requests": 64,
+   "wall_s": 282.4,
+   "engine_steps": 2389,
+   "drafts": 18812
+  }
+ ]
+}

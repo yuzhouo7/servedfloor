@@ -58,5 +58,6 @@ select = ["E", "F", "W", "B", "I"]
 ignore = ["E501", "B905"]
 
 [tool.ruff.lint.per-file-ignores]
-# benchmark closures are defined and called within the same loop iteration
+# closures (benchmarks, ratio solvers) are defined and called within the same loop iteration
 "servedfloor/collect.py" = ["B023"]
+"servedfloor/throughput.py" = ["B023"]

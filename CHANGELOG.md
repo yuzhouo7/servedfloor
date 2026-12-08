@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- `servedfloor throughput`: closed-loop output tok/s, mean E2E and a TPOT interval for C requests of fixed input / cached / output length, from the kernel-level estimate and ratios measured on the user's stack (decode step per batch, prefill TTFT, or one benchmark cell). Calibration tiers print a ±15% / ±30% / −30…+20% interval; without calibration the number is labelled at-estimate, not a prediction. `--yield` is required with speculative decoding.
+- Throughput validation cases (`"kind": "throughput"`): nine closed-loop benchmark arms from seven sessions, 40 held-out cells (GLM-5.3 TP8 MTP5 and DeepSeek-V4.1-Flash TP4/EP4 on MI308X, 8K–107K input, C1–C10); `validate` scores them: median error 3.6%, max 14.9%.
+- Validation case `glm53-cold8k-prefill` (C1 TTFT of a cold 8K prompt), the prefill calibration for the GLM-5.3 throughput cases.
+
 ## [0.1.4] - 2026-12-08
 
 ### Fixed

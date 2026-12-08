@@ -1,0 +1,101 @@
+{
+ "kind": "throughput",
+ "model": "glm53",
+ "label": "GLM-5.3 TP8 MTP5, vLLM 0.34 (pre-release) ROCm, stock path: 8K in / 1K out, cold and hot (7,616 cached), C1/C4/C8, run A",
+ "measured_basis": "client output tok/s, closed loop, unprofiled",
+ "measured_note": "closed-loop client benchmark: chat completions whose prompt is random-word text fitted to the stated input length, exactly `output` tokens per request, `requests` requests at `concurrency` in flight; output tok/s = total output tokens / wall time; yield = 1 + accepted / drafts from the engine's speculative-decoding counters over the same window; max-num-batched-tokens 8192; unprofiled; client sampling temperature 0 (real acceptance); the cold C1 cell is the prefill calibration case glm53-cold8k-prefill and is omitted",
+ "layout": {
+  "tp": 8,
+  "ep": 1,
+  "rows": 6,
+  "chunk": 8192
+ },
+ "calibrate_from": [
+  "glm53-hot8k-b1-stepfit",
+  "glm53-hot8k-b4-stepfit",
+  "glm53-hot8k-b8-stepfit",
+  "glm53-cold8k-prefill"
+ ],
+ "cells": [
+  {
+   "label": "cold8k-c4",
+   "concurrency": 4,
+   "input": 8192,
+   "cached": 0,
+   "output": 1024,
+   "yield": 3.659,
+   "output_tok_s": 238.5,
+   "tpot_ms_p50": 14.19,
+   "ttft_s_p50": 1.766,
+   "e2e_s_p50": 17.2,
+   "requests": 12,
+   "wall_s": 51.5,
+   "engine_steps": 877,
+   "drafts": 3363
+  },
+  {
+   "label": "cold8k-c8",
+   "concurrency": 8,
+   "input": 8192,
+   "cached": 0,
+   "output": 1024,
+   "yield": 3.411,
+   "output_tok_s": 297.8,
+   "tpot_ms_p50": 21.55,
+   "ttft_s_p50": 1.826,
+   "e2e_s_p50": 26.02,
+   "requests": 24,
+   "wall_s": 82.5,
+   "engine_steps": 960,
+   "drafts": 7215
+  },
+  {
+   "label": "hot8k-c1",
+   "concurrency": 1,
+   "input": 8192,
+   "cached": 7616,
+   "output": 1024,
+   "yield": 3.295,
+   "output_tok_s": 101.0,
+   "tpot_ms_p50": 9.45,
+   "ttft_s_p50": 0.258,
+   "e2e_s_p50": 9.92,
+   "requests": 6,
+   "wall_s": 60.8,
+   "engine_steps": 1872,
+   "drafts": 1866
+  },
+  {
+   "label": "hot8k-c4",
+   "concurrency": 4,
+   "input": 8192,
+   "cached": 7616,
+   "output": 1024,
+   "yield": 3.379,
+   "output_tok_s": 314.6,
+   "tpot_ms_p50": 10.59,
+   "ttft_s_p50": 0.307,
+   "e2e_s_p50": 11.2,
+   "requests": 12,
+   "wall_s": 39.1,
+   "engine_steps": 1005,
+   "drafts": 3637
+  },
+  {
+   "label": "hot8k-c8",
+   "concurrency": 8,
+   "input": 8192,
+   "cached": 7616,
+   "output": 1024,
+   "yield": 3.421,
+   "output_tok_s": 479.2,
+   "tpot_ms_p50": 14.33,
+   "ttft_s_p50": 0.328,
+   "e2e_s_p50": 15.01,
+   "requests": 24,
+   "wall_s": 51.3,
+   "engine_steps": 1028,
+   "drafts": 7190
+  }
+ ]
+}

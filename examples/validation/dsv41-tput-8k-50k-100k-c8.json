@@ -1,0 +1,70 @@
+{
+ "kind": "throughput",
+ "model": "dsv41",
+ "scenario": "fp8_attention_mono",
+ "label": "DeepSeek-V4.1-Flash TP4/EP4 DSpark5, FP8 attention, fused (mono) attention path, vLLM 0.34 (pre-release) ROCm: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8",
+ "measured_basis": "client output tok/s, closed loop, unprofiled",
+ "measured_note": "closed-loop client benchmark: synthetic token prompts of the stated input length, exactly `output` tokens per request, `requests` requests at `concurrency` in flight; output tok/s = total output tokens / wall time; yield = 1 + accepted / drafts from the engine's speculative-decoding counters over the same window; max-num-batched-tokens 8192; unprofiled; real acceptance; no prefill TTFT case exists for this stack, so the cold 8K cell fits the prefill ratio and is not scored; the decode calibration case is device-event step time, not the engine's wall step, so the fitted prefill ratio also absorbs the host gap between steps",
+ "layout": {
+  "tp": 4,
+  "ep": 4,
+  "rows": 6,
+  "chunk": 8192
+ },
+ "calibrate_from": [
+  "dsv41-hot50k-b8-fp8attn"
+ ],
+ "calibrate_cells": [
+  "cold8k-c8"
+ ],
+ "cells": [
+  {
+   "label": "cold8k-c8",
+   "concurrency": 8,
+   "input": 8192,
+   "cached": 0,
+   "output": 1024,
+   "yield": 3.586,
+   "output_tok_s": 505.0,
+   "tpot_ms_p50": 14.21,
+   "ttft_s_p50": 0.726,
+   "e2e_s_p50": 15.52,
+   "requests": 64,
+   "wall_s": 129.8,
+   "engine_steps": 2503,
+   "drafts": 18298
+  },
+  {
+   "label": "hot50k-c8",
+   "concurrency": 8,
+   "input": 53763,
+   "cached": 49984,
+   "output": 1024,
+   "yield": 3.925,
+   "output_tok_s": 614.0,
+   "tpot_ms_p50": 11.38,
+   "ttft_s_p50": 0.422,
+   "e2e_s_p50": 12.58,
+   "requests": 64,
+   "wall_s": 106.7,
+   "engine_steps": 2237,
+   "drafts": 16711
+  },
+  {
+   "label": "hot100k-c8",
+   "concurrency": 8,
+   "input": 107527,
+   "cached": 99968,
+   "output": 1024,
+   "yield": 3.678,
+   "output_tok_s": 505.5,
+   "tpot_ms_p50": 13.52,
+   "ttft_s_p50": 0.693,
+   "e2e_s_p50": 14.67,
+   "requests": 64,
+   "wall_s": 129.6,
+   "engine_steps": 2334,
+   "drafts": 17838
+  }
+ ]
+}

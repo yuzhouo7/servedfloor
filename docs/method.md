@@ -7,7 +7,7 @@ Per GPU rank, for one decode step, prefill chunk or mixed chunked-prefill step:
 - **Roofline bound**: max(bytes ÷ read bandwidth, FLOPs ÷ GEMM peak). Bytes are the weights the step touches, taken from the safetensors headers and re-priced in the served format, split under TP/EP, plus KV and index rows, for the target pass and every draft pass. It is a lower bound only if its inputs are ceilings: the read bandwidth and peak are not exceeded by any kernel, and the bytes are not overstated (uniform routing overstates expert bytes). `--board` uses the nominal board bandwidth for a strict bound.
 - **Kernel-level estimate**: sum over kernels of max(bytes ÷ read bandwidth, FLOPs ÷ family peak, measured time for that family and shape, or the minimum kernel duration), plus measured all-reduce time and the declared host, activation and sampling floors. It is not a bound: cold micro-benchmark GEMMs can be slower than the same GEMMs in a warm graph.
 
-Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither number predicts tokens per second.
+Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither number predicts tokens per second on its own; [throughput.md](throughput.md) calibrates them into one.
 
 The bound grows with batch; the estimate adds the fixed per-kernel cost that dominates decode when a step is a thousand-plus small kernels.
 

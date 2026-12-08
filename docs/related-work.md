@@ -10,4 +10,4 @@
 
 What servedfloor adds: exact checkpoint bytes from the safetensors headers re-priced in the formats the engine serves, a class-by-class `check` and trace `diagnose` against a real serving trace, and measured AMD Instinct data: one bundled MI308X profile and a collector that runs on ROCm (and CUDA). Most of the tools above take any hardware's parameters, but none ships measured AMD Instinct ceilings. It does no scheduling or configuration search.
 
-For serving-level throughput (scheduling, queueing, prefill interference) use a simulator such as Vidur; servedfloor prices one step and stops there.
+For serving-level throughput under open-loop arrivals, queueing and variable lengths use a simulator such as Vidur; servedfloor prices one step and, calibrated, a closed-loop fixed-shape workload ([throughput.md](throughput.md)).

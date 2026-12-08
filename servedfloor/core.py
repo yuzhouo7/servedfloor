@@ -42,7 +42,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-__version__ = "0.1.4"
+__version__ = "0.2.0"
 # Peak used for a matmul, keyed by the format the kernel computes in.  On GPUs without native FP4 (e.g. gfx942),
 # "a16w4" (BF16 activations x MXFP4 weights) runs at the BF16 peak and "a8w4" at the FP8 peak.
 COMPUTE_FAMILY = {"bf16": "bf16", "fp8": "fp8", "a16w4": "bf16", "a8w4": "fp8"}
@@ -1664,14 +1664,21 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
 
     `device` is the default; a case that names its own `"device"` (bundled name or path) is run on that device.
     """
-    rows, classes, loaded = [], [], {}
+    rows, classes, loaded, tput = [], [], {}, []
+    cases = {}
     for path in sorted(paths):
         _need_file(path, "validation case")
-        case = json.loads(path.read_text(encoding="utf-8"))
+        cases[path] = json.loads(path.read_text(encoding="utf-8"))
+    siblings = {p.stem: c for p, c in cases.items()}
+    for path, case in cases.items():
         dname = case.get("device")
         if dname and dname not in loaded:
             loaded[dname] = load_device(dname)
         dev = loaded[dname] if dname else device
+        if case.get("kind") == "throughput":
+            from . import throughput as tp_mod
+            tput.append(tp_mod.validate_throughput(path, case, dev, siblings))
+            continue
         r = check_case(case, dev)
         lay = case["layout"]
         m = Model(case["model"], case.get("scenario"))
@@ -1687,7 +1694,12 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
         if not prefill and case.get("measured_classes"):
             classes += [{"case": path.stem} | x for x in r["classes"]
                         if x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]]
-    return {"device": device["name"], "devices": sorted({r["device"] for r in rows}), "cases": rows, "classes": classes}
+    out = {"device": device["name"], "devices": sorted({r["device"] for r in rows}), "cases": rows, "classes": classes}
+    if tput:
+        from . import throughput as tp_mod
+        out["throughput"] = tput
+        out["throughput_summary"] = tp_mod.throughput_summary(tput)
+    return out
 
 
 def _print_validate(res: dict) -> None:
@@ -1712,6 +1724,9 @@ def _print_validate(res: dict) -> None:
             ratio = "-" if x["measured_to_model"] is None else f"{x['measured_to_model']:.2f}"
             print(f"{x['case']:<26} {x['class']:<10} {x['model_calls']:>11.0f} {x['measured_calls']:>10.0f} "
                   f"{x['kernel_est_ms']:>8.2f} {x['measured_ms']:>8.2f} {ratio:>10}  {x['flag'].split(':')[0]}")
+    if res.get("throughput"):
+        from . import throughput as tp_mod
+        tp_mod.print_throughput_validation(res["throughput"])
 
 
 # ------------------------------------------------------------------------------------------------ kernel tag
@@ -1866,6 +1881,31 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--ar-us", type=float)
     pf.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
+    tq = sub.add_parser("throughput", help="closed-loop output tok/s, E2E and TPOT of a fixed-shape workload, "
+                                           "calibrated with measured cases (docs/throughput.md)")
+    tq.add_argument("--model", required=True)
+    tq.add_argument("--scenario")
+    tq.add_argument("--device", default=dev_default, required=dev_default is None)
+    tq.add_argument("--tp", type=int, default=8)
+    tq.add_argument("--ep", type=int, default=1)
+    tq.add_argument("--rows", type=int, default=1, help="token rows verified per request (1 + draft tokens)")
+    tq.add_argument("--concurrency", type=int, nargs="+", required=True, help="requests in flight (closed loop)")
+    tq.add_argument("--input", type=int, required=True, help="prompt tokens per request")
+    tq.add_argument("--cached", type=int, default=0, help="prompt tokens served from the prefix cache")
+    tq.add_argument("--output", type=int, required=True, help="output tokens per request")
+    tq.add_argument("--yield", dest="yield_", type=float,
+                    help="output tokens per request per verify step (1 + accepted / drafts); required with --rows > 1")
+    tq.add_argument("--yield-range", type=float, nargs=2, metavar=("LO", "HI"), help="widen the interval over this yield range")
+    tq.add_argument("--chunk", type=int, default=8192, help="tokens per prefill step (max-num-batched-tokens)")
+    tq.add_argument("--calibrate", type=Path, nargs="+", metavar="CASE",
+                    help="measured decode-step cases (decode ratio per batch) and prefill TTFT cases (prefill ratio)")
+    tq.add_argument("--decode-ratio", nargs="+", metavar="B:K", help="measured / estimated decode step at batch B")
+    tq.add_argument("--prefill-ratio", type=float, metavar="K", help="measured / estimated prefill time")
+    tq.add_argument("--bench", nargs="+", metavar="SPEC",
+                    help="measured benchmark cell c=,input=,cached=,output=,yield=,tok_s=: fits the prefill ratio "
+                         "(with decode ratios) or one ratio for both phases")
+    tq.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
+
     sc = sub.add_parser("selfcheck", help="leave-one-out error of the device's GEMM, MoE and attention interpolation")
     sc.add_argument("--device", default=dev_default, required=dev_default is None)
     sc.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
@@ -1981,6 +2021,9 @@ def _run(a: argparse.Namespace) -> int:
               "causal over cached + chunk/2 keys; an estimate, not a bound")
         if a.json:
             a.json.write_text(json.dumps({"model": a.model, "device": dev["name"], "runs": runs}, indent=2) + "\n", encoding="utf-8")
+    elif a.cmd == "throughput":
+        from . import throughput as tp_mod
+        return tp_mod.run_cli(a)
     elif a.cmd == "selfcheck":
         dev = load_device(a.device)
         res = gemm_selfcheck(dev)
