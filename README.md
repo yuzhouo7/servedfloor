@@ -9,6 +9,8 @@ git clone https://github.com/yuzhouo7/servedfloor && cd servedfloor && pip insta
 servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json
 ```
 
+`pip install servedfloor` installs the commands with the bundled device profiles and model specs; the example cases above come with a clone.
+
 ```text
 GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round
   roofline 4.00 ms | kernel est 28.19 ms | measured kernels 35.32 ms | measured step 33.84 ms | measured/model 1.20 | roofline gap 8.45
