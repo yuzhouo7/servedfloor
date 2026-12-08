@@ -36,7 +36,7 @@ _MOE_RE = re.compile(
 )
 _ATTN_RE = re.compile(
     r"mla_|kn_mla|flash_attn|paged_attention|mqa_logits|topKPerRow|top_k_per_row|"
-    r"sparse_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
+    r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )
 _GEMM_RE = re.compile(

@@ -31,6 +31,10 @@ Homepage = "https://github.com/yuzhouo7/servedfloor"
 Issues = "https://github.com/yuzhouo7/servedfloor/issues"
 Changelog = "https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md"
 
+[project.optional-dependencies]
+# The collector needs PyTorch. On ROCm (or a specific CUDA build), install that PyTorch first: pip then keeps it.
+collect = ["torch"]
+
 [project.scripts]
 servedfloor = "servedfloor.core:main"
 servedfloor-collect = "servedfloor.collect:main"

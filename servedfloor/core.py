@@ -1242,6 +1242,8 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     return {
         "tp": tp, "ep": ep, "batch": decode_batch, "rows": decode_rows, "ctx": cached + chunk, "scenario": model.scenario,
         "chunk": chunk, "cached": cached, "decode_batch": decode_batch, "decode_ctx": dctx if decode_batch else None,
+        # Prefill passes are sized by pass_tokens; draft_rows only carries the number of draft passes. kernel_estimate
+        # reads its length, and its values only for attention-table lookups, which prefill turns off (tables=False).
         "draft_rows": [1] * len(draft_tokens), "pass_tokens": [m_t] + draft_tokens,
         "logits_rows": [logits] + ([logits] + [None] * (len(draft_tokens) - 1) if draft_tokens else []),
         "yield": decode_yield if decode_yield is not None else decode_rows,
@@ -2073,6 +2075,7 @@ def _run(a: argparse.Namespace) -> int:
         from . import diagnose as diag_mod
         dev = load_device(a.device) if a.device else None
         if a.model and dev is None:
+            print("note: no --device given; pricing against the bundled mi308x profile", file=sys.stderr)
             dev = load_device("mi308x")
         model = Model(a.model, a.scenario) if a.model else None
         report = diag_mod.diagnose_traces(
@@ -2087,6 +2090,7 @@ def _run(a: argparse.Namespace) -> int:
         from . import diagnose as diag_mod
         dev = load_device(a.device) if a.device else None
         if a.model and dev is None:
+            print("note: no --device given; pricing against the bundled mi308x profile", file=sys.stderr)
             dev = load_device("mi308x")
         base_model = Model(a.model, a.scenario) if a.model else None
         cand_model = Model(a.model, a.cand_scenario or a.scenario) if a.model else None

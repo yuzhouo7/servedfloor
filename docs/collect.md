@@ -9,6 +9,8 @@ servedfloor-collect --out node1 --name mynode --model ergo --tp 8 --vllm-ar   # 
 servedfloor decode --model ergo --device node1/mynode.json --tp 8 --ep 8 --batch 1 8
 ```
 
+`pip install "servedfloor[collect] @ git+https://github.com/yuzhouo7/servedfloor"` also declares PyTorch, but pip installs its default build when none is present, which is not a ROCm build. Install your GPU PyTorch first.
+
 Run it on an idle node, inside the container or virtualenv you serve from, so the kernel libraries match your engine.
 
 ## What it measures
