@@ -1,0 +1,204 @@
+{
+  "name": "example-synthetic",
+  "device": "Example GPU (SYNTHETIC numbers, not a measurement)",
+  "cu": 100,
+  "software": {
+    "torch": "example",
+    "hip": "example",
+    "aiter": null
+  },
+  "hbm_read_gbps": 4000.0,
+  "hbm_read_at_gib": 4,
+  "hbm_write_gbps": 3500.0,
+  "hbm_read_by_gib": {
+    "1": 3600.0,
+    "4": 4000.0,
+    "16": 3950.0
+  },
+  "hbm_read_by_via": {
+    "1": {
+      "read": 3600.0
+    },
+    "4": {
+      "read": 4000.0
+    },
+    "16": {
+      "read": 3950.0
+    }
+  },
+  "board_hbm_gbps": null,
+  "gemm_peak_tflops": {
+    "bf16": {
+      "tflops": 450.0,
+      "family": "bf16",
+      "mnk": [
+        16384,
+        8192,
+        8192
+      ]
+    },
+    "fp8": {
+      "tflops": 900.0,
+      "family": "fp8_pertensor",
+      "mnk": [
+        16384,
+        8192,
+        8192
+      ]
+    }
+  },
+  "gemm_table": {
+    "bf16": [
+      [
+        8,
+        4096,
+        4096,
+        12.0
+      ],
+      [
+        64,
+        4096,
+        4096,
+        12.0
+      ],
+      [
+        4096,
+        8192,
+        8192,
+        1357.42
+      ],
+      [
+        16384,
+        8192,
+        8192,
+        4886.72
+      ]
+    ],
+    "fp8_pertensor": [
+      [
+        8,
+        4096,
+        4096,
+        12.0
+      ],
+      [
+        64,
+        4096,
+        4096,
+        12.0
+      ],
+      [
+        4096,
+        8192,
+        8192,
+        678.71
+      ],
+      [
+        16384,
+        8192,
+        8192,
+        2443.36
+      ]
+    ]
+  },
+  "kernel_min_us": 4.0,
+  "collectives": [
+    {
+      "impl": "example",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 65536,
+      "us": 10.0,
+      "what": "SYNTHETIC example"
+    }
+  ],
+  "rccl": [
+    {
+      "cfg": "tp8",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 16384,
+      "us": 20.0,
+      "busbw_gbps": 1.43
+    },
+    {
+      "cfg": "tp8",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 262144,
+      "us": 24.0,
+      "busbw_gbps": 19.11
+    },
+    {
+      "cfg": "tp8",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 4194304,
+      "us": 60.0,
+      "busbw_gbps": 122.33
+    },
+    {
+      "cfg": "tp8",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 67108864,
+      "us": 500.0,
+      "busbw_gbps": 234.88
+    },
+    {
+      "cfg": "tp8",
+      "op": "allreduce",
+      "ranks": 8,
+      "bytes": 268435456,
+      "us": 1900.0,
+      "busbw_gbps": 247.24
+    },
+    {
+      "cfg": "tp4",
+      "op": "allreduce",
+      "ranks": 4,
+      "bytes": 16384,
+      "us": 20.0,
+      "busbw_gbps": 1.23
+    },
+    {
+      "cfg": "tp4",
+      "op": "allreduce",
+      "ranks": 4,
+      "bytes": 262144,
+      "us": 24.0,
+      "busbw_gbps": 16.38
+    },
+    {
+      "cfg": "tp4",
+      "op": "allreduce",
+      "ranks": 4,
+      "bytes": 4194304,
+      "us": 60.0,
+      "busbw_gbps": 104.86
+    },
+    {
+      "cfg": "tp4",
+      "op": "allreduce",
+      "ranks": 4,
+      "bytes": 67108864,
+      "us": 500.0,
+      "busbw_gbps": 201.33
+    },
+    {
+      "cfg": "tp4",
+      "op": "allreduce",
+      "ranks": 4,
+      "bytes": 268435456,
+      "us": 1900.0,
+      "busbw_gbps": 211.92
+    }
+  ],
+  "sources": {
+    "examples/records-synthetic/records.jsonl": "0a1888dfe3bd1ee50ed6633282e7a5ae11fd5774a31b11c7e075900959a26761",
+    "examples/records-synthetic/extra.jsonl": "45bc2da593cdc51a8582eb8f8ecd69dfe47cc9e9404b04f13ff951fcda999342",
+    "examples/records-synthetic/rccl.jsonl": "b7bd344816eefdc472860f784e55d428c7dc08bde5cd36c361091d9e5919a559"
+  },
+  "note": "Illustrative values for docs and tests only.",
+  "kernel_min_note": "SYNTHETIC example"
+}

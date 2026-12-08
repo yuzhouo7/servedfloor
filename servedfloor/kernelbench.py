@@ -1,0 +1,692 @@
+"""Grouped-MoE, decode-attention, and batched-GEMM micro-benchmarks for servedfloor-collect.
+
+Each implementation is probed once per shape on its smallest case; one that cannot run is skipped with the recorded
+reason, never retried.  Records (docs/measurement-records.md): `moe`, `attn`, `bmm`, and `bench_skipped` for what was
+left out.  The PyTorch implementations (`moe_torch`, `attn_sdpa`, `attn_indexer_torch`, `bmm_bf16`) run anywhere,
+including on the CPU as a smoke test; AITER and vLLM implementations only where those packages import and accept the
+call.  When `graph_replay=True` on a GPU, each benchmarked callable is captured as a chain of calls in a CUDA/HIP graph
+and timed by replaying the graph, removing Python and eager-launch overhead.
+"""
+
+from __future__ import annotations
+
+import inspect
+import math
+import time
+
+BLOCK = 128
+
+
+def _skipped(section: str, what: str, reason: str) -> dict:
+    return {"type": "bench_skipped", "section": section, "what": what, "reason": str(reason)[:300]}
+
+
+def _free_bytes(b) -> float:
+    if b.cuda:
+        try:
+            return float(b.torch.cuda.mem_get_info()[0])
+        except Exception:
+            pass
+    return 4e9 if not b.cuda else 16e9
+
+
+def _time_fn(b, fn, graph_replay: bool = False, chain: int = 8) -> float:
+    """Seconds per call: eager via `b.time(fn)`, or captured as `chain` chained calls in one CUDA/HIP graph."""
+    if not (graph_replay and b.cuda):
+        sec, _ = b.time(fn)
+        return sec
+    torch = b.torch
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(s):
+        for _ in range(3):
+            fn()
+    torch.cuda.current_stream().wait_stream(s)
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g, stream=s):
+        for _ in range(chain):
+            fn()
+    torch.cuda.current_stream().wait_stream(s)
+    sec, _ = b.time(g.replay)
+    return sec / chain
+
+
+# ------------------------------------------------------------------------------------------------ routed experts
+def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fused: int = 0):
+    """Uniform random top-k routing: (router logits [T, E], ids [T, k], weights [T, k], distinct experts touched).
+
+    When `shared_fused > 0` (e.g. GLM-5.3 with AITER fused shared experts: E=257, top_k=9, shared_fused=1), routes
+    `top_k - shared_fused` routed experts uniformly from `0 .. experts - shared_fused - 1` and deterministically
+    appends the `shared_fused` shared expert IDs (`experts - shared_fused .. experts - 1`) with weight 1.0.
+    """
+    torch = b.torch
+    g = torch.Generator(device="cpu").manual_seed(seed + tokens)
+    if shared_fused > 0 and shared_fused < experts and shared_fused < top_k:
+        r_e = experts - shared_fused
+        r_k = top_k - shared_fused
+        logits = torch.rand(tokens, r_e, generator=g).to(b.dev)
+        rw, rids = torch.topk(logits, r_k, dim=-1)
+        rw = torch.softmax(rw, dim=-1).to(torch.float32)
+        sids = torch.arange(r_e, experts, device=b.dev, dtype=rids.dtype).unsqueeze(0).expand(tokens, -1)
+        sw = torch.ones((tokens, shared_fused), device=b.dev, dtype=torch.float32)
+        ids = torch.cat([rids, sids], dim=-1).contiguous()
+        w = torch.cat([rw, sw], dim=-1).contiguous()
+        return logits, ids, w, int(ids.unique().numel())
+    logits = torch.rand(tokens, experts, generator=g).to(b.dev)
+    w, ids = torch.topk(logits, top_k, dim=-1)
+    w = torch.softmax(w, dim=-1).to(torch.float32)
+    return logits, ids, w, int(ids.unique().numel())
+
+
+def _randn_into(b, shape, dtype, chunk_bytes=256 << 20):
+    """A tensor of N(0, 0.02) values created directly in `dtype`, filled in slices of the first axis through a bf16
+    staging buffer of at most `chunk_bytes`: no float32 copy of the whole weight is ever alive."""
+    torch = b.torch
+    out = torch.empty(*shape, device=b.dev, dtype=dtype)
+    per = max(1, math.prod(shape[1:]))
+    step = max(1, chunk_bytes // (2 * per))
+    for i in range(0, shape[0], step):
+        j = min(shape[0], i + step)
+        tmp = torch.empty(j - i, *shape[1:], device=b.dev, dtype=torch.bfloat16)
+        tmp.normal_(0.0, 0.02)
+        out[i:j] = tmp.to(dtype) if dtype != torch.bfloat16 else tmp
+        del tmp
+    return out
+
+
+def _moe_weights(b, shape: dict, fmt: str):
+    """w1 [E, 2n, k] (gate and up fused), w2 [E, k, n]; bf16, or fp8 with 128x128 block scales.  Generated in the
+    target dtype, a slice at a time (peak = final bytes + one 256 MiB staging slice)."""
+    torch, e, n, k = b.torch, shape["experts"], shape["n"], shape["k"]
+    if fmt == "bf16":
+        return _randn_into(b, (e, 2 * n, k), torch.bfloat16), _randn_into(b, (e, k, n), torch.bfloat16), None, None
+    f8 = b.fp8()
+    ceil = lambda a: math.ceil(a / BLOCK)  # noqa: E731
+    return (_randn_into(b, (e, 2 * n, k), f8), _randn_into(b, (e, k, n), f8),
+            torch.ones(e, ceil(2 * n), ceil(k), device=b.dev, dtype=torch.float32),
+            torch.ones(e, ceil(k), ceil(n), device=b.dev, dtype=torch.float32))
+
+
+def _aiter_shuffle(w1, w2):
+    """AITER-preshuffled weights (vLLM: rocm_aiter_ops.shuffle_weights, layout (16, 16)); the CK / ASM expert kernels
+    read this layout, so unshuffled weights would be timed on (or crash) a different path.  Done once per shape."""
+    from aiter.ops.shuffle import shuffle_weight
+    return shuffle_weight(w1, layout=(16, 16)), shuffle_weight(w2, layout=(16, 16))
+
+
+def _torch_moe(b, shape, x, ids, w, w1, w2):
+    """Reference: sort token-expert pairs by expert, loop over the experts that have tokens (two GEMMs and SiLU-and-mul
+    each), scatter-add weighted rows back.  Weights bf16."""
+    torch, F = b.torch, b.torch.nn.functional
+    t, k_top = ids.shape
+    flat = ids.reshape(-1)
+    order = torch.argsort(flat)
+    tok = (order // k_top)
+    counts = torch.bincount(flat, minlength=shape["experts"]).tolist()
+    wsort = w.reshape(-1)[order].to(x.dtype)
+    n = shape["n"]
+
+    def fn():
+        xs = x[tok]
+        outs, i = [], 0
+        for e, c in enumerate(counts):
+            if not c:
+                continue
+            h = xs[i:i + c] @ w1[e].t()
+            outs.append((F.silu(h[:, :n]) * h[:, n:]) @ w2[e].t())
+            i += c
+        y = torch.cat(outs) * wsort[:, None]
+        return torch.zeros_like(x).index_add_(0, tok, y)
+    return fn
+
+
+def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False, quant_type: str = "per_1x128"):
+    import aiter  # noqa: F401
+    from aiter.fused_moe import fused_moe
+    kw = {}
+    params = inspect.signature(fused_moe).parameters
+    if fmt == "fp8":
+        from aiter import QuantType
+        qt = getattr(QuantType, quant_type, None)
+        if qt is None:
+            raise RuntimeError(f"aiter.QuantType lacks {quant_type!r}")
+        kw["quant_type"] = qt
+        kw["w1_scale"], kw["w2_scale"] = s1, s2
+        missing = [p for p in ("quant_type", "w1_scale", "w2_scale") if p not in params]
+        if missing:
+            raise RuntimeError(f"aiter.fused_moe lacks parameters {missing}")
+    if not shuffled:  # run_moe shuffles once per shape and implementation and passes shuffled=True
+        w1, w2 = _aiter_shuffle(w1, w2)
+    ids_i32 = ids.to(b.torch.int32)
+    return lambda: fused_moe(x, w1, w2, w, ids_i32, **kw)
+
+
+def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2):
+    """vLLM's Triton fused-experts entry point.  `fused_moe.fused_moe` (router inside) was removed; since 0.3x the
+    expert computation is `fused_experts(x, w1, w2, topk_weights, topk_ids, quant_config=...)` (routing done by us)."""
+    from vllm.model_executor.layers.fused_moe import fused_moe as fm
+    if not hasattr(fm, "fused_experts"):
+        raise RuntimeError("vllm fused_moe has no fused_experts")
+    kw = {}
+    if fmt == "fp8":
+        from vllm.model_executor.layers.fused_moe.config import fp8_w8a8_moe_quant_config
+        kw["quant_config"] = fp8_w8a8_moe_quant_config(w1_scale=s1, w2_scale=s2, block_shape=[BLOCK, BLOCK])
+    return lambda: fm.fused_experts(x, w1, w2, w, ids, **kw)
+
+
+def moe_impls(b, quant_type: str = "per_1x128") -> list[tuple[str, str, object]]:
+    """(family label, weight format, builder) in the order they are attempted."""
+    out = [("moe_torch", "bf16", lambda shape, x, lg, ids, w, w1, w2, s1, s2: _torch_moe(b, shape, x, ids, w, w1, w2))]
+    if b.cuda:
+        for fmt in ("fp8", "bf16"):
+            out.append((f"moe_aiter_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt, q=quant_type:
+                        _aiter_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2, shuffled=True, quant_type=q)))
+        for fmt in ("fp8", "bf16"):
+            out.append((f"moe_vllm_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt:
+                        _vllm_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2)))
+    return out
+
+
+class _Budget:
+    """`cap_s` is the ceiling for a whole section; each (shape, implementation) unit gets an equal share of what is
+    left over the units still to run, so the last shapes are not starved by the first (unused time rolls forward)."""
+
+    def __init__(self, cap_s: float, units: int):
+        self.end, self.left = time.perf_counter() + cap_s, max(1, units)
+
+    def unit(self) -> float:
+        """Deadline (perf_counter value) of the next unit."""
+        now = time.perf_counter()
+        d = now + max(0.0, self.end - now) / self.left
+        self.left = max(1, self.left - 1)
+        return d
+
+    def skip(self) -> None:
+        """Consume a skipped unit slot so its unused share rolls forward to the remaining units."""
+        self.left = max(1, self.left - 1)
+
+    def over(self) -> bool:
+        return time.perf_counter() > self.end
+
+
+def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[str] | None = None,
+            emit=None, graph_replay: bool = False, quant_type: str = "per_1x128") -> list[dict]:
+    """Time one full routed-expert layer per implementation, shape and token count (T tokens x top_k experts).
+    Every record goes to `emit(rec)` the moment it exists (collect.py writes it to disk), so a native crash later
+    loses nothing already measured; a Python exception in one unit is recorded and the next unit runs."""
+    torch, recs = b.torch, []
+
+    def put(r):
+        recs.append(r)
+        if emit:
+            emit(r)
+    if not shapes:
+        put(_skipped("moe", "all", "no expert shape: give --model with experts or --moe-shape E,top_k,N,K"))
+        return recs
+    impls = moe_impls(b, quant_type) if "quant_type" in inspect.signature(moe_impls).parameters else moe_impls(b)
+    units = [(sh, im) for sh in shapes for im in impls if not only or any(o in im[0] for o in only)]
+    budget = _Budget(cap_s, len(units))
+    for shape, (fam, fmt, build) in units:
+        tag = f"{fam} E={shape['experts']} n={shape['n']} k={shape['k']}"
+        w1 = w2 = None
+        deadline = None
+        try:
+            w_bytes = shape["experts"] * 3 * shape["n"] * shape["k"] * (1 if fmt == "fp8" else 2)
+            # peak: final bytes + staging slice; AITER shuffles w1 then w2 into copies (one tensor alive twice)
+            peak = w_bytes * (1 + (2 / 3 if fam.startswith("moe_aiter") else 0)) + (256 << 20)
+            if peak > 0.5 * _free_bytes(b):
+                budget.skip()
+                put(_skipped("moe", tag, f"weights peak {peak / 2**30:.1f} GiB exceed half of free memory"))
+                continue
+            if budget.over():
+                budget.skip()
+                put(_skipped("moe", tag, "time cap"))
+                continue
+            w1, w2, s1, s2 = _moe_weights(b, shape, fmt)
+            if fam.startswith("moe_aiter"):
+                w1, w2 = _aiter_shuffle(w1, w2)
+            # Assign the per-unit timing deadline after one-time weight setup/shuffle so first-unit setup does not
+            # starve the token sweep (T=6..192) on small shapes.
+            deadline = budget.unit()
+            dead, ok = None, 0
+            shared_fused = int(shape.get("shared_fused", 0))
+            for t in tokens:
+                if (ok > 0 and time.perf_counter() > deadline) or budget.over():
+                    put(_skipped("moe", f"{tag} T>={t}", "time cap"))
+                    break
+                try:
+                    x = torch.randn(t, shape["k"], device=b.dev).to(torch.bfloat16)
+                    if shared_fused:
+                        lg, ids, w, distinct = routing(b, t, shape["experts"], shape["top_k"],
+                                                       shared_fused=shared_fused)
+                    else:
+                        lg, ids, w, distinct = routing(b, t, shape["experts"], shape["top_k"])
+                    fn = build(shape, x, lg, ids, w, w1, w2, s1, s2)
+                    fn()
+                    b.sync()
+                    sec = _time_fn(b, fn, graph_replay=graph_replay)
+                except Exception as e:
+                    dead = f"{'probe' if not ok else 'point'} failed at T={t}: {e!r}"
+                    if ok:
+                        put(_skipped("moe", f"{tag} T={t}", dead))
+                        dead = None
+                        continue
+                    break
+                ok += 1
+                route_desc = (f"uniform top-{shape['top_k'] - shared_fused} + {shared_fused} fused shared"
+                              if shared_fused else f"uniform random top-{shape['top_k']}")
+                rec = {"type": "moe", "family": fam, "tokens": t, "top_k": shape["top_k"],
+                       "experts": shape["experts"], "n": shape["n"], "k": shape["k"], "distinct": distinct,
+                       "us": round(sec * 1e6, 2), "label": shape.get("label"),
+                       "what": f"{fam}: one routed-expert layer (gate/up, SiLU-and-mul, down, weighted combine), "
+                               f"{route_desc} routing, weights {fmt}"
+                               f"{f', quant {quant_type}' if fam == 'moe_aiter_fp8' else ''}"
+                               f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
+                if shared_fused:
+                    rec["shared_fused"] = shared_fused
+                if fam == "moe_aiter_fp8":
+                    rec["quant_type"] = quant_type
+                if graph_replay and b.cuda:
+                    rec["graph_replay"] = True
+                put(rec)
+            if dead:
+                put(_skipped("moe", tag, dead))
+        except Exception as e:  # keep going with the next shape / implementation
+            if deadline is None:
+                budget.skip()
+            put(_skipped("moe", tag, f"unit failed: {e!r}"))
+        finally:
+            w1 = w2 = None
+            if b.cuda:
+                torch.cuda.empty_cache()
+    return recs
+
+
+# ------------------------------------------------------------------------------------------------ decode attention
+def _sdpa_fn(b, shape, batch, rows, ctx):
+    torch = b.torch
+    F = torch.nn.functional
+    qh, kvh, hd, vd, kind = shape["q_heads"], shape["kv_heads"], shape["head_dim"], shape["v_dim"], shape["kind"]
+    dt = torch.bfloat16
+    q = torch.randn(batch, qh, rows, hd, device=b.dev, dtype=dt)
+    k = torch.randn(batch, kvh, ctx, hd, device=b.dev, dtype=dt)
+    v = k[..., :vd] if kind == "mla" else torch.randn(batch, kvh, ctx, vd, device=b.dev, dtype=dt)
+    try:
+        F.scaled_dot_product_attention(q[:, :, :1], k[:, :, :1], v[:, :, :1], enable_gqa=True)
+        gqa = {"enable_gqa": True}
+    except TypeError:
+        gqa = {}
+        if kvh != qh:
+            k, v = k.repeat_interleave(qh // kvh, 1), v.repeat_interleave(qh // kvh, 1)
+    return lambda: F.scaled_dot_product_attention(q, k, v, **gqa)
+
+
+def _indexer_fn(b, shape, batch, rows, ctx):
+    """Indexer reference: relu(q . k) per head, weighted sum over heads, top-k (2048) over the context."""
+    torch = b.torch
+    qh, hd = shape["q_heads"], shape["head_dim"]
+    dt = torch.bfloat16
+    q = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=dt)
+    k = torch.randn(batch, ctx, hd, device=b.dev, dtype=dt)
+    wts = torch.randn(batch, rows, qh, device=b.dev, dtype=dt)
+    topk = min(2048, ctx)
+
+    def fn():
+        logits = torch.relu(torch.einsum("brhd,bcd->brhc", q, k))
+        return torch.topk((logits * wts[..., None]).sum(2), topk, dim=-1)
+    return fn
+
+
+def _aiter_mla_fn(b, shape, batch, rows, ctx):
+    import aiter
+    from aiter.mla import mla_decode_fwd
+    torch = b.torch
+    qh, hd, vd = shape["q_heads"], shape["head_dim"], shape["v_dim"]
+    dt = torch.bfloat16
+    q = torch.randn(batch * rows, qh, hd, device=b.dev, dtype=dt)
+    kv = torch.randn(batch * ctx, 1, 1, hd, device=b.dev, dtype=dt)
+    o = torch.empty(batch * rows, qh, vd, device=b.dev, dtype=dt)
+    qo_indptr = torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32)
+    kv_indptr = torch.arange(0, (batch + 1) * ctx, ctx, device=b.dev, dtype=torch.int32)
+    kv_indices = torch.arange(0, batch * ctx, device=b.dev, dtype=torch.int32)
+    last = torch.ones(batch, device=b.dev, dtype=torch.int32)
+    scale = 1.0 / math.sqrt(hd)
+    kw = {}
+    params = inspect.signature(mla_decode_fwd).parameters
+    if "num_kv_splits" in params:
+        kw["num_kv_splits"] = None
+    del aiter
+    # signature: (q, kv_buffer, o, qo_indptr, kv_indptr, kv_indices, kv_last_page_lens, max_seqlen_q, page_size=1,
+    # nhead_kv=1, sm_scale=None, ...): the softmax scale is a keyword, the 9th positional is page_size.
+    return lambda: mla_decode_fwd(q, kv, o, qo_indptr, kv_indptr, kv_indices, last, rows, page_size=1, nhead_kv=1,
+                                  sm_scale=scale, **kw)
+
+
+def _aiter_pa_fn(b, shape, batch, rows, ctx):
+    """aiter.paged_attention_rocm, one query row per request (block size 16, BF16 cache)."""
+    import aiter
+    torch = b.torch
+    if rows != 1:
+        raise RuntimeError("aiter paged attention measured for one row per request only")
+    qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
+    dt, bs, part = torch.bfloat16, 16, 256
+    nblk = math.ceil(ctx / bs)
+    x = 16 // 2
+    kc = torch.randn(batch * nblk, kvh, hd // x, bs, x, device=b.dev, dtype=dt)
+    vc = torch.randn(batch * nblk, kvh, hd, bs, device=b.dev, dtype=dt)
+    q = torch.randn(batch, qh, hd, device=b.dev, dtype=dt)
+    o = torch.empty_like(q)
+    nparts = math.ceil(ctx / part)
+    ex = torch.empty(batch, qh, nparts, device=b.dev, dtype=torch.float32)
+    mx = torch.empty_like(ex)
+    tmp = torch.empty(batch, qh, nparts, hd, device=b.dev, dtype=dt)
+    tables = torch.arange(batch * nblk, device=b.dev, dtype=torch.int32).view(batch, nblk)
+    lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
+    one = torch.tensor(1.0, device=b.dev)
+    return lambda: aiter.paged_attention_rocm(o, ex, mx, tmp, q, kc, vc, kvh, 1.0 / math.sqrt(hd), tables, lens, bs, ctx,
+                                              None, "auto", one, one)
+
+
+def _vllm_fa_fn(b, shape, batch, rows, ctx):
+    from vllm.vllm_flash_attn import flash_attn_with_kvcache
+    torch = b.torch
+    qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
+    dt = torch.bfloat16
+    q = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=dt)
+    kc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
+    vc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
+    lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
+    return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=False)
+
+
+def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):
+    """AITER FP8 MLA decode (`mla_decode_fwd` with FP8 q/kv, per-tensor scales, and persistent `a8w8_ps` metadata)."""
+    import aiter
+    from aiter.mla import mla_decode_fwd
+    torch = b.torch
+    params = inspect.signature(mla_decode_fwd).parameters
+    if "q_scale" not in params or "kv_scale" not in params:
+        raise RuntimeError("aiter.mla.mla_decode_fwd lacks q_scale/kv_scale for FP8 MLA")
+    qh, hd, vd = shape["q_heads"], shape["head_dim"], shape["v_dim"]
+    padded_qh = 16 if qh < 16 and 16 % qh == 0 else qh
+    f8 = b.fp8()
+    q = torch.randn(batch * rows, padded_qh, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
+    kv = torch.randn(batch * ctx, 1, 1, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
+    o = torch.empty(batch * rows, padded_qh, vd, device=b.dev, dtype=torch.bfloat16)
+    qo_indptr = torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32)
+    kv_indptr = torch.arange(0, (batch + 1) * ctx, ctx, device=b.dev, dtype=torch.int32)
+    kv_indices = torch.arange(0, batch * ctx, device=b.dev, dtype=torch.int32)
+    last = torch.ones(batch, device=b.dev, dtype=torch.int32)
+    q_scale = torch.ones(1, device=b.dev, dtype=torch.float32)
+    kv_scale = torch.ones(1, device=b.dev, dtype=torch.float32)
+    scale = 1.0 / math.sqrt(hd)
+    kw = {"q_scale": q_scale, "kv_scale": kv_scale}
+
+    # Precompute persistent a8w8_ps work/reduce metadata outside the timed loop so graph capture works cleanly
+    # and the persistent ASM kernel a serving engine uses (mla_a8w8_*_ps) is benchmarked.
+    get_info = getattr(aiter, "get_mla_metadata_info_v1", None)
+    get_meta = getattr(aiter, "get_mla_metadata_v1", None)
+    has_persistent = False
+    if get_info is not None and get_meta is not None:
+        try:
+            meta_info = get_info(batch, rows, padded_qh, f8, f8, is_sparse=False, fast_mode=True)
+            work = [torch.empty(size, dtype=dt, device=b.dev) for size, dt in meta_info]
+            get_meta(
+                qo_indptr, kv_indptr, last, padded_qh, 1, True,
+                work[0], work[2], work[1], work[3], work[4], work[5],
+                page_size=1, kv_granularity=16, max_seqlen_qo=rows, uni_seqlen_qo=rows,
+                fast_mode=True, dtype_q=f8, dtype_kv=f8,
+            )
+            kw.update(
+                work_meta_data=work[0], work_indptr=work[1], work_info_set=work[2],
+                reduce_indptr=work[3], reduce_final_map=work[4], reduce_partial_map=work[5],
+            )
+            has_persistent = True
+        except Exception:
+            has_persistent = False
+    if not has_persistent and "num_kv_splits" in params:
+        kw["num_kv_splits"] = None
+    del aiter
+    return lambda: mla_decode_fwd(q, kv, o, qo_indptr, kv_indptr, kv_indices, last, rows, page_size=1, nhead_kv=1,
+                                  sm_scale=scale, **kw)
+
+
+def _aiter_indexer_fp8_fn(b, shape, batch, rows, ctx):
+    """Real sparse indexer: `rocm_fp8_paged_mqa_logits` (or `aiter.fp8_paged_mqa_logits`) + Top-K decode."""
+    torch = b.torch
+    mqa_fn = None
+    using_vllm_mqa = False
+    try:
+        from vllm.v1.attention.ops.rocm_aiter_mla_sparse import rocm_fp8_paged_mqa_logits
+        mqa_fn = rocm_fp8_paged_mqa_logits
+        using_vllm_mqa = True
+    except Exception:
+        try:
+            import aiter
+            mqa_fn = getattr(aiter, "fp8_paged_mqa_logits", None)
+        except Exception:
+            mqa_fn = None
+    if mqa_fn is None:
+        raise RuntimeError("no fp8_paged_mqa_logits kernel available")
+    if using_vllm_mqa:
+        # Standalone servedfloor-collect runs outside vLLM's Worker; initialize WorkspaceManager on demand so
+        # `rocm_fp8_paged_mqa_logits` -> `current_workspace_manager().get_simultaneous(...)` succeeds.
+        try:
+            from vllm.v1.worker.workspace import init_workspace_manager, is_workspace_manager_initialized
+            if not is_workspace_manager_initialized():
+                init_workspace_manager(b.dev)
+        except Exception:
+            pass
+    topk_fn = None
+    try:
+        from aiter.ops.topk import top_k_per_row_decode
+        topk_fn = top_k_per_row_decode
+    except Exception:
+        topk_fn = None
+    qh, hd = shape["q_heads"], shape["head_dim"]
+    block_size = 64
+    topk = min(2048, ctx)
+    max_blocks = max(1, math.ceil(ctx / block_size))
+    max_model_len = max_blocks * block_size
+    # Give each request distinct KV blocks when memory permits so multi-batch runs don't alias one L2-resident prefix.
+    distinct_blocks = batch * max_blocks
+    block_bytes = block_size * (hd + 4)
+    if (distinct_blocks + 4) * block_bytes <= 0.15 * _free_bytes(b):
+        num_blocks = distinct_blocks + 4
+        block_table = torch.arange(distinct_blocks, device=b.dev, dtype=torch.int32).view(batch, max_blocks).contiguous()
+    else:
+        num_blocks = max_blocks + 4
+        block_table = torch.arange(max_blocks, device=b.dev, dtype=torch.int32).unsqueeze(0).expand(batch, -1).contiguous()
+    f8 = b.fp8()
+    q_fp8 = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
+    kv_u8 = torch.empty(num_blocks, block_size, 1, hd + 4, device=b.dev, dtype=torch.uint8)
+    kv_u8[..., :hd] = torch.randn(num_blocks, block_size, 1, hd, device=b.dev, dtype=torch.bfloat16).to(f8).view(torch.uint8)
+    kv_u8[..., hd:] = 127
+    weights = torch.rand(batch * rows, qh, device=b.dev, dtype=torch.float32) + 0.1
+    seq_lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
+    out_idx = torch.full((batch * rows, topk), -1, device=b.dev, dtype=torch.int32)
+    mqa_params = inspect.signature(mqa_fn).parameters
+    mqa_kw = {}
+    if "max_model_len" in mqa_params:
+        mqa_kw["max_model_len"] = max_model_len
+    if "compress_ratio" in mqa_params:
+        mqa_kw["compress_ratio"] = 1
+    if "cache_layout" in mqa_params:
+        mqa_kw["cache_layout"] = "NORMAL"
+
+    def fn():
+        logits = mqa_fn(q_fp8, kv_u8, weights, seq_lens, block_table, None, **mqa_kw)
+        if topk_fn is not None:
+            top_n = 1 if seq_lens.numel() == logits.shape[0] else rows
+            topk_fn(logits, top_n, seq_lens, out_idx, logits.shape[0], logits.stride(0), logits.stride(1), k=topk)
+            return out_idx
+        return torch.topk(logits[:, :ctx], topk, dim=-1)
+    return fn
+
+
+def attn_impls(b, shape) -> list[tuple[str, object]]:
+    kind = shape["kind"]
+    if kind == "indexer":
+        out = [("attn_indexer_torch", _indexer_fn)]
+        if b.cuda:
+            out.insert(0, ("attn_indexer_fp8", _aiter_indexer_fp8_fn))
+        return out
+    out = [("attn_sdpa", _sdpa_fn)]
+    if b.cuda:
+        if kind == "mla":
+            out.append(("attn_aiter_mla", _aiter_mla_fn))
+            out.append(("attn_aiter_mla_fp8", _aiter_mla_fp8_fn))
+        else:
+            out.append(("attn_aiter_pa", _aiter_pa_fn))
+            if not b.torch.version.hip:
+                out.append(("attn_vllm_fa", _vllm_fa_fn))
+    return out
+
+
+def run_attn(b, shapes: list[dict], batches: list[int], ctxs: list[int], rows_list: list[int], cap_s: float,
+             only: list[str] | None = None, emit=None, graph_replay: bool = False) -> list[dict]:
+    """Time one decode-attention layer per implementation, shape, batch, context and rows per request.  Records go
+    to `emit(rec)` as they are produced; each (shape, implementation) gets a fair share of `cap_s`."""
+    torch, recs = b.torch, []
+
+    def put(r):
+        recs.append(r)
+        if emit:
+            emit(r)
+    if not shapes:
+        put(_skipped("attention", "all", "no attention shape: give --model with kv groups or --attn-shape QH,KVH,D[,kind]"))
+        return recs
+    units = [(sh, im) for sh in shapes for im in attn_impls(b, sh) if not only or any(o in im[0] for o in only)]
+    budget = _Budget(cap_s, len(units))
+    for shape, (fam, build) in units:
+        deadline = budget.unit()
+        dead, ok, capped = None, 0, False
+        kv_b = (float(shape["head_dim"]) if fam == "attn_aiter_mla_fp8" else
+                float(shape["head_dim"] + 4) if fam == "attn_indexer_fp8" else shape["kv_bytes"])
+        try:
+            for ctx in ctxs:
+                for batch in batches:
+                    for rows in rows_list:
+                        if dead or capped:
+                            break
+                        if time.perf_counter() > deadline or budget.over():
+                            put(_skipped("attention", f"{fam} {shape['label']} ctx>={ctx}", "time cap"))
+                            capped = True
+                            break
+                        cache = batch * ctx * kv_b * (1 if fam.startswith("attn_indexer") else 2)
+                        scratch = batch * rows * shape["q_heads"] * ctx * 4 * (3 if fam == "attn_indexer_torch" else 0)
+                        if cache + scratch > 0.25 * _free_bytes(b):
+                            put(_skipped("attention", f"{fam} B={batch} ctx={ctx}", "cache exceeds a quarter of free memory"))
+                            continue
+                        try:
+                            fn = build(b, shape, batch, rows, ctx)
+                            fn()
+                            b.sync()
+                            sec = _time_fn(b, fn, graph_replay=graph_replay)
+                        except Exception as e:
+                            msg = f"{'probe' if not ok else 'point'} failed at B={batch} rows={rows} ctx={ctx}: {e!r}"
+                            if ok:
+                                put(_skipped("attention", f"{fam} {shape['label']} B={batch} rows={rows} ctx={ctx}", msg))
+                            else:
+                                dead = msg
+                            continue
+                        ok += 1
+                        if ok == 1 and not budget.over():
+                            # First point may include one-time AITER/HIP JIT compilation (e.g. module_mla_metadata ~100s);
+                            # refresh the per-unit deadline so remaining (batch, rows, ctx) points are not starved.
+                            deadline = max(deadline, time.perf_counter() + min(120.0, max(30.0, cap_s / max(len(units), 1))))
+                        rec = {"type": "attn", "family": fam, "kind": shape["kind"], "batch": batch, "rows": rows,
+                               "ctx": ctx, "q_heads": shape["q_heads"], "kv_heads": shape["kv_heads"],
+                               "head_dim": shape["head_dim"], "kv_bytes": kv_b,
+                               "flops_per_head_token": shape["flops_per_head_token"], "us": round(sec * 1e6, 2),
+                               "label": shape.get("label"),
+                               "what": f"{fam}: one decode-attention layer ({shape['kind']}), {rows} query row(s) per request"
+                                       f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
+                        if graph_replay and b.cuda:
+                            rec["graph_replay"] = True
+                        put(rec)
+                        if b.cuda:
+                            torch.cuda.empty_cache()
+            if dead:
+                put(_skipped("attention", f"{fam} {shape['label']}", dead))
+        except Exception as e:
+            put(_skipped("attention", f"{fam} {shape['label']}", f"unit failed: {e!r}"))
+    return recs
+
+
+# ------------------------------------------------------------------------------------------------ batched GEMM (BMM)
+def _bmm_fn(b, shape: dict, m: int, fmt: str):
+    """Batched GEMM: [B, M, K] @ [B, K, N] (e.g. MLA absorbed W_UK / W_UV), weights rotated over >= 384 MiB (cold MALL)."""
+    torch = b.torch
+    bsz, n, k = int(shape["b"]), int(shape["n"]), int(shape["k"])
+    es = 2 if fmt == "bf16" else 1
+    w_bytes = max(1, bsz * k * n * es)
+    max_nb = max(1, min(256, int(0.15 * _free_bytes(b) // w_bytes)))
+    nb = int(min(max_nb, max(1, math.ceil((384 << 20) / w_bytes)))) if b.cuda else 1
+    dt = torch.bfloat16
+    a = torch.randn(bsz, m, k, device=b.dev, dtype=dt)
+    ws = [torch.randn(bsz, k, n, device=b.dev, dtype=dt) for _ in range(nb)]
+    out = torch.empty(bsz, m, n, device=b.dev, dtype=dt)
+    idx = [0]
+
+    def fn():
+        idx[0] = (idx[0] + 1) % nb
+        return torch.bmm(a, ws[idx[0]], out=out)
+    return fn, nb
+
+
+def run_bmm(b, shapes: list[dict], m_list: list[int], cap_s: float, only: list[str] | None = None,
+            emit=None, graph_replay: bool = False) -> list[dict]:
+    """Time batched GEMMs ([B, M, K] @ [B, K, N]), optionally captured in a CUDA/HIP graph."""
+    torch, recs = b.torch, []
+
+    def put(r):
+        recs.append(r)
+        if emit:
+            emit(r)
+    if not shapes:
+        put(_skipped("bmm", "all", "no bmm shape: give --model with bmm_ops or --bmm-shape B,N,K"))
+        return recs
+    units = [sh for sh in shapes if not only or any(o in f"bmm_{sh.get('fmt', 'bf16')}" for o in only)]
+    budget = _Budget(cap_s, len(units))
+    for shape in units:
+        fmt = shape.get("fmt", "bf16")
+        fam = f"bmm_{fmt}"
+        tag = f"{fam} B={shape['b']} N={shape['n']} K={shape['k']}"
+        deadline = budget.unit()
+        dead, ok = None, 0
+        try:
+            for m in m_list:
+                if (ok > 0 and time.perf_counter() > deadline) or budget.over():
+                    put(_skipped("bmm", f"{tag} M>={m}", "time cap"))
+                    break
+                try:
+                    fn, nb = _bmm_fn(b, shape, m, fmt)
+                    fn()
+                    b.sync()
+                    sec = _time_fn(b, fn, graph_replay=graph_replay, chain=max(8, nb))
+                except Exception as e:
+                    dead = f"{'probe' if not ok else 'point'} failed at M={m}: {e!r}"
+                    if ok:
+                        put(_skipped("bmm", f"{tag} M={m}", dead))
+                        dead = None
+                        continue
+                    break
+                ok += 1
+                us = sec * 1e6
+                rec = {"type": "bmm", "family": fam, "b": int(shape["b"]), "m": int(m),
+                       "n": int(shape["n"]), "k": int(shape["k"]), "us": round(us, 2), "nbuf": nb,
+                       "tflops": round(2.0 * shape["b"] * m * shape["n"] * shape["k"] / (us * 1e-6) / 1e12, 2),
+                       "label": shape.get("label"),
+                       "what": f"{fam}: batched GEMM [{shape['b']}, {m}, {shape['k']}] @ [{shape['b']}, {shape['k']}, {shape['n']}]"
+                               f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
+                if graph_replay and b.cuda:
+                    rec["graph_replay"] = True
+                put(rec)
+                if b.cuda:
+                    torch.cuda.empty_cache()
+            if dead:
+                put(_skipped("bmm", tag, dead))
+        except Exception as e:
+            put(_skipped("bmm", tag, f"unit failed: {e!r}"))
+    return recs

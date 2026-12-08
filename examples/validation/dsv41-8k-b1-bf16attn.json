@@ -1,0 +1,41 @@
+{
+  "model": "dsv41",
+  "scenario": "bf16_attention",
+  "label": "DeepSeek-V4.1-Flash TP4/EP4 DSpark5, BF16 attention, 8K, steady B1, vLLM 0.34 (pre-release) ROCm: full-graph step vs piecewise bucket times",
+  "measured_basis": "device step; classes: piecewise buckets",
+  "layout": {
+    "tp": 4,
+    "ep": 4,
+    "batch": 1,
+    "rows": 6,
+    "ctx": 8192,
+    "yield": null
+  },
+  "routing": {
+    "rank_touch": 8.333323669673609,
+    "note": "busiest-rank distinct experts per layer from 7118 recorded TP8 routes mapped to EP4 (not routes of this run)"
+  },
+  "measured_step_ms": 20.3275,
+  "measured_step_note": "full-graph rank-0 device step; the class buckets are piecewise-graph rank means, whose sum exceeds the full-graph step. Stock (non-mono) attention path: the engine configuration logged by both the full-graph run and the piecewise run records monokernel=False (vLLM 0.34 pre-release, TP4, DSpark5), so the attention projections ran as separate GEMMs and each target layer kept 2 all-reduces, as in the bf16_attention scenario. The per-layer all-reduce count itself is not counted in the run's records; it follows from the stock path",
+  "class_map": {
+    "attn_indexer": "attention",
+    "routed_moe_gemm": "moe",
+    "moe_glue": "other",
+    "mhc_norm_seam": "other",
+    "collectives": "comm",
+    "dspark_draft_sample": "draft"
+  },
+  "measured_classes": [
+    {
+      "part": "piecewise_buckets",
+      "ms": {
+        "attn_indexer": 10.4141,
+        "routed_moe_gemm": 4.2729,
+        "moe_glue": 5.9002,
+        "collectives": 9.0968,
+        "mhc_norm_seam": 3.7854,
+        "dspark_draft_sample": 11.7134
+      }
+    }
+  ]
+}

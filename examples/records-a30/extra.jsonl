@@ -1,0 +1,1 @@
+{"type": "kernel_min", "us": 1.179, "what": "256 one-element adds in one graph, replay time per kernel; eager launch 10.43 us"}

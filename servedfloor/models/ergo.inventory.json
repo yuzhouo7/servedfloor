@@ -1,0 +1,256 @@
+{
+ "schema": "servedfloor-inventory/v1",
+ "source": {
+  "repo": "Amazon-FMR/Ergo",
+  "revision": "5700ec7df58ec686f71aff5705e640c03aa530f9",
+  "shards": 65
+ },
+ "tensor_count": 1275,
+ "weight_bytes": 625993710592,
+ "index_total_size": 625993710592,
+ "groups": [
+  {
+   "template": "layers.#.attention.k_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    128
+   ],
+   "n": 64,
+   "bytes": 32768
+  },
+  {
+   "template": "layers.#.attention.q_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    128
+   ],
+   "n": 64,
+   "bytes": 32768
+  },
+  {
+   "template": "layers.#.attention.wo.weight",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    8192
+   ],
+   "n": 64,
+   "bytes": 8589934592
+  },
+  {
+   "template": "layers.#.attention.wqkv.weight",
+   "dtype": "BF16",
+   "shape": [
+    10240,
+    8192
+   ],
+   "n": 64,
+   "bytes": 10737418240
+  },
+  {
+   "template": "layers.#.attention_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "layers.#.feed_forward.down.weight",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    32768
+   ],
+   "n": 1,
+   "bytes": 536870912
+  },
+  {
+   "template": "layers.#.feed_forward.down_proj",
+   "dtype": "U8",
+   "shape": [
+    256,
+    8192,
+    2048
+   ],
+   "n": 63,
+   "bytes": 270582939648
+  },
+  {
+   "template": "layers.#.feed_forward.down_proj_scale",
+   "dtype": "U8",
+   "shape": [
+    256,
+    8192,
+    128
+   ],
+   "n": 63,
+   "bytes": 16911433728
+  },
+  {
+   "template": "layers.#.feed_forward.expert_output_norm.scale",
+   "dtype": "F32",
+   "shape": [
+    256,
+    8192
+   ],
+   "n": 63,
+   "bytes": 528482304
+  },
+  {
+   "template": "layers.#.feed_forward.gate_kernel",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    256
+   ],
+   "n": 63,
+   "bytes": 264241152
+  },
+  {
+   "template": "layers.#.feed_forward.router_bias",
+   "dtype": "F32",
+   "shape": [
+    256
+   ],
+   "n": 63,
+   "bytes": 64512
+  },
+  {
+   "template": "layers.#.feed_forward.shared_down_proj",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    8192
+   ],
+   "n": 63,
+   "bytes": 8455716864
+  },
+  {
+   "template": "layers.#.feed_forward.shared_expert_output_norm.scale",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 63,
+   "bytes": 2064384
+  },
+  {
+   "template": "layers.#.feed_forward.shared_up_proj",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    8192
+   ],
+   "n": 63,
+   "bytes": 8455716864
+  },
+  {
+   "template": "layers.#.feed_forward.up.weight",
+   "dtype": "BF16",
+   "shape": [
+    32768,
+    8192
+   ],
+   "n": 1,
+   "bytes": 536870912
+  },
+  {
+   "template": "layers.#.feed_forward.up_proj",
+   "dtype": "U8",
+   "shape": [
+    256,
+    4096,
+    4096
+   ],
+   "n": 63,
+   "bytes": 270582939648
+  },
+  {
+   "template": "layers.#.feed_forward.up_proj_scale",
+   "dtype": "U8",
+   "shape": [
+    256,
+    4096,
+    256
+   ],
+   "n": 63,
+   "bytes": 16911433728
+  },
+  {
+   "template": "layers.#.ffn_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "layers.#.post_attention_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "layers.#.post_attention_residual.scale",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "layers.#.post_ffn_norm.weight",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "layers.#.post_ffn_residual.scale",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 64,
+   "bytes": 2097152
+  },
+  {
+   "template": "norm.weight",
+   "dtype": "F32",
+   "shape": [
+    8192
+   ],
+   "n": 1,
+   "bytes": 32768
+  },
+  {
+   "template": "output.weight",
+   "dtype": "BF16",
+   "shape": [
+    262144,
+    8192
+   ],
+   "n": 1,
+   "bytes": 4294967296
+  },
+  {
+   "template": "tok_embeddings.weight",
+   "dtype": "F32",
+   "shape": [
+    262144,
+    8192
+   ],
+   "n": 1,
+   "bytes": 8589934592
+  }
+ ]
+}

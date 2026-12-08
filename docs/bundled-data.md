@@ -1,0 +1,47 @@
+# Bundled data
+
+Device profiles are in `servedfloor/devices/`, model specs and inventories in `servedfloor/models/`. `--device` and `--model` take a bundled name or a path. Every bundled profile is rebuilt from its measurement records in the tests.
+
+## Devices
+
+### `mi308x`: one AMD Instinct MI308X 8-GPU node
+
+gfx942, 80 CU, max 1.42 GHz; torch 2.13.0+rocm10.0.0, AITER 0.1.30.dev. Measured with `servedfloor-collect`; records in [`examples/records-mi308x/`](../examples/records-mi308x/).
+
+- **Read bandwidth 4,924 GB/s** (92.5% of the 5,325 GB/s board figure): a marginal read rate from a serving engine, the slope of decode step time on the busiest rank's expert bytes over 208 steps (r = 0.988). The 16 GiB stream micro-benchmark reads 3,124 GB/s (kept as `hbm_read_microbench_gbps`); a BF16 GEMV at M=8 reads 2,567–2,593 GB/s.
+- **GEMMs**: 1,121 table points over five families (1,105 in `records.jsonl`, the rest graph-replayed), M = 1 to 16,384. Best large-M BF16 202.7 and FP8 383.3 TFLOP/s.
+- **Decode tables at the GLM-5.3 TP8 shapes**, graph-replayed (`graph-replay.jsonl`): 11 FP8 grouped-MoE points (fused shared expert, E=257, top-9), 9 MLA-attention and 18 indexer points, 14 BF16 BMM points (absorbed MLA) and 31 B-preshuffle block-scale GEMM points; more MoE points in `extra.jsonl`.
+- **Minimum kernel duration** 2.323 µs (device side, in a graph).
+- **All-reduce per call**: vLLM's AITER custom all-reduce in a graph (TP8 74 KB ≈ 9.4 µs; TP4 61–492 KB ≈ 6.8–11.4 µs), and eager RCCL by size.
+
+Archived reference records, **not** used by the profile:
+
+| File | What | Why not used |
+|---|---|---|
+| `moe-dsv-ep4-untuned-reference.jsonl` | DeepSeek-V4.1-Flash EP4 MoE (E=96 target and E=32 draft experts, n=2304, k=5120) | Untuned default kernels, 2–3× slower than the tuned ones a serving image uses |
+| `attn-eager-reference.jsonl` | Eager MLA, SDPA and indexer attention | Eager call overhead (~127 µs vs ~24 µs in a graph) and no 6-row points: overstates GLM-5.3 attention ~6× |
+| `moe-stock-reference.jsonl` | A second graph-replay pass of the GLM-5.3 MoE shape on stock AITER kernels | Within a few percent of the table used; kept for comparison |
+| `moe-per128x128-reference.jsonl` | Eager GLM-5.3 MoE, per-128×128 quantisation, no fused shared expert | Not monotonic in tokens (398 µs at T=1, 160 µs at T=6); a test fixture for cliff detection |
+
+### `a30`: one NVIDIA A30 24 GB
+
+sm80, in a shared VM; records in [`examples/records-a30/`](../examples/records-a30/). Stream read 875 GB/s (board 933), best BF16 GEMM 119 TFLOP/s (datasheet 165), minimum kernel duration 1.18 µs, BF16 GEMMs from M = 1 to 16,384 on generic and Ergo-at-TP8 shapes. No FP8 (sm80), no collectives (one GPU).
+
+**What measuring buys over datasheet constants.** Tools without measured data for a GPU often fall back to datasheet constants; NVIDIA AIConfigurator, for example, does for GPUs it has no silicon data for. As an illustration, not a test of any tool, we applied one such rule, latency = max(2mnk ÷ 165 TFLOP/s, 2(mn + mk + nk) ÷ (0.8 × 933 GB/s)) + 3 µs, to the 221 BF16 GEMM points of `a30`. It is a median 10% too fast at M ≤ 64 and 34% too fast above (26–47% by M; individual points up to 62%).
+
+### `example-synthetic`
+
+A made-up device for docs and tests ([`examples/records-synthetic/`](../examples/records-synthetic/)).
+
+## Models
+
+Each inventory's byte total equals the checkpoint index `total_size`; the `glm53`, `dsv41` and `qwen3-4b` inventories also record the index and config sha256 ([model-spec.md](model-spec.md#bundled-models)).
+
+| Name | Checkpoint | Size | Notes |
+|---|---|---|---|
+| `glm53` | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), FP8 block-128 | 753.3B params, 40.9B active | TP8, MTP5. Scenarios `rocm_stock`, `rocm_tuned`. Kernel counts from one vLLM trace on MI308X |
+| `dsv41` | [deepseek-ai/DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) | 763.2B params, 17.1B active per decode token; 197.8B (Engram table, vision) never read | TP4/EP4, DSpark5. Scenarios `fp8_attention` (default), `fp8_attention_mono`, `bf16_attention`. Kernel counts from one FP8-attention trace on MI308X |
+| `qwen3-4b` | [Qwen/Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), BF16 | 4.0B params | TP1, no speculative decoding. Kernel counts from one vLLM 0.16 profile on an A30 |
+| `ergo` | [Amazon-FMR/Ergo](https://huggingface.co/Amazon-FMR/Ergo) at `5700ec7d`, MXFP4 experts | 1.1T params | No kernel counts |
+
+Format: [model-spec.md](model-spec.md).

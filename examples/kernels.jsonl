@@ -1,0 +1,3 @@
+{"kernel": "decode GEMM 6x2048x2048 bf16 (illustrative)", "us": 20.3, "bytes": 8388608, "flops": 50331648, "dtype": "bf16"}
+{"kernel": "fused MoE layer (illustrative)", "us": 147.0, "bytes": 172000000.0, "flops": 452984832.0, "dtype": "fp8"}
+{"kernel": "large prefill GEMM (illustrative)", "us": 12000.0, "bytes": 402653184, "flops": 2199023255552, "dtype": "bf16"}

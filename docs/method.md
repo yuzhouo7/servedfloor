@@ -1,0 +1,138 @@
+# Method
+
+## The two numbers
+
+Per GPU rank, for one decode step, prefill chunk or mixed chunked-prefill step:
+
+- **Roofline bound**: max(bytes ÷ read bandwidth, FLOPs ÷ GEMM peak). Bytes are the weights the step touches, taken from the safetensors headers and re-priced in the served format, split under TP/EP, plus KV and index rows, for the target pass and every draft pass. It is a lower bound only if its inputs are ceilings: the read bandwidth and peak are not exceeded by any kernel, and the bytes are not overstated (uniform routing overstates expert bytes). `--board` uses the nominal board bandwidth for a strict bound.
+- **Kernel-level estimate**: sum over kernels of max(bytes ÷ read bandwidth, FLOPs ÷ family peak, measured time for that family and shape, or the minimum kernel duration), plus measured all-reduce time and the declared host, activation and sampling floors. It is not a bound: cold micro-benchmark GEMMs can be slower than the same GEMMs in a warm graph.
+
+Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither number predicts tokens per second.
+
+The bound grows with batch; the estimate adds the fixed per-kernel cost that dominates decode when a step is a thousand-plus small kernels.
+
+## Worked example: Ergo on MI308X
+
+```bash
+servedfloor decode --model ergo --device mi308x --tp 8 --ep 8 --batch 1 8 --ctx 8192
+```
+
+```text
+Amazon-FMR/Ergo  params 1105.6B, active 54.8B (excl. lookup/unread 2.1B), checkpoint 626.0 GB
+ TP/EP   B rows     ctx  GB/rank  kv GB  mem ms  cmp ms    bind tok/s at bound  AR ms +AR at bound
+  8/8    1    1    8192     7.81   0.08    1.59    0.07  memory            631   0.87          407
+  8/8    8    1    8192    22.25   0.64    4.52    0.57  memory           1770   1.24         1390
+kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
+ TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
+  8/8    1    1    8192 |        1.59          9.11          110      13.7 |   7.63   0.46   0.15   0.87   0.00   0.00
+  8/8    8    1    8192 |        4.52         12.41          644      80.6 |   7.68   3.28   0.22   1.24   0.00   0.00
+  moe priced from: analytical (no measured table in this device / spec)
+  attention priced from: analytical (no measured table in this device / spec)
+device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
+```
+
+At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth, but the estimate is 9.1 ms: about 320 GEMM launches take 7.6 ms. All of that GEMM time is borrowed from other shapes (no Ergo shape was measured), and Ergo has no kernel census, so `other` is zero and the estimate is low.
+
+## Glossary
+
+| Term | Meaning | JSON |
+|---|---|---|
+| Roofline bound | See above | `roofline_ms` (`t_mem_ms`, `t_compute_ms`) |
+| Kernel-level estimate | See above | `kernel_est_ms` |
+| Roofline gap | measured ÷ roofline bound | `roofline_gap` |
+| Measured-to-model ratio | measured ÷ estimate | `measured_to_model` |
+| Read bandwidth | The best micro-benchmark read, or a higher marginal read rate from a serving trace when one is given (bundled MI308X: 4,924 GB/s, slope of step time on expert bytes over 208 steps, r = 0.988) | `hbm_read_gbps` |
+| Minimum kernel duration | Shortest device time of one kernel in a graph; charged per small kernel and as the floor of MoE and attention kernels | `kernel_min_us` |
+| Measurement record | One JSON line from a micro-benchmark or a trace ([format](measurement-records.md)) | |
+
+## GEMM lookup
+
+Each GEMM time carries a source (`gemm_ms_by_source`):
+
+- `measured`: same shape, interpolated in M.
+- `extrapolated`: same shape outside the measured M range; the boundary utilisation is kept.
+- `nearest-shape`: unmeasured shape; the utilisation of the nearest measured shape of the family (within two octaves) is borrowed.
+- `analytical`: nothing close; speed of light or the family's fastest kernel.
+
+The borrowing follows NVIDIA AIConfigurator's interpolation design. `servedfloor selfcheck` predicts each measured point with it left out, and with its whole shape left out:
+
+```text
+mi308x: leave-one-out GEMM prediction error (predicted / measured - 1), by family and source
+family                     left out source            n median |err|  p90 |err| M<=128 med
+bf16                       point    extrapolated     22        29.4%     174.0%          -
+bf16                       point    measured        352         2.6%      60.1%       0.9%
+bf16                       shape    analytical       17         8.1%       9.1%       7.8%
+bf16                       shape    nearest-shape   357        21.8%     115.1%      14.8%
+blockscale_bpreshuffle     point    extrapolated     16         0.8%       2.1%          -
+blockscale_bpreshuffle     point    measured        271         0.5%      11.6%       0.5%
+blockscale_bpreshuffle     point    nearest-shape     1         8.1%       8.1%          -
+blockscale_bpreshuffle     shape    nearest-shape   288         8.1%      77.0%      20.5%
+blockscale_ck              point    extrapolated     15         1.4%       6.4%          -
+blockscale_ck              point    measured        240         1.3%      21.7%       0.8%
+blockscale_ck              shape    analytical       34        37.3%      78.5%      20.8%
+blockscale_ck              shape    nearest-shape   221        11.4%      54.3%      12.8%
+fp8_pertensor_hipblaslt    point    extrapolated      6        87.8%     163.0%          -
+fp8_pertensor_hipblaslt    point    measured         96         2.4%      59.0%       0.9%
+fp8_pertensor_hipblaslt    shape    nearest-shape   102        16.7%     132.2%       5.9%
+fp8_pertensor_aiter        point    extrapolated      6         1.0%       8.2%          -
+fp8_pertensor_aiter        point    measured         96         3.7%      20.3%       2.5%
+fp8_pertensor_aiter        shape    nearest-shape   102         6.1%      77.1%       7.3%
+moe:moe_aiter_bf16         point    extrapolated      3        44.5%      46.4%          -
+moe:moe_aiter_bf16         point    measured          5        16.5%      28.3%          -
+moe:moe_aiter_fp8          point    extrapolated      3         8.0%      30.7%          -
+moe:moe_aiter_fp8          point    measured          8         3.6%       8.9%          -
+attn:attn_aiter_mla_fp8    point    extrapolated      6        69.9%     191.2%          -
+attn:attn_aiter_mla_fp8    point    measured          3        23.2%      25.6%          -
+attn:attn_indexer_fp8      point    extrapolated     12        31.9%      84.9%          -
+attn:attn_indexer_fp8      point    measured          6        10.5%      15.5%          -
+
+regime cliffs detected in moe_table (4 transitions — check FMoE CSV / quant_type):
+  moe_aiter_bf16 E=256 k=8 n=256x6144: T=1->2 (230.8->231.9 us, util 0.066->0.124, util-cliff, 1.87x)
+  moe_aiter_bf16 E=256 k=8 n=256x6144: T=2->6 (231.9->230.9 us, util 0.124->0.365, util-cliff, 2.95x)
+  moe_aiter_bf16 E=256 k=8 n=256x6144: T=48->96 (694.0->1348.9 us, util 0.569->0.348, util-cliff, 1.63x)
+  moe_aiter_bf16 E=256 k=8 n=256x6144: T=96->192 (1348.9->2538.4 us, util 0.348->0.193, util-cliff, 1.80x)
+```
+
+- Within a measured shape, decode sizes are accurate: median error 0.5–2.5% at M ≤ 128.
+- Borrowing from another shape has median errors of 6–22% and p90 errors of 54–132%. It cannot see kernel-selection cliffs: one block-scale shape takes 111 µs at M ≤ 8 and 27 µs at M = 16, and borrowing from it overpredicts others by up to 6×. Measure the shapes you serve.
+- Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8.
+- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 23%, indexer 11% median within range, 8–70% when extrapolated.
+- A **regime cliff** is a jump in utilisation of more than 1.5× between adjacent points, usually a kernel-configuration switch. The lookup holds the conservative side and warns.
+
+## MoE and attention lookup
+
+A profile may carry `moe_table` and `attn_table` (from `servedfloor-collect --moe --attention`). The spec names the family (`[kernels] moe_family`, kv-group `attn_family`). Without a matching table, MoE and attention use the formula of the estimate.
+
+With a table the lookup works like GEMMs, in utilisation space (speed of light ÷ measured time, interpolated log-log):
+
+- **MoE**: speed of light = max(distinct experts × 3nk × bytes per weight ÷ read, token-expert pairs × 6nk ÷ peak), interpolated in pairs reaching the rank. Distinct experts come from the same routing as the bound. Fused shared experts are added at bytes ÷ read.
+- **Attention**: speed of light = max(batch × ctx × KV bytes ÷ read, batch × rows × ctx × q heads × FLOPs per head-token ÷ BF16 peak), interpolated in batch × ctx at the nearest rows-per-request. Sparse top-k groups are looked up at their span. A BF16-cache table is scaled for an FP8 cache.
+
+Sources are reported as `moe_ms_by_source` / `attn_ms_by_source`. Tables apply to decode only. Name the family of the kernel the engine actually runs; a table from a reference implementation (`moe_torch`, `attn_sdpa`) describes that implementation.
+
+## Decode and prefill
+
+A decode step is one verify round: the target pass over `--rows` rows per request (1 + draft tokens) plus the draft passes. Prefill is split into `--chunk`-token steps: GEMMs at M = chunk, every expert touched, causal attention over the cached prefix plus half the chunk, cached keys read once, the chunk's KV written. `--cached` sets the prefix hit; `--decode-batch/--decode-rows/--decode-ctx` add decode rows to each step. Only rows that need logits run the LM head.
+
+## Assumptions and limitations
+
+- Perfect overlap inside a kernel; kernels are summed, not overlapped. One read of each touched expert per pass. Balanced EP ranks, no load-imbalance factor.
+- Routing is uniform unless you give measured routing (`--expert-touch`, `--rank-touch`, or `routing` in a case). Uniform overstates expert bytes by tens of percent at B4–B8.
+- Activation traffic only as a declared floor (`[activations]`).
+- Small-kernel counts are declared, not derived. Without them `other` is zero and the estimate is low.
+- The bundled `mi308x` has MoE and attention tables only at GLM-5.3 TP8 shapes. Prefill never uses them: prefill attention is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
+- Collectives: measured engine all-reduce up to 4× the largest measured size, the RCCL table beyond (it can jump at that boundary).
+- A profile is one node and one software stack. Re-measure after a driver, ROCm/CUDA or kernel-library change.
+- Never use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations, and unprofiled totals.
+
+## Network use
+
+Only `servedfloor inventory --hf` uses the network: unauthenticated GETs to `huggingface.co` (or `--hf-base`) for the index and each shard's header. No telemetry.
+
+## Tests
+
+```bash
+python3 -B -m unittest discover -s tests
+```
+
+No network and no GPU needed; the collector smoke test needs CPU PyTorch and is skipped without it.

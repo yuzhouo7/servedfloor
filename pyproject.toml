@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "servedfloor"
+dynamic = ["version"]
+description = "Roofline bound and kernel-level time estimate for LLM decode and prefill, from measured device ceilings and served formats"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Ren Yuzhou" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["llm", "inference", "roofline", "performance", "gpu", "rocm", "vllm", "mixture-of-experts", "speculative-decoding"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: System :: Benchmark",
+]
+
+[project.urls]
+Homepage = "https://github.com/yuzhouo7/servedfloor"
+Issues = "https://github.com/yuzhouo7/servedfloor/issues"
+Changelog = "https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md"
+
+[project.scripts]
+servedfloor = "servedfloor.core:main"
+servedfloor-collect = "servedfloor.collect:main"
+
+[tool.setuptools]
+packages = ["servedfloor", "servedfloor.devices", "servedfloor.models"]
+
+[tool.setuptools.dynamic]
+version = { attr = "servedfloor.core.__version__" }
+
+[tool.setuptools.package-data]
+servedfloor = ["devices/*.json", "models/*.toml", "models/*.json"]

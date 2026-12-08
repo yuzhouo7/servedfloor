@@ -1,0 +1,35 @@
+{
+  "model": "qwen3-4b",
+  "device": "a30",
+  "label": "Qwen3-4B BF16 TP1, vLLM 0.16 on one NVIDIA A30 (shared GPU, idle co-resident service), B8, shared 2,000-token prefix, ctx ~2454: unprofiled engine step rate",
+  "measured_basis": "engine steps/s, unprofiled",
+  "layout": {
+    "tp": 1,
+    "ep": 1,
+    "batch": 8,
+    "rows": 1,
+    "ctx": 2454
+  },
+  "measured_step_ms": 14.733036,
+  "measured_step_note": "median over 5 waves of 1000 / engine steps per second (vLLM iteration counter, 5 Hz scrape, window of 8-13 s with all B requests decoding, CUDA graphs on, cascade attention off, unprofiled); ctx = 2,000-token prompt + tokens generated at the window midpoint; kernel classes: durations of one decode step from a separate profiled window (median over about 58 steps), durations only. gemm = cuBLAS GEMMs, attention = flash-attention kernels (split-KV + combine), other = everything else (norm/SiLU/rope fusions, KV-cache write, split-K reduce, sampling)",
+  "class_map": {
+    "gemm": "gemm",
+    "attention": "attention",
+    "other": "other"
+  },
+  "measured_classes": [
+    {
+      "part": "decode_graph",
+      "ms": {
+        "gemm": 10.5256,
+        "attention": 2.6397,
+        "other": 1.0148
+      },
+      "calls": {
+        "gemm": 145,
+        "attention": 72,
+        "other": 331
+      }
+    }
+  ]
+}

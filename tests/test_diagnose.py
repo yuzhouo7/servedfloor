@@ -1,0 +1,267 @@
+"""Unit tests for servedfloor.diagnose (multi-rank skew separation, prefill filtering, PMC ingestion, CLI)."""
+
+from __future__ import annotations
+
+import contextlib
+import gzip
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import servedfloor as sf
+from servedfloor import core, diagnose as D
+
+
+def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us: float,
+                include_prefill: bool = False, n_steps: int = 3) -> dict:
+    """Build a realistic synthetic Kineto trace with target+draft graphs, optional prefill burst, and rank skew."""
+    events = []
+    t = 1_000_000.0
+    corr = 100
+    for step in range(n_steps):
+        # Optional prefill burst injected between step 0 and step 1 (should be dropped!).
+        if include_prefill and step == 1:
+            t += 20_000.0
+            for i in range(120):
+                corr += 1
+                events.append({"ph": "X", "cat": "cuda_runtime", "name": "hipLaunchKernel",
+                               "ts": t, "dur": 1.0, "args": {"correlation": corr}})
+                events.append({"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_prefill",
+                               "ts": t, "dur": 500.0, "args": {"correlation": corr}})
+                t += 500.0
+            t += 20_000.0
+
+        # Target decode graph (10 kernels)
+        corr += 1
+        events.append({"ph": "X", "cat": "cuda_runtime", "name": "hipGraphLaunch",
+                       "ts": t, "dur": 50.0, "args": {"correlation": corr}})
+        for _ in range(4):
+            events.append({"ph": "X", "cat": "kernel",
+                           "name": "_ZN5aiter50fmoe_bf16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256E.kd",
+                           "ts": t, "dur": 1000.0, "args": {"correlation": corr}})
+            t += 1000.0
+        for _ in range(2):
+            events.append({"ph": "X", "cat": "kernel",
+                           "name": "_ZN5aiter34fused_attn_k2_s48_tp4_r2_tl0_i0_m0E.kd",
+                           "ts": t, "dur": mono_dur_us, "args": {"correlation": corr}})
+            t += mono_dur_us
+        for _ in range(2):
+            events.append({"ph": "X", "cat": "kernel",
+                           "name": "_ZN5aiter32lamportAllReduceTwoShotWaveSplitIDF16bLi4EEEv",
+                           "ts": t, "dur": ar_dur_us, "args": {"correlation": corr}})
+            t += ar_dur_us
+        for _ in range(2):
+            events.append({"ph": "X", "cat": "kernel",
+                           "name": "_ZN5aiter37dynamic_per_group_scaled_quant_kernelIDF16bEv",
+                           "ts": t, "dur": 25.0, "args": {"correlation": corr}})
+            t += 25.0
+
+        # Host gap before draft graph (may contain single-rank profiler stall!)
+        t += host_gap_us
+
+        # Draft graph (2 kernels)
+        corr += 1
+        events.append({"ph": "X", "cat": "cuda_runtime", "name": "hipGraphLaunch",
+                       "ts": t, "dur": 20.0, "args": {"correlation": corr}})
+        events.append({"ph": "X", "cat": "kernel",
+                       "name": "_ZN2ck15kernel_moe_gemm_draftEv",
+                       "ts": t, "dur": 200.0, "args": {"correlation": corr}})
+        t += 200.0
+        events.append({"ph": "X", "cat": "kernel",
+                       "name": "_ZN5aiter32lamportAllReduceTwoShotWaveSplitIDF16bLi4EEEv",
+                       "ts": t, "dur": 20.0, "args": {"correlation": corr}})
+        t += 20.0
+        t += 5000.0
+    return {"traceEvents": events}
+
+
+class DiagnoseUnitTests(unittest.TestCase):
+    def test_demangle_and_classify(self):
+        self.assertEqual(D.normalize_kernel_name("_ZN5aiter34fused_attn_k2_s48_tp4_r2_tl0_i0_m0E.kd"),
+                         "aiter::fused_attn_k2_s48_tp4_r2_tl0_i0_m0")
+        self.assertEqual(D.normalize_kernel_name("_ZN2ck15kernel_moe_gemmINS_1XEEEv"), "ck::kernel_moe_gemm")
+        self.assertEqual(D.classify_kernel("_ZN5aiter32lamportAllReduceTwoShotWaveSplitIDF16bLi8EEEv"), "comm")
+        self.assertEqual(D.classify_kernel("_ZN5aiter50fmoe_bf16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256E.kd"), "moe")
+        self.assertEqual(D.classify_kernel("_ZN5aiter36mla_a8w8_qh16_qseqlen1_gqaratio16_psE.kd"), "attention")
+        self.assertEqual(D.classify_kernel("Cijk_Ailk_Bljk_BBS_MT384x48x64_MI16x16x1"), "gemm")
+        self.assertEqual(D.classify_kernel("_ZN5aiter37dynamic_per_group_scaled_quant_kernelEv"), "other")
+
+    def test_multirank_skew_separation_and_prefill_drop(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            # Rank 0 & 1 wait 500 ms inside AR and 20 ms inside the fused attention kernel for delayed rank 2 (which has 500 ms host stall)
+            specs = [
+                (0, 500_000.0, 20_000.0, 100.0),
+                (1, 500_000.0, 20_000.0, 100.0),
+                (2, 15.0, 250.0, 500_000.0),
+            ]
+            for rid, ar_us, mono_us, gap_us in specs:
+                rdir = root / f"rank{rid}"
+                rdir.mkdir()
+                with gzip.open(rdir / "step.pt.trace.json.gz", "wt") as f:
+                    json.dump(_make_trace(rid, ar_dur_us=ar_us, mono_dur_us=mono_us,
+                                          host_gap_us=gap_us, include_prefill=True, n_steps=3), f)
+
+            # Optional rocprofv3 PMC CSV summary
+            pmc = root / "pmc.csv"
+            pmc.write_text(
+                "Kernel_Name,VALUUtilization,L2CacheHit\n"
+                "_ZN5aiter50fmoe_bf16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256E.kd,64.5,41.2\n"
+            )
+
+            dev = sf.load_device("mi308x")
+            rep = D.diagnose_traces([root], model=sf.Model("glm53"), device=dev, tp=8, ep=1,
+                                    batch=1, ctx=8192, rows=6, pmc_path=pmc, top_n=10)
+
+            self.assertEqual(rep["ranks"], 3)
+            self.assertEqual(rep["steps_aligned"], 3)
+            self.assertEqual(rep["prefill_chunks_dropped"], 1)
+
+            ss = rep["step_summary"]
+            # True wire AR is 2*15 us + 20 us = 0.05 ms (NOT 1000 ms!)
+            self.assertAlmostEqual(ss["wire_comm_ms"], 0.05, places=2)
+            self.assertGreater(ss["comm_rank_skew_ms"], 900.0)
+            # Fused-sync attention-kernel skew (~39.5 ms) stripped out
+            self.assertGreater(ss["fused_sync_rank_skew_ms"], 35.0)
+            # Host gap min_rank = 0.1 ms, max_rank = 500 ms
+            self.assertAlmostEqual(ss["min_rank_host_gap_ms"], 0.1, places=2)
+            self.assertAlmostEqual(ss["max_rank_host_gap_ms"], 500.0, places=1)
+            # De-skewed step should be ~4.9 ms (4.0 MoE + 0.5 mono + 0.05 AR + 0.05 quant + 0.2 draft + 0.1 host gap)
+            self.assertAlmostEqual(ss["deskewed_step_ms"], 4.9, delta=0.2)
+
+            # PMC attached to MoE kernel
+            top_by_name = {k["kernel"]: k for k in rep["top_bottlenecks"]}
+            moe_k = top_by_name["aiter::fmoe_bf16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256"]
+            self.assertEqual(moe_k["pmc"]["VALUUtilization"], 64.5)
+            self.assertEqual(moe_k["pmc"]["L2CacheHit"], 41.2)
+
+            # CLI round-trip with --json
+            out_json = root / "diag.json"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = core.main(["diagnose", str(root), "--model", "glm53", "--device", "mi308x",
+                                "--pmc", str(pmc), "--json", str(out_json)])
+            self.assertEqual(rc, 0)
+            self.assertIn("skew separation:", buf.getvalue())
+            self.assertIn("PMC(L2CacheHit=41.2", buf.getvalue())
+            self.assertEqual(json.loads(out_json.read_text())["schema"], "servedfloor-diagnose/v1")
+
+    def test_single_rank_and_eager_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            ev = [
+                {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 100.0, "dur": 500.0},
+                {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 610.0, "dur": 500.0},
+                {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 50_000.0, "dur": 500.0},
+                {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 50_510.0, "dur": 500.0},
+            ]
+            p.write_text(json.dumps({"traceEvents": ev}))
+            rep = D.diagnose_traces([p])
+            self.assertEqual(rep["ranks"], 1)
+            self.assertEqual(rep["steps_aligned"], 2)
+            self.assertAlmostEqual(rep["step_summary"]["deskewed_kernel_ms"], 1.0, places=2)
+
+    def test_empty_trace_raises_clean_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            p.write_text(json.dumps({"traceEvents": []}))
+            with self.assertRaises(core.ServedfloorError):
+                D.diagnose_traces([p])
+
+    def test_diff_traces_waterfall_and_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            base_dir = Path(d) / "base"
+            cand_dir = Path(d) / "cand"
+            base_dir.mkdir()
+            cand_dir.mkdir()
+            # Base: 2 ranks with skew on AR; Cand: faster MoE + eliminated quant kernel + shorter host gap.
+            for r, ar_b, hg_b in ((0, 100.0, 200.0), (1, 500.0, 900.0)):
+                (base_dir / f"tp{r}_rank{r}.pt.trace.json.gz").write_bytes(
+                    gzip.compress(json.dumps(_make_trace(r, ar_dur_us=ar_b, mono_dur_us=300.0, host_gap_us=hg_b)).encode())
+                )
+            for r, ar_c, hg_c in ((0, 80.0, 50.0), (1, 400.0, 300.0)):
+                tr = _make_trace(r, ar_dur_us=ar_c, mono_dur_us=200.0, host_gap_us=hg_c)
+                # Drop dynamic_per_group_scaled_quant_kernel in cand to verify ELIMINATED status.
+                tr["traceEvents"] = [
+                    e for e in tr["traceEvents"]
+                    if "dynamic_per_group_scaled_quant_kernel" not in e.get("name", "")
+                ]
+                (cand_dir / f"tp{r}_rank{r}.pt.trace.json.gz").write_bytes(
+                    gzip.compress(json.dumps(tr).encode())
+                )
+            out_json = Path(d) / "diff.json"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = core.main([
+                    "diff", str(base_dir), str(cand_dir),
+                    "--model", "glm53", "--device", "mi308x",
+                    "--tp", "8", "--batch", "8", "--rows", "6", "--ctx", "8192",
+                    "--json", str(out_json),
+                ])
+            self.assertEqual(rc, 0)
+            diff = json.loads(out_json.read_text())
+            self.assertEqual(diff["schema"], "servedfloor-diff/v1")
+            self.assertGreater(diff["summary"]["saved_ms"], 0.3)
+            self.assertGreater(diff["summary"]["speedup_pct"], 0.0)
+            statuses = {k["kernel"]: k["status"] for k in diff["top_kernel_deltas"]}
+            self.assertEqual(statuses.get("aiter::dynamic_per_group_scaled_quant_kernel"), "ELIMINATED")
+            self.assertIn("per-component ablation waterfall", buf.getvalue())
+
+    def test_diagnose_efficiency_and_bmm_scenario(self):
+        dev = core.load_device("mi308x")
+        stock = core.Model("glm53", "rocm_stock")
+        tuned = core.Model("glm53", "rocm_tuned")
+        with tempfile.TemporaryDirectory() as t:
+            spec = Path(t) / "glm53.toml"
+            src = Path(core.__file__).resolve().parent / "models"
+            (Path(t) / "glm53.inventory.json").write_text((src / "glm53.inventory.json").read_text())
+            spec.write_text((src / "glm53.toml").read_text() + """
+[scenarios.bmm_split]
+extends = "rocm_tuned"
+
+[[scenarios.bmm_split.bmm_ops]]
+name = "mla_w_uk"
+batch_heads = 64
+n = 512
+k = 192
+dtype = "bf16"
+family = "bmm_bf16"
+layers = 78
+class = "gemm"
+replaces = 'kv_b_proj\\.weight$'
+""")
+            split = core.Model(spec, "bmm_split")
+        for b in (1, 8):
+            r_s = core.decode_step(stock, dev, tp=8, ep=1, batch=b, ctx=8192, rows=6)
+            k_s = core.kernel_estimate(stock, dev, r_s, tp=8, ep=1, batch=b, rows=6)
+            r_c = core.decode_step(tuned, dev, tp=8, ep=1, batch=b, ctx=8192, rows=6)
+            k_c = core.kernel_estimate(tuned, dev, r_c, tp=8, ep=1, batch=b, rows=6)
+            r_h = core.decode_step(split, dev, tp=8, ep=1, batch=b, ctx=8192, rows=6)
+            k_h = core.kernel_estimate(split, dev, r_h, tp=8, ep=1, batch=b, rows=6)
+            self.assertLess(k_c["kernel_est_ms"], k_s["kernel_est_ms"])
+            self.assertEqual({o["family"] for o in k_h["bmm_ops"]}, {"bmm_bf16"})
+            self.assertNotEqual(k_h["kernel_est_ms"], k_c["kernel_est_ms"])
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            p.write_text(json.dumps(_make_trace(0, ar_dur_us=100.0, mono_dur_us=300.0, host_gap_us=200.0)))
+            rep = D.diagnose_traces([p], model=stock, device=dev, tp=8, batch=8, rows=6, ctx=8192)
+            self.assertIsNotNone(rep["model_reference"]["roofline_eff_pct"])
+            self.assertIsNotNone(rep["model_reference"]["achieved_step_gbps"])
+            moe_row = next(c for c in rep["classes"] if c["class"] == "moe")
+            self.assertIsNotNone(moe_row["roofline_eff_pct"])
+            self.assertIsNotNone(moe_row["achieved_gbps"])
+            gw = rep.get("gap_waterfall")
+            self.assertIsNotNone(gw)
+            self.assertGreater(gw["irreducible_floor_ms"], 0.0)
+            self.assertGreater(gw["total_kernel_calls"], 0.0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                D.print_report(rep, top_n=5)
+            self.assertIn("hardware-limit gap waterfall", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

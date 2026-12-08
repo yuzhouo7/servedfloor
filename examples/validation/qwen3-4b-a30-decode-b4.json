@@ -1,0 +1,15 @@
+{
+  "model": "qwen3-4b",
+  "device": "a30",
+  "label": "Qwen3-4B BF16 TP1, vLLM 0.16 on one NVIDIA A30 (shared GPU, idle co-resident service), B4, shared 2,000-token prefix, ctx ~2441: unprofiled engine step rate",
+  "measured_basis": "engine steps/s, unprofiled",
+  "layout": {
+    "tp": 1,
+    "ep": 1,
+    "batch": 4,
+    "rows": 1,
+    "ctx": 2441
+  },
+  "measured_step_ms": 13.224867,
+  "measured_step_note": "median over 5 waves of 1000 / engine steps per second (vLLM iteration counter, 5 Hz scrape, window of 8-13 s with all B requests decoding, CUDA graphs on, cascade attention off, unprofiled); ctx = 2,000-token prompt + tokens generated at the window midpoint"
+}

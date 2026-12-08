@@ -1,0 +1,18 @@
+{
+  "model": "glm53",
+  "label": "GLM-5.3 TP8 MTP5, hot 8K, B8, vLLM 0.33 ROCm: unprofiled engine step rate",
+  "measured_basis": "engine steps/s, unprofiled",
+  "layout": {
+    "tp": 8,
+    "ep": 1,
+    "batch": 8,
+    "rows": 6,
+    "ctx": 8192,
+    "yield": 5.02041204281645
+  },
+  "measured_step_ms": 51.056570703359796,
+  "measured_step_note": "median over 4 usable measurement windows of 1000 / engine steps per second (vLLM iteration counter rate, 1 Hz scrape, window >= 12 s, unprofiled engine); yield = 1 + accepted/drafts from the speculative-decode counters",
+  "routing": {
+    "note": "uniform routing (no measured routes for this batch); expert bytes are overstated"
+  }
+}

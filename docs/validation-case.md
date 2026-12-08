@@ -1,0 +1,46 @@
+# Validation cases and kernel records
+
+## Validation case (`servedfloor check`)
+
+A validation case is one JSON file describing one measured decode step. [`examples/check/ergo-illustrative.json`](../examples/check/ergo-illustrative.json) shows the format with made-up numbers.
+
+| Key | Meaning |
+|---|---|
+| `model` | Bundled model name or path to a model TOML. |
+| `scenario` | Optional scenario of that model (served formats, GEMM families, and for a model whose measured path differs, kernel folding and the target all-reduce count: see [model-spec.md](model-spec.md#tables)). Pick the scenario that matches the engine path the measurement came from. |
+| `device` | Optional device profile (bundled name or path) for `servedfloor validate`; a case without it uses the command's `--device` (default `mi308x`). `check` always uses its own `--device`. |
+| `label` | Free text printed with the result. |
+| `measured_basis` | Optional short text naming how the measurement was taken (for example `engine steps/s, unprofiled`); `servedfloor validate` prints it. |
+| `layout` | `tp`, `ep`, `batch`, `rows` (token rows verified per request in the target pass, 1 + drafts), `ctx`; optional `yield` (output tokens per request per step) and `kv_per` (`row` / `request`). |
+| `routing` | Optional measured routing: `touch_pairs` (distinct expert-layer pairs over the target pass), `draft_touch_pairs`, or `rank_touch` (busiest rank's distinct experts per layer). Without it routing is uniform, which overstates expert bytes for real, concentrated routing. |
+| `measured_step_ms` | The measured step (or verify-round) time to compare totals with. Prefer an unprofiled device or client time. |
+| `class_map` | Your profiler's class name → servedfloor class (`gemm`, `moe`, `attention`, `comm`, `other`, `draft`). Unmapped names are used as given. |
+| `measured_classes` | List of parts (e.g. target graph, outside graphs, draft graphs), each with `ms` and optional `calls` per class for one step. Parts are summed. |
+
+Output per class: model calls, measured calls, estimated ms, measured ms, measured-to-model ratio, and a flag:
+
+- `BELOW_ESTIMATE`: measured below 90% of the kernel-level estimate. The byte count, the routing or the ceiling is overstated for that class; do not rely on the estimate for it until resolved.
+- `NOT_MODELLED`: measured time in a class the model has no kernels for (for example small kernels when the spec has no `[kernels]` counts).
+
+Matching call counts check the model's kernel structure (fusions, kernels per tensor, per-layer counts) independently of timing. Classes whose counts or per-call times were calibrated from the same measurement are not independent evidence.
+
+Kernel durations from a profiled window are fine for per-class time; the profiled window's wall or step time is not (profilers can slow a graph-mode engine by an order of magnitude).
+
+## Prefill cases
+
+`"kind": "prefill"` with `layout` = `tp`, `ep`, `new`, `cached`, `chunk` and `measured_ttft_s`. The output has the per-class kernel-level estimate summed over chunks and the measured-to-model ratio for the total; per-class prefill measurements are not compared yet.
+
+## Kernel records (`servedfloor kernel`)
+
+JSON lines, one per kernel: `kernel` (name), `us` (duration), `bytes` (bytes moved, e.g. from hardware counters), `flops`, and `dtype` (`bf16`, `fp8`, `a16w4`, `a8w4` or a peak family of the device). See [`examples/kernels.jsonl`](../examples/kernels.jsonl).
+
+A record the device cannot tag (for example `fp8` on a device without an FP8 peak) prints a line with `kernel` and `error`, and the remaining records are still tagged.
+
+Output: achieved GB/s and TFLOP/s, their share of the device's measured read bandwidth and GEMM peak, the kernel's own roofline time (max of bytes ÷ read and FLOPs ÷ peak), the roofline gap (duration ÷ that time), and a tag:
+
+- `memory` / `compute`: the larger share, when the kernel is big enough to load the machine.
+- `latency`: neither share reaches 10%, or the kernel's own roofline time is below twice the device's minimum kernel duration. Bandwidth or FLOP work will not move such a kernel; fewer launches, fusion or occupancy will.
+
+## Many cases at once (`servedfloor validate`)
+
+`servedfloor validate [--cases DIR] [--device D] [--json PATH]` runs every `*.json` validation case in a directory (default: [`examples/validation/`](../examples/validation/) of a clone) and prints one row per case (device, roofline, kernel est, measured, measured-to-model ratio, roofline gap) plus a per-class table for decode cases with `measured_classes`. See [validation.md](validation.md).

@@ -1,0 +1,292 @@
+# GLM-5.3 (zai-org/GLM-5.3, FP8 block-128 checkpoint) as served by vLLM 0.33 on ROCm: TP8, MTP5, FP8 experts.
+# Inventory: safetensors headers of the 141 shards (see glm53.inventory.json for the index and config sha256).
+# 78 layers (3 dense, 75 MoE: 256 routed top-8 + 1 shared, all FP8), MLA (kv_lora 512 + rope 64) with a DSA indexer
+# on 21 "full" layers; one MTP layer run five times per step, reusing the main LM head.
+# q_a/kv_a projections, the indexer and the router are replicated on every rank (not split by TP).
+# Kernel counts and small-kernel counts were calibrated from one serving trace of vLLM on MI308X (TP8, hot 8K prefix,
+# batch 1); they are declared, not derived.
+name = "GLM-5.3"
+inventory = "glm53.inventory.json"
+hidden_size = 6144
+quant_scale = 'weight_scale_inv$'
+# Row-parallel (TP splits K) projections; everything else in tp_split splits N.
+split_k = ['o_proj\.weight$', 'down_proj\.weight$']
+
+[layers]
+target = 78
+draft = 1
+
+[section_alias]
+main = "target"
+mtp = "draft"
+
+[roles]
+'\.mlp\.experts\.#\.' = "expert"
+'\.mlp\.shared_experts\.' = "shared"
+'^lm_head\.' = "lm_head"
+'embed_tokens' = "embedding"
+'\.self_attn\.(kv_b_proj|q_b_proj|o_proj)\.' = "attn_split"
+'\.mlp\.(gate|up|down)_proj\.' = "dense_ffn"
+'\.self_attn\.indexer\.(wq_b|wk|weights_proj)\.' = "indexer"
+'\.self_attn\.(q_a_proj|kv_a_proj_with_mqa)\.' = "attn_repl"
+'\.mlp\.gate\.' = "router"
+'\.eh_proj\.' = "draft_proj"
+'(norm|layernorm)\.(weight|bias)$|\.(enorm|hnorm)\.' = "small"
+
+[experts.target]
+num_experts = 256
+top_k = 8
+moe_layers = 75
+
+[experts.draft]
+num_experts = 256
+top_k = 8
+moe_layers = 1
+
+# MTP: five sequential passes; the first sees the target's verified rows, later passes one row per request.
+[draft]
+passes = 5
+first_rows = "target"
+rows = 1
+reread = ["lm_head"]
+
+[compute_format]
+expert = "fp8"
+shared = "fp8"
+dense_ffn = "fp8"
+attn_split = "fp8"
+attn_repl = "fp8"
+indexer = "fp8"
+lm_head = "bf16"
+router = "bf16"
+draft_proj = "bf16"
+
+# Kernel structure for the kernel-level estimate. Checked against the full-graph kernel census of that trace: this fusion set
+# gives exactly the measured 513 GEMM calls per target graph (+1 LM head outside the graph); shared experts run inside
+# the fused MoE kernel; MLA main+reduce is 2 kernels/layer, the indexer MQA + 2 TopK 3/layer.
+[gemm]
+expert = "blockscale_ck"  # fallback when the device has no moe_table: grouped MoE GEMM at this family's best measured rate
+attn_split = "blockscale_ck"
+attn_repl = "blockscale_ck"
+dense_ffn = "blockscale_ck"
+indexer = "blockscale_ck"
+router = "bf16"
+lm_head = "bf16"
+draft_proj = "bf16"
+
+[fuse]
+'\.self_attn\.(q_a_proj|kv_a_proj_with_mqa)\.weight$' = "fused_qkv_a"
+'\.mlp\.(gate|up)_proj\.weight$' = "dense_gate_up"
+'\.indexer\.(wk|weights_proj)\.weight$' = "indexer_k_weights"
+
+# Absorbed MLA W_UK and W_UV run as BF16 batched GEMMs over local heads (64 / TP), replacing kv_b_proj 2-D GEMM launches.
+[[bmm_ops]]
+name = "mla_w_uk"
+batch_heads = 64
+n = 512
+k = 192
+dtype = "bf16"
+layers = 78
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mla_w_uv"
+batch_heads = 64
+n = 256
+k = 512
+dtype = "bf16"
+layers = 78
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mtp_mla_w_uk"
+section = "draft"
+batch_heads = 64
+n = 512
+k = 192
+dtype = "bf16"
+layers = 1
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mtp_mla_w_uv"
+section = "draft"
+batch_heads = 64
+n = 256
+k = 512
+dtype = "bf16"
+layers = 1
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+# Activation traffic floor for per-layer small ops (norm, FP8 group quant, head pad16, MoE sorting: ~8 hidden reads/writes
+# per token per layer). At small batch, launch latency dominates; at large batch / prefill, activation bandwidth dominates.
+[activations]
+bytes_per_token_layer = 98304
+draft_bytes_per_token_layer = 98304
+
+# Sampling outside the decode graph (4 kernels included in the 94-kernel per-step census; small_per_step holds the remaining 90).
+[sampling]
+vocab_size = 154880
+kernels = 4
+dtype_bytes = 4
+per_draft_pass = false
+
+# Small kernels (quant, norm, rope, TopK, copies) per layer and per step, taken from the same census
+# (target 755 / 78 layers; draft 126 per pass; outside graphs 90 + 4 sampling = 94). Counts are calibrated, not predicted.
+[kernels]
+moe_includes = ["shared"]
+moe_family = "moe_aiter_fp8"  # priced from the device's measured moe_table when it has this family
+small_per_layer = 9.68
+small_per_draft_layer = 25.2
+small_per_step = 90
+
+[parallel]
+tp_split = ["attn_split", "shared", "dense_ffn", "lm_head"]
+replicated = ["attn_repl", "indexer", "router", "draft_proj", "small"]
+lookup = ["embedding"]
+allreduce_per_layer = 2
+
+# Sparse attention reads the top-2048 selected latent rows (FP8 576 B: kv_lora 512 + rope 64) per query;
+# the indexer scans every cached key (128 + 4 B) on the 21 full-indexer layers. per = "row" charges each verified
+# query; --kv-per request assumes reuse across one request's query block.
+[[kv_groups]]
+name = "sparse-latent"
+attn_family = "attn_aiter_mla_fp8"  # measured decode-attention table family; attn_* keys give the benchmark shape
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2  # MLA decode main + reduce
+q_heads = 64
+flops_per_head_token = 2176  # absorbed MLA: QK 2x(512+64) + PV 2x512
+attn_format = "fp8"
+layers = 78
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+[[kv_groups]]
+name = "indexer-scan"
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3  # MQA logits + 2 TopK
+q_heads = 32
+q_heads_split = false  # indexer is replicated on every rank
+flops_per_head_token = 256  # 2 x index_head_dim 128
+attn_format = "fp8"  # deepgemm fp8_paged_mqa_logits
+layers = 21
+bytes_per_token = 132
+per = "row"
+
+[[kv_groups]]
+name = "mtp-sparse-latent"
+attn_family = "attn_aiter_mla_fp8"  # measured decode-attention table family; attn_* keys give the benchmark shape
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2176  # absorbed MLA: QK 2x(512+64) + PV 2x512
+attn_format = "fp8"
+section = "draft"
+layers = 1
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+[[kv_groups]]
+name = "mtp-indexer-scan"
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3
+q_heads = 32
+q_heads_split = false  # indexer is replicated on every rank
+flops_per_head_token = 256  # 2 x index_head_dim 128
+attn_format = "fp8"  # deepgemm fp8_paged_mqa_logits
+section = "draft"
+layers = 1
+bytes_per_token = 132
+per = "row"
+
+# ROCm serving stack scenarios:
+#   rocm_stock  stock ROCm FP8-KV decode path (6 separate graph replays per step: 1 target + 5 MTP passes,
+#               host/graph launch bubble floor, FP8 MLA + real FP8 indexer table hooks).
+#   rocm_tuned  tuned ROCm stack on top of rocm_stock: fused_qkv_a on B-preshuffle block-scale GEMMs, fewer small kernels.
+[scenarios.rocm_stock.kernels]
+graphs_per_step = 6
+graph_launch_us = 150.0
+
+[[scenarios.rocm_stock.kv_groups]]
+name = "sparse-latent"
+attn_family = "attn_aiter_mla_fp8"
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2176
+attn_format = "fp8"
+layers = 78
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+[[scenarios.rocm_stock.kv_groups]]
+name = "indexer-scan"
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+layers = 21
+bytes_per_token = 132
+per = "row"
+
+[[scenarios.rocm_stock.kv_groups]]
+name = "mtp-sparse-latent"
+attn_family = "attn_aiter_mla_fp8"
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2176
+attn_format = "fp8"
+section = "draft"
+layers = 1
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+[[scenarios.rocm_stock.kv_groups]]
+name = "mtp-indexer-scan"
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+section = "draft"
+layers = 1
+bytes_per_token = 132
+per = "row"
+
+[scenarios.rocm_tuned]
+extends = "rocm_stock"
+
+[scenarios.rocm_tuned.gemm_overrides]
+'^fused_qkv_a$' = "blockscale_bpreshuffle"
+
+[scenarios.rocm_tuned.kernels]
+small_per_layer = 9.0
+small_per_draft_layer = 22.0

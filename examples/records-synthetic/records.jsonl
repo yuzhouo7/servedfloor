@@ -1,0 +1,13 @@
+{"type": "info", "device": "Example GPU (SYNTHETIC numbers, not a measurement)", "cu": 100, "ngpu": 8, "torch": "example", "hip": "example", "aiter": null, "note": "Illustrative values for docs and tests only."}
+{"type": "hbm", "op": "read", "gib": 1, "gbps": 3600.0, "iters": 100}
+{"type": "hbm", "op": "read", "gib": 4, "gbps": 4000.0, "iters": 100}
+{"type": "hbm", "op": "read", "gib": 16, "gbps": 3950.0, "iters": 100}
+{"type": "hbm", "op": "write", "gib": 4, "gbps": 3500.0, "iters": 100}
+{"type": "gemm", "family": "bf16", "label": "square", "m": 4096, "n": 8192, "k": 8192, "us": 1357.42, "tflops": 405.0}
+{"type": "gemm", "family": "bf16", "label": "square", "m": 16384, "n": 8192, "k": 8192, "us": 4886.72, "tflops": 450.0}
+{"type": "gemm", "family": "fp8_pertensor", "label": "square", "m": 4096, "n": 8192, "k": 8192, "us": 678.71, "tflops": 810.0}
+{"type": "gemm", "family": "fp8_pertensor", "label": "square", "m": 16384, "n": 8192, "k": 8192, "us": 2443.36, "tflops": 900.0}
+{"type": "gemm", "family": "bf16", "label": "decode", "m": 8, "n": 4096, "k": 4096, "us": 12.0, "tflops": 22.37}
+{"type": "gemm", "family": "bf16", "label": "decode", "m": 64, "n": 4096, "k": 4096, "us": 12.0, "tflops": 178.96}
+{"type": "gemm", "family": "fp8_pertensor", "label": "decode", "m": 8, "n": 4096, "k": 4096, "us": 12.0, "tflops": 22.37}
+{"type": "gemm", "family": "fp8_pertensor", "label": "decode", "m": 64, "n": 4096, "k": 4096, "us": 12.0, "tflops": 178.96}

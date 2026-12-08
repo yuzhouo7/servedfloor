@@ -1,0 +1,55 @@
+# Qwen3-4B (Qwen/Qwen3-4B, BF16 dense, tied embeddings) as served by vLLM 0.16 on one NVIDIA A30: TP1, no speculative decoding.
+# Inventory: safetensors headers of the 3 shards (see qwen3-4b.inventory.json for the index and config sha256).
+# 36 layers, hidden 2560, GQA 32 q / 8 kv heads, head_dim 128, SwiGLU 9728, vocab 151,936, no sliding window.
+# The checkpoint has no lm_head tensor (tie_word_embeddings): the embedding matrix is read in full as the LM head each
+# step, so it is mapped to the lm_head role; the embedding row lookup itself (B rows) is not charged.
+# vLLM fuses q/k/v into one GEMM and gate/up into one GEMM per layer, so a layer is 4 GEMMs plus the attention kernel.
+# Kernel counts come from one torch.profiler window of the same vLLM run (CUDA graphs, batch 1): 512 kernels per decode step =
+# 145 GEMMs (4 per layer + LM head), 72 attention kernels (flash-attention split-KV + combine, 2 per layer) and 295 small
+# kernels (fused RMSNorm / q-k norm / rope / SiLU-and-mul triton kernels, KV-cache write, cuBLAS split-K reduce and workspace
+# copy: 7.94 per layer, 9 outside the layers). Declared from that window, not derived; larger batches add small kernels.
+name = "Qwen/Qwen3-4B"
+inventory = "qwen3-4b.inventory.json"
+hidden_size = 2560
+split_k = ['o_proj\.weight$', 'down_proj\.weight$']
+
+[layers]
+target = 36
+
+[roles]
+'^model\.embed_tokens\.' = "lm_head"
+'\.self_attn\.(q_proj|k_proj|v_proj|o_proj)\.' = "attn_proj"
+'\.mlp\.(gate|up|down)_proj\.' = "ffn"
+'(norm)\.weight$' = "small"
+
+[compute_format]
+attn_proj = "bf16"
+ffn = "bf16"
+lm_head = "bf16"
+
+[gemm]
+attn_proj = "bf16"
+ffn = "bf16"
+lm_head = "bf16"
+
+[fuse]
+'\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
+'\.mlp\.(gate|up)_proj\.weight$' = "gate_up_proj"
+
+[kernels]
+small_per_layer = 7.94
+small_per_step = 9
+
+[parallel]
+tp_split = ["attn_proj", "ffn", "lm_head"]
+replicated = ["small"]
+allreduce_per_layer = 2
+
+[[kv_groups]]
+name = "gqa"
+q_heads = 32
+layers = 36
+kv_heads = 8
+head_dim = 128
+kv_bytes = 2
+kernels = 2  # flash-attention split-KV + combine

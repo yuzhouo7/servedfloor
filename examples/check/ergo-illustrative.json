@@ -1,0 +1,41 @@
+{
+  "model": "ergo",
+  "label": "Ergo TP8/EP8 8K B1 \u2014 ILLUSTRATIVE numbers to show the format, not a measurement",
+  "layout": {
+    "tp": 8,
+    "ep": 8,
+    "batch": 1,
+    "rows": 1,
+    "ctx": 8192
+  },
+  "measured_step_ms": 12.0,
+  "class_map": {
+    "Cijk_gemm": "gemm",
+    "fused_moe": "moe",
+    "paged_attention": "attention",
+    "cross_device_reduce": "comm",
+    "rms_norm": "other",
+    "rope": "other"
+  },
+  "measured_classes": [
+    {
+      "part": "step",
+      "ms": {
+        "Cijk_gemm": 7.1,
+        "fused_moe": 1.6,
+        "paged_attention": 0.5,
+        "cross_device_reduce": 1.9,
+        "rms_norm": 0.6,
+        "rope": 0.3
+      },
+      "calls": {
+        "Cijk_gemm": 320,
+        "fused_moe": 63,
+        "paged_attention": 64,
+        "cross_device_reduce": 128,
+        "rms_norm": 129,
+        "rope": 64
+      }
+    }
+  ]
+}

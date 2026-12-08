@@ -1,0 +1,228 @@
+# DeepSeek-V4.1-Flash (deepseek-ai/DeepSeek-V4.1-Flash) as served by a vLLM 0.34 pre-release build on ROCm: TP4/EP4, DSpark5.
+# Inventory: safetensors headers of the 48 shards (see dsv41.inventory.json for the index and config sha256).
+# 40 layers: 384 routed experts top-6 (MXFP4 in the checkpoint, served as online block-128 FP8) + 1 shared; three
+# DSpark draft layers (128 experts top-3) run as one parallel pass over 5 rows per request.
+# Scenarios for the attention projections (the rest is the same):
+#   fp8_attention  target attention weights stay as in the checkpoint (FP8 with E8M0 32x32 scales); draft attention,
+#                  shared MLP, indexer, compressor and draft projection are BF16. This is the default.
+#   bf16_attention target and draft attention weights are served as BF16 (a stock engine without FP8 attention).
+#   fp8_attention_mono  fp8_attention on the fused (mono) attention path (fused attention projections, 1 target all-reduce per layer).
+# Per-step kernel counts ([kernels], [fuse], kernel counts per kv group) were calibrated from one vLLM serving trace of
+# DeepSeek-V4.1-Flash on MI308X (TP4/EP4, DSpark5, FP8 attention kernels, 8 requests x 6 rows, FULL graphs); they are
+# declared, not derived. The per-bucket times of the BF16-attention validation cases carry no counts.
+name = "DeepSeek-V4.1-Flash"
+inventory = "dsv41.inventory.json"
+hidden_size = 5120
+quant_scale = '\.scale$'
+# Row-parallel projections (TP splits K).
+split_k = ['\.attn\.wo_b\.weight$', '\.shared_experts\.w2\.weight$']
+default_scenario = "fp8_attention"
+
+[layers]
+target = 40
+draft = 3
+
+[sections]
+'^mtp\.' = "draft"
+
+[roles]
+'\.ffn\.experts\.#\.' = "expert"
+'\.ffn\.shared_experts\.' = "shared"
+'^head\.' = "lm_head"
+'^embed\.' = "embedding"
+'\.attn\.(wq_b|wo_a|wo_b)\.' = "attn_split"
+'\.attn\.(wq_a|wkv)\.' = "attn_repl"
+'\.attn\.indexer\.(wq_b|wk|weights_proj)\.' = "indexer"
+'\.attn\.compressor\.(wkv|wgate)\.' = "compressor"
+'\.ffn\.gate\.weight$' = "router"
+'\.main_proj\.' = "draft_proj"
+'\.markov_head\.head\.' = "markov_w2"
+'\.markov_head\.embed\.' = "markov_w1"
+'\.engram\.embed\.' = "engram_table"
+'\.engram\.wkv\.' = "engram_proj"
+'\.hc_(attn|ffn)_fn$' = "mhc"
+'^(vision|aligner|image_)' = "vision"
+'norm|attn_sink|\.hc_(attn|ffn)_(base|scale)$|\.ffn\.gate\.bias|\.engram\.[kq]_weight$|confidence_head' = "small"
+
+[packed]
+'\.ffn\.experts\.#\.w[123]\.weight$' = 2
+
+[experts.target]
+num_experts = 384
+top_k = 6
+moe_layers = 40
+
+[experts.draft]
+num_experts = 128
+top_k = 3
+moe_layers = 3
+
+# DSpark: one parallel pass of the three draft layers over 5 rows per request; target and draft both scan the
+# TP-sharded LM head; the Markov W2 head is read at least once per round (replicated, disable_tp).
+[draft]
+passes = 1
+first_rows = 5
+reread = ["lm_head"]
+
+[served]
+expert = "fp8_block128"
+shared = "bf16"
+indexer = "bf16"
+compressor = "bf16"
+draft_proj = "bf16"
+"draft.attn_split" = "bf16"
+"draft.attn_repl" = "bf16"
+
+[scenarios.fp8_attention.served]
+attn_split = "checkpoint"
+attn_repl = "checkpoint"
+
+# FP8 attention kernels have no micro-benchmark of their own; block-scale preshuffle is the nearest measured family
+# (assumption).
+[scenarios.fp8_attention.gemm]
+attn_split = "blockscale_bpreshuffle"
+attn_repl = "blockscale_bpreshuffle"
+
+# The fused (mono) attention serving path, as in the kernel census: the 5 target attention projections per layer (wq_a, wkv, wq_b,
+# wo_a, wo_b) run inside the two fused attention kernels (no launch of their own, priced at the speed of light of their
+# bytes, booked with attention), and the target layers do 1 all-reduce each; the draft layers keep 2. The draft attention is
+# BF16 and not mono.
+[scenarios.fp8_attention_mono]
+extends = "fp8_attention"
+
+[scenarios.fp8_attention_mono.fold]
+target = ['\.attn\.(wq_a|wkv|wq_b|wo_a|wo_b)\.weight$']
+
+[scenarios.fp8_attention_mono.parallel]
+target_allreduce_per_layer = 1
+
+[scenarios.bf16_attention.served]
+attn_split = "bf16"
+attn_repl = "bf16"
+
+[compute_format]
+expert = "fp8"
+shared = "bf16"
+attn_split = "fp8"
+attn_repl = "fp8"
+indexer = "bf16"
+compressor = "bf16"
+lm_head = "bf16"
+router = "bf16"
+draft_proj = "bf16"
+
+# Kernel structure for the kernel-level estimate. Checked against the full-graph kernel census of that trace (rank 0, one
+# step): the fusion set below gives the measured GEMM calls outside the folded attention projections, i.e. 120 router and
+# shared-expert GEMMs, 24 compressor and indexer GEMMs and 1 LM head in the target pass. The 5 target attention projections
+# per layer run inside the two fused attention kernels of the mono path (counted by kv_groups): the fp8_attention_mono
+# scenario folds them ([fold]); the other scenarios price them as 200 separate GEMM calls above the trace. A draft layer runs 7
+# GEMMs in the trace (q/kv_a fused, wq_b, wo_a, wo_b, router, shared gate_up, shared down) against 8 here: wq_a and wkv are
+# not fused because the stock target path runs them separately. The attention projections are booked with attention, as in
+# the piecewise attention + indexer bucket.
+[gemm]
+expert = "blockscale_bpreshuffle"  # fallback when the device has no moe_table: grouped MoE GEMM at this family's best measured rate
+attn_split = "bf16"
+attn_repl = "bf16"
+indexer = "bf16"
+compressor = "bf16"
+shared = "bf16"
+router = "bf16"
+lm_head = "bf16"
+draft_proj = "bf16"
+
+[gemm_class]
+attn_split = "attention"
+attn_repl = "attention"
+indexer = "attention"
+compressor = "attention"
+shared = "other"
+router = "other"
+lm_head = "other"
+
+[fuse]
+'\.attn\.compressor\.(wkv|wgate)\.weight$' = "fused_compressor"
+'\.shared_experts\.w[13]\.weight$' = "shared_gate_up"
+
+# Small kernels (activation quant, SiLU-and-mul, residual add, mHC, norms, Engram, copies, sampling) per layer and per step,
+# from the same census: target 4 per layer (2 FP8 activation quants, shared SiLU-and-mul, residual add; 160 of 195) + 35 per
+# step in the graph (Engram, mHC, copies, final norm, head reduce) + 54 outside graphs; draft 18-19 per layer (mHC 6, quants 2,
+# norms 2, head reduce, add, copy, shared SiLU-and-mul, QNorm/RoPE/KV insert, ...) + 34 per step (context projections, Markov
+# heads, sampling). Counts are calibrated, not predicted. The fused MoE is 5 kernels (top-k gating, 2 sorting, 2 grouped
+# GEMMs); the draft layers run 4. The target path has 1 all-reduce per layer in the trace (allreduce_per_layer = 2 is the
+# draft layers and the stock path; fp8_attention_mono sets target_allreduce_per_layer = 1).
+[activations]
+bytes_per_token_layer = 65536
+draft_bytes_per_token_layer = 65536
+
+[sampling]
+vocab_size = 129280
+kernels = 4
+dtype_bytes = 4
+per_draft_pass = false
+
+[kernels]
+small_per_layer = 4
+small_per_draft_layer = 30
+small_per_step = 85
+moe_per_layer = 5
+# Served routed experts are AITER fused MoE on online block-128 FP8; priced from the device's measured moe_table family
+# below when it has one (table rows are keyed by experts and top-k, so the 384/top-6 target and the 128/top-3 draft layers
+# use separate curves), else analytically. The bundled devices do not carry such a table yet.
+moe_family = "moe_aiter_fp8"
+
+[parallel]
+tp_split = ["attn_split", "shared", "lm_head"]
+replicated = ["attn_repl", "indexer", "compressor", "router", "draft_proj", "markov_w2", "mhc", "engram_proj", "small"]
+lookup = ["embedding", "markov_w1"]
+unread = ["engram_table", "vision"]
+allreduce_per_layer = 2
+
+# Attention here is priced analytically (bytes, FLOPs, kernel count) on every device: the sparse-decode kernels over packed 584 B
+# rows (sliding window + top-512 selection, compressed layers) and the FP8 indexer have no microbenchmark in servedfloor-collect
+# (it times AITER MLA and a PyTorch indexer reference on dense latent shapes), so these groups carry no attn_family.
+# 584 B packed latent rows: 128-token sliding window on all 43 layers + top-512 selected rows on 38 compressed
+# layers; 132 B index rows on 8 index sources (3 at ctx/2, 5 at full ctx). Reused across one request's query block.
+[[kv_groups]]
+name = "swa-128"
+kernels = 2  # target: the two fused attention kernels per layer; draft layers: sparse-decode partial + reduce
+q_heads = 64
+flops_per_head_token = 2048  # QK 2x512 + PV 2x512 (head_dim 512)
+attn_format = "bf16"
+layers = 43
+bytes_per_token = 584
+span = 128
+per = "request"
+
+[[kv_groups]]
+name = "sparse-top512"
+kernels = 0  # top-k selection runs inside the fused attention kernels; the extra kernels are booked on the index groups
+q_heads = 64
+flops_per_head_token = 2048  # QK 2x512 + PV 2x512 (head_dim 512)
+attn_format = "bf16"
+layers = 38
+bytes_per_token = 584
+span = 512
+per = "request"
+
+[[kv_groups]]
+name = "index-half"
+kernels = 5.625  # 45 extra kernels on 8 compressed layers: compressor save/norm, index store, MQA logits, top-512 select, key list, candidate logits
+q_heads = 32
+q_heads_split = false  # indexer weights replicated
+flops_per_head_token = 256  # 2 x index_head_dim 128
+attn_format = "fp8"  # assumed FP8 logits, not verified
+layers = 3
+bytes_per_token = 132
+ctx_div = 2
+per = "request"
+
+[[kv_groups]]
+name = "index-full"
+kernels = 5.625  # same census mean as index-half (the trace does not say which layers read half the context)
+q_heads = 32
+q_heads_split = false  # indexer weights replicated
+flops_per_head_token = 256  # 2 x index_head_dim 128
+attn_format = "fp8"  # assumed FP8 logits, not verified
+layers = 5
+bytes_per_token = 132
+per = "request"

@@ -1,0 +1,10 @@
+{"type": "rccl", "cfg": "tp8", "op": "allreduce", "ranks": 8, "bytes": 16384, "us": 20.0, "algbw_gbps": 0.82, "busbw_gbps": 1.43}
+{"type": "rccl", "cfg": "tp8", "op": "allreduce", "ranks": 8, "bytes": 262144, "us": 24.0, "algbw_gbps": 10.92, "busbw_gbps": 19.11}
+{"type": "rccl", "cfg": "tp8", "op": "allreduce", "ranks": 8, "bytes": 4194304, "us": 60.0, "algbw_gbps": 69.91, "busbw_gbps": 122.33}
+{"type": "rccl", "cfg": "tp8", "op": "allreduce", "ranks": 8, "bytes": 67108864, "us": 500.0, "algbw_gbps": 134.22, "busbw_gbps": 234.88}
+{"type": "rccl", "cfg": "tp8", "op": "allreduce", "ranks": 8, "bytes": 268435456, "us": 1900.0, "algbw_gbps": 141.28, "busbw_gbps": 247.24}
+{"type": "rccl", "cfg": "tp4", "op": "allreduce", "ranks": 4, "bytes": 16384, "us": 20.0, "algbw_gbps": 0.82, "busbw_gbps": 1.23}
+{"type": "rccl", "cfg": "tp4", "op": "allreduce", "ranks": 4, "bytes": 262144, "us": 24.0, "algbw_gbps": 10.92, "busbw_gbps": 16.38}
+{"type": "rccl", "cfg": "tp4", "op": "allreduce", "ranks": 4, "bytes": 4194304, "us": 60.0, "algbw_gbps": 69.91, "busbw_gbps": 104.86}
+{"type": "rccl", "cfg": "tp4", "op": "allreduce", "ranks": 4, "bytes": 67108864, "us": 500.0, "algbw_gbps": 134.22, "busbw_gbps": 201.33}
+{"type": "rccl", "cfg": "tp4", "op": "allreduce", "ranks": 4, "bytes": 268435456, "us": 1900.0, "algbw_gbps": 141.28, "busbw_gbps": 211.92}

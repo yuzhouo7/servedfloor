@@ -1,0 +1,2 @@
+{"type": "kernel_min", "us": 4.0, "what": "SYNTHETIC example"}
+{"type": "collective", "impl": "example", "op": "allreduce", "ranks": 8, "bytes": 65536, "us": 10.0, "what": "SYNTHETIC example"}

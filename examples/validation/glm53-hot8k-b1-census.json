@@ -1,0 +1,100 @@
+{
+  "model": "glm53",
+  "label": "GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round",
+  "measured_basis": "client chunk gap p50; classes: profiled kernels",
+  "layout": {
+    "tp": 8,
+    "ep": 1,
+    "batch": 1,
+    "rows": 6,
+    "ctx": 8192,
+    "yield": 5.516129032258065
+  },
+  "routing": {
+    "touch_pairs": 2671.5,
+    "note": "mean of the measured per-step distinct expert-layer pairs (range 2607-2736) for batch 1 at 8K, from recorded routing"
+  },
+  "measured_step_ms": 33.84382801596075,
+  "measured_step_note": "unprofiled client SSE chunk gap p50 (one verify round); kernel classes below come from a profiled window (durations only)",
+  "class_map": {
+    "flat_fmoe": "moe",
+    "moe": "moe",
+    "gemm": "gemm",
+    "mla_main_and_reduce": "attention",
+    "sparse_indexer_mqa": "attention",
+    "sparse_indexer_topk": "attention",
+    "sparse_index_metadata": "attention",
+    "attention": "attention",
+    "comm": "comm",
+    "activation_quant": "other",
+    "expert_router_topk": "other",
+    "memcpy": "other",
+    "other": "other",
+    "explicit_sampling": "other"
+  },
+  "measured_classes": [
+    {
+      "part": "target_graph",
+      "ms": {
+        "activation_quant": 1.496759,
+        "comm": 2.127201,
+        "expert_router_topk": 0.512624,
+        "flat_fmoe": 11.045619,
+        "gemm": 8.35809,
+        "memcpy": 0.004536,
+        "mla_main_and_reduce": 1.851376,
+        "other": 2.602727,
+        "sparse_index_metadata": 0.228869,
+        "sparse_indexer_mqa": 0.192783,
+        "sparse_indexer_topk": 1.295674
+      },
+      "calls": {
+        "activation_quant": 261.0,
+        "comm": 157.0,
+        "expert_router_topk": 75.0,
+        "flat_fmoe": 75.0,
+        "gemm": 513.0,
+        "memcpy": 1.0,
+        "mla_main_and_reduce": 156.0,
+        "other": 418.0,
+        "sparse_index_metadata": 40.0,
+        "sparse_indexer_mqa": 21.0,
+        "sparse_indexer_topk": 42.0
+      }
+    },
+    {
+      "part": "outside_graphs",
+      "ms": {
+        "attention": 0.000457,
+        "comm": 0.030628,
+        "explicit_sampling": 0.039556,
+        "gemm": 0.109406,
+        "memcpy": 0.097629,
+        "other": 0.299421,
+        "sparse_index_metadata": 0.024195
+      },
+      "calls": {
+        "attention": 0.055556,
+        "comm": 1.0,
+        "explicit_sampling": 5.0,
+        "gemm": 1.0,
+        "memcpy": 26.361111,
+        "other": 62.472222,
+        "sparse_index_metadata": 6.0
+      }
+    },
+    {
+      "part": "five_draft_graphs",
+      "ms": {
+        "draft": 5.000284
+      },
+      "calls": {
+        "draft": 239.0
+      }
+    }
+  ],
+  "excluded": {
+    "target_trimmed_collective_tail_ms": 4.748023,
+    "draft_trimmed_collective_tail_ms": 0.414711
+  }
+}

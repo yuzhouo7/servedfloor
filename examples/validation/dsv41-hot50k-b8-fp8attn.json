@@ -1,0 +1,20 @@
+{
+  "model": "dsv41",
+  "scenario": "fp8_attention_mono",
+  "label": "DeepSeek-V4.1-Flash TP4/EP4 DSpark5, FP8 attention, hot 50K (93% prefix cached), B8, vLLM 0.34 (pre-release) ROCm: device-event step with same-step routes",
+  "measured_basis": "device events in graph replay",
+  "layout": {
+    "tp": 4,
+    "ep": 4,
+    "batch": 8,
+    "rows": 6,
+    "ctx": 53763,
+    "yield": null
+  },
+  "routing": {
+    "rank_touch": 32.65480769230769,
+    "note": "mean over 208 same-step routing snapshots and 40 target layers of the busiest EP4 rank's distinct experts (linear placement, 96 per rank); draft layers not bound"
+  },
+  "measured_step_ms": 39.94126954708099,
+  "measured_step_note": "median over 2077 steady B8 x 6-row graph steps of the max over 4 ranks of device-event time (40.074 ms) minus the in-graph routing-copy cost (0.133 ms)"
+}

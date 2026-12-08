@@ -1,0 +1,80 @@
+# Amazon-FMR/Ergo (MXFP4 checkpoint), rev 5700ec7df58ec686f71aff5705e640c03aa530f9 — fields: docs/model-spec.md.
+# Shapes come from ergo.inventory.json (safetensors headers of all 65 shards); the numbers below are read from
+# config.json at the same revision. Layer 0 is dense (up/down, 32768), layers 1–63 MoE: 256 routed experts top-8
+# (MXFP4 U8 packed two per byte + E8M0 scale per 32) plus one BF16 shared expert (8192). No gate matrix: ReLU² MLP.
+# Attention: GQA 64 q / 8 kv heads, head_dim 128; every 4th layer global, the rest a 512-token sliding window.
+# No [served] table: bytes are the checkpoint's own (MXFP4 experts, BF16 attention/shared/dense).
+name = "Amazon-FMR/Ergo"
+inventory = "ergo.inventory.json"
+hidden_size = 8192
+quant_scale = '_proj_scale$'
+# Row-parallel projections (TP splits K).
+split_k = ['\.attention\.wo\.weight$', '\.feed_forward\.down\.weight$', 'shared_down_proj$']
+
+[layers]
+target = 64
+
+# First matching pattern wins; every tensor group must match one.
+[roles]
+'^tok_embeddings\.' = "embedding"
+'^output\.' = "lm_head"
+'\.attention\.(wqkv|wo)\.weight$' = "attn_proj"
+'\.feed_forward\.(up_proj|down_proj)(_scale)?$' = "expert"
+'\.feed_forward\.expert_output_norm\.scale$' = "expert"
+'\.feed_forward\.shared_(up|down)_proj$' = "shared"
+'\.feed_forward\.(up|down)\.weight$' = "dense_ffn"
+'\.feed_forward\.(gate_kernel|router_bias)$' = "router"
+'(norm|residual)\.(weight|scale)$|^norm\.weight$' = "small"
+
+# U8 tensors holding two FP4 values per byte.
+[packed]
+'\.feed_forward\.(up_proj|down_proj)$' = 2
+
+[experts.target]
+num_experts = 256
+top_k = 8
+moe_layers = 63
+
+# Format the matmul computes in: experts as BF16 activations x MXFP4 weights (a16w4). Use "a8w4" for an
+# FP8-activation kernel, or a native-FP4 family if your device profile has one.
+[compute_format]
+expert = "a16w4"
+shared = "bf16"
+dense_ffn = "bf16"
+attn_proj = "bf16"
+lm_head = "bf16"
+router = "bf16"
+
+# Kernel structure for the kernel-level estimate: one kernel per projection, one fused MoE kernel per layer that also
+# runs the shared expert is NOT assumed (shared expert is two BF16 GEMMs). Small kernels per layer are unknown until
+# a serving trace exists, so they are not modelled.
+[gemm]
+attn_proj = "bf16"
+shared = "bf16"
+dense_ffn = "bf16"
+lm_head = "bf16"
+router = "bf16"
+
+[parallel]
+tp_split = ["attn_proj", "shared", "dense_ffn", "lm_head"]
+replicated = ["router", "small"]
+lookup = ["embedding"]
+allreduce_per_layer = 2
+
+# kv_bytes = 2 for a BF16 cache; set 1 for an FP8 KV cache.
+[[kv_groups]]
+name = "global"
+q_heads = 64
+layers = 16
+kv_heads = 8
+head_dim = 128
+kv_bytes = 2
+
+[[kv_groups]]
+name = "local-512"
+q_heads = 64
+layers = 48
+kv_heads = 8
+head_dim = 128
+kv_bytes = 2
+span = 512

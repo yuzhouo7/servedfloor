@@ -1,0 +1,206 @@
+# Validation against measured runs
+
+`servedfloor validate` runs the fifteen cases in [`examples/validation/`](../examples/validation/) and prints the roofline bound and the kernel-level estimate next to the measured step. Each case is one JSON file ([format](validation-case.md)) holding a layout, optional measured routing, the measured step or time to first token, and for some cases measured kernel time per class. The measured numbers are copied from the runs; nothing in a case is fitted.
+
+Two inputs of the bundled `mi308x` profile are **not independent** of the cases:
+
+- Its read bandwidth, 4,924 GB/s, is a marginal read rate fitted to 208 batch-8 decode steps of a MoE serving trace on this node type; the trace may be the run behind `dsv41-hot50k-b8-fp8attn`, so treat that row's roofline bound as not independent.
+- Its MoE, attention and BMM tables were measured at exactly the GLM-5.3 TP8 shapes on the same type of node. The GLM-5.3 decode rows are not an independent test.
+
+The A30 profile was also collected on the GPU that ran the Qwen3-4B cases.
+
+```bash
+servedfloor validate                    # all cases
+servedfloor validate --json out.json    # the same rows as JSON
+servedfloor check examples/validation/glm53-hot8k-b1-census.json   # one case, class by class
+```
+
+The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs your own.
+
+## Results
+
+![Kernel-level estimate and roofline bound as a fraction of the measured step](img/validation.png)
+
+| Group | Measured ÷ estimate | Measured ÷ roofline |
+|---|---|---|
+| GLM-5.3 decode, MI308X TP8 (4 cases) | 1.04–1.20 | 2.97–8.45 |
+| GLM-5.3 prefill 128K | 1.97 | 3.84 |
+| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.57–2.38 | 3.71–5.58 |
+| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 |
+
+- **The estimate is below every MI308X step.** What is left (1.04–2.38×) is time the model does not explain: per-kernel efficiency, graph gaps, scheduling. It is not an error bar.
+- **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes (see above: not independent).
+- **DeepSeek-V4.1-Flash is far** because its EP4 experts and packed sparse attention have no measured table and are priced analytically.
+- **A roofline alone misses a step by 3–8×** on MI308X. At GLM-5.3 B1 the bound is 4.0 ms against a 32.7 ms step.
+- **On the A30 the estimate is 5–10% above the engine** at decode. A dense model with 145 GEMMs, no MoE and no collectives is what the method handles best.
+- The figure is drawn by [`img/make_validation_svg.py`](img/make_validation_svg.py) from `validate --json`.
+
+```text
+servedfloor validate, device a30, mi308x: roofline bound and kernel-level estimate vs measured, one row per case (ms)
+case                       model                                 device  phase   layout   B     ctx | roofline kernel est  measured | meas/model    gap  measured basis
+dsv41-8k-b1-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  1    8192 |      3.6       13.0      20.3 |       1.57   5.58  device step; classes: piecewise buckets
+dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.4       16.9      29.9 |       1.77   4.05  device step; classes: piecewise buckets
+dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.7       20.5      41.6 |       2.02   3.89  device step; classes: piecewise buckets
+dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.8       16.8      39.9 |       2.38   3.71  device events in graph replay
+glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    18613.7   36601.4 |       1.97   3.84  client TTFT, unprofiled
+glm53-hot8k-b1-census      GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       28.2      33.8 |       1.20   8.45  client chunk gap p50; classes: profiled kernels
+glm53-hot8k-b1-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       28.2      32.7 |       1.16   8.18  engine steps/s, unprofiled
+glm53-hot8k-b4-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  4    8192 |      7.7       32.6      38.6 |       1.18   5.02  engine steps/s, unprofiled
+glm53-hot8k-b8-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  8    8192 |     17.2       49.1      51.1 |       1.04   2.97  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b1     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  1    2444 |      9.6       13.4      12.5 |       0.94   1.31  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b16    Qwen/Qwen3-4B                         a30     decode  TP1/EP1 16    2460 |     15.8       19.6      18.6 |       0.95   1.18  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b4     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  4    2441 |     10.8       14.4      13.2 |       0.92   1.22  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b8     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  8    2454 |     12.5       16.1      14.7 |       0.91   1.18  engine steps/s, unprofiled
+qwen3-4b-a30-prefill-2k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    2048 |    135.2      166.7     179.6 |       1.08   1.33  client TTFT, unprofiled
+qwen3-4b-a30-prefill-8k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    8192 |    665.5      704.0     867.3 |       1.23   1.30  client TTFT, unprofiled
+
+per class, for the cases with measured kernel durations (calls per step; ms per step)
+case                       class      calls model calls meas   est ms  meas ms meas/model  flag
+dsv41-8k-b1-bf16attn       attention          355          0     5.60    10.41       1.86  
+dsv41-8k-b1-bf16attn       comm                80          0     0.54     9.10      16.71  
+dsv41-8k-b1-bf16attn       draft              137          0     1.08    11.71      10.89  
+dsv41-8k-b1-bf16attn       moe                200          0     2.40     4.27       1.78  
+dsv41-8k-b1-bf16attn       other              370          0     3.34     9.69       2.90  
+dsv41-8k-b4-bf16attn       attention          355          0     5.64    14.97       2.66  
+dsv41-8k-b4-bf16attn       comm                80          0     0.72     5.75       7.99  
+dsv41-8k-b4-bf16attn       draft              137          0     1.28     4.42       3.46  
+dsv41-8k-b4-bf16attn       moe                200          0     5.94     7.18       1.21  
+dsv41-8k-b4-bf16attn       other              370          0     3.34     9.45       2.83  
+dsv41-8k-b8-bf16attn       attention          355          0     5.66    22.15       3.92  
+dsv41-8k-b8-bf16attn       comm                80          0     0.92     3.60       3.93  
+dsv41-8k-b8-bf16attn       draft              137          0     1.54     3.72       2.41  
+dsv41-8k-b8-bf16attn       moe                200          0     9.06     8.09       0.89  BELOW_ESTIMATE
+dsv41-8k-b8-bf16attn       other              370          0     3.36    10.93       3.25  
+glm53-hot8k-b1-census      attention          219        265     3.98     3.59       0.90  
+glm53-hot8k-b1-census      comm               156        158     1.46     2.16       1.47  
+glm53-hot8k-b1-census      draft              216        239     2.91     5.00       1.72  
+glm53-hot8k-b1-census      gemm               514        514    11.04     8.47       0.77  BELOW_ESTIMATE
+glm53-hot8k-b1-census      moe                 75         75     6.83    11.05       1.62  
+glm53-hot8k-b1-census      other              849        849     1.97     5.05       2.56  
+qwen3-4b-a30-decode-b1     attention           72         72     0.41     0.98       2.38  
+qwen3-4b-a30-decode-b1     comm                72          0     0.00     0.00          -  
+qwen3-4b-a30-decode-b1     gemm               145        145    12.60    10.76       0.85  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b1     other              295        295     0.35     0.79       2.28  
+qwen3-4b-a30-decode-b16    attention           72         36     6.64     4.97       0.75  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b16    comm                72          0     0.00     0.00          -  
+qwen3-4b-a30-decode-b16    gemm               145        145    12.59    10.60       0.84  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b16    other              295        367     0.35     1.17       3.38  
+qwen3-4b-a30-decode-b8     attention           72         72     3.31     2.64       0.80  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b8     comm                72          0     0.00     0.00          -  
+qwen3-4b-a30-decode-b8     gemm               145        145    12.45    10.53       0.85  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b8     other              295        331     0.35     1.01       2.92  
+```
+
+Times are ms per verify step (decode) or per prompt (prefill). GLM-5.3 B1 appears twice: once as a client chunk gap (the case with a kernel census) and once as engine steps/s.
+
+## Reading the class table
+
+The total hides errors of both signs. Read the classes.
+
+- **GEMM is below the estimate** (GLM-5.3 0.77, A30 0.84–0.85, flag `BELOW_ESTIMATE`). Cold-weight micro-benchmark GEMMs are slower than the same GEMMs in a warm graph.
+- **Small kernels are above it** (2.3–3.4×). Their count is declared in the spec, and larger batches add launches the spec does not know (A30: 295 at B1, 367 at B16).
+- **GLM-5.3 B1**: attention 0.90, communication 1.47, MoE 1.62, draft pass 1.72. GEMM launches match the trace (514 vs 514) from the fusion rules alone; the other counts were calibrated on the same trace.
+- **DeepSeek-V4.1-Flash 8K cases** use piecewise-graph bucket times, whose sum is 1.2–2.2× the full-graph step. Read them as direction only. `calls meas` is 0 because buckets have no counts.
+- **A30 attention** is 2.4× the estimate at B1 (split-KV launch cost) and 0.75–0.80 at B8/B16. The low side is untested: all requests share one prompt, so pages may come partly from cache.
+
+## How each number was measured
+
+MI308X: vLLM on ROCm (0.33 for GLM-5.3, a 0.34 pre-release for DeepSeek-V4.1-Flash), one 8-GPU node, graph-mode decode with MTP5 / DSpark5. A decode step is one verify round: the target pass over 1 + 5 rows per request, plus the draft passes. Prefill is one cold prompt in 8,192-token chunks. "Hot" means the prefix is cached (8K, or 53.8K at 93% cached for `hot50k`). Cases with a `routing` block use measured distinct experts; GLM-5.3 B8 has none, so its expert bytes are uniform and overstated.
+
+| Quantity | How | Cases |
+|---|---|---|
+| Engine step time | vLLM iteration counter scraped at 1 Hz over ≥ 12 s windows, no profiler; 1000 ÷ steps/s, median of 4 windows | `glm53-hot8k-b*-stepfit` |
+| Client chunk gap | Median gap between streamed chunks of one request | `glm53-hot8k-b1-census` |
+| Device events in graph replay | Max over 4 ranks, median of 2,077 B8 steps, minus the in-graph routing copy | `dsv41-hot50k-b8-fp8attn` |
+| Full-graph device step | Rank-0 device time of the full graph | `dsv41-8k-b*` |
+| Profiled kernel durations | Per-kernel durations from one profiler window, per step, mapped to classes. Only durations are used: with the profiler on, the engine ran at about 3% of its normal step rate | class rows of `glm53-hot8k-b1-census` |
+| Piecewise bucket times | Per-bucket means over ranks from a piecewise-graph run | class rows of `dsv41-8k-b*` |
+| Client time to first token | One cold 131,072-token prompt, empty prefix cache, median of two waves | `glm53-cold128k-prefill` |
+
+A30: Qwen/Qwen3-4B at revision `1cfa9a72`, vLLM 0.16, torch 2.9.1+cu128, TP1, CUDA graphs, FlashAttention, prefix caching on, cascade attention off, `gpu-memory-utilization` 0.5. The A30 is a 24 GB partition shared with an idle vLLM service. Profile `a30`: read 875 GB/s of 933, BF16 peak 119 TFLOP/s, no FP8, no collectives.
+
+| Quantity | How | Cases |
+|---|---|---|
+| Engine step time | Iteration counter at 5 Hz while all B requests decode (8–13 s windows), median of 5 waves (spread < 0.5%). All requests share one 2,000-token prompt and generate 900 tokens; `ctx` is taken at the window midpoint | `qwen3-4b-a30-decode-b*` |
+| Kernel durations | One step from a separate profiler window (median of about 58). At B1 the kernels sum to 12.52 ms against a 12.55 ms step: no host gaps | class rows, spec `[kernels]` counts |
+| Client time to first token | One unique prompt, 7 sequential requests, median | `qwen3-4b-a30-prefill-*` |
+
+Cascade attention is off because the model reads every request's KV. With it on, vLLM reads a shared prefix once from B8 upwards: B8 was 10% slower and B16 7% faster than with it off.
+
+## Not modelled
+
+- Activation traffic beyond a declared floor, and load imbalance between experts or ranks.
+- Measured MoE and attention rates outside the profile's shapes. DeepSeek-V4.1-Flash EP4 experts are analytical; an untuned EP4 table is archived, not used.
+- Anything between steps: scheduler, CPU, sampling outside the graph, host copies. A step is one verify round, not one token; use `yield` to convert.
+- Overlap between kernels or streams: kernels are summed.
+- Other software versions: a profile is one node and one stack, and each spec's kernel counts come from one trace.
+
+## Per-model outputs
+
+These use uniform routing, so the GLM-5.3 B1 estimate is 29.8 ms here against 28.2 ms with measured routing. DeepSeek-V4.1-Flash books its attention projections under `attn` and its router and shared experts under `other`, so its `gemm` column is zero. `--scenario` picks `fp8_attention` (default), `fp8_attention_mono` (used by `hot50k`: the five attention projections folded into the attention kernels, one all-reduce per target layer) or `bf16_attention` (used by the 8K cases); see [model-spec.md](model-spec.md#bundled-models).
+
+```bash
+servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 4 8 --ctx 8192
+```
+
+```text
+GLM-5.3  params 753.3B, active 40.9B (excl. lookup/unread 1.0B), checkpoint 755.6 GB
+ TP/EP   B rows     ctx  GB/rank  kv GB  mem ms  cmp ms    bind tok/s at bound  AR ms +AR at bound
+  8/1    1    6    8192    22.82   0.71    4.63    0.29  memory           1295   1.56          969
+  8/1    4    6    8192    58.42   2.84   11.86    1.15  memory           2023   1.79         1758
+  8/1    8    6    8192    84.63   5.69   17.19    2.30  memory           2793   2.09         2490
+kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
+ TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
+  8/1    1    6    8192 |        4.63         29.82          201      25.1 |  11.04   8.47   3.98   1.46   1.97   2.91
+  8/1    4    6    8192 |       11.86         39.95          601      75.1 |  11.02  17.29   4.71   1.68   1.97   3.28
+  8/1    8    6    8192 |       17.19         49.09          978     122.2 |  12.24  24.05   5.21   1.97   1.97   3.65
+  moe priced from: measured table (extrapolated), measured table (measured)
+  attention priced from: measured table (measured), measured table (nearest-shape)
+device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
+```
+
+```bash
+servedfloor decode --model dsv41 --device mi308x --tp 4 --ep 4 --rows 6 --batch 1 4 8 --ctx 8192
+```
+
+```text
+DeepSeek-V4.1-Flash scenario=fp8_attention  params 763.2B, active 17.1B (excl. lookup/unread 197.8B), checkpoint 510.3 GB
+ TP/EP   B rows     ctx  GB/rank  kv GB  mem ms  cmp ms    bind tok/s at bound  AR ms +AR at bound
+  4/4    1    6    8192    16.85   0.02    3.42    0.20  memory           1754   0.59         1497
+  4/4    4    6    8192    48.34   0.09    9.82    0.78  memory           2445   0.77         2266
+  4/4    8    6    8192    78.55   0.17   15.95    1.56  memory           3009   0.98         2834
+kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
+ TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
+  4/4    1    6    8192 |        3.42         14.12          425     106.2 |   0.00   2.49   6.60   0.54   3.34   1.15
+  4/4    4    6    8192 |        9.82         20.77         1156     288.9 |   0.00   8.69   6.66   0.72   3.34   1.35
+  4/4    8    6    8192 |       15.95         27.31         1758     439.4 |   0.00  14.64   6.76   0.92   3.36   1.63
+  moe priced from: analytical (no measured table in this device / spec)
+  attention priced from: analytical (no measured table in this device / spec)
+device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
+```
+
+```bash
+servedfloor prefill --model glm53 --device mi308x --tp 8 --new 8192 131072
+```
+
+```text
+GLM-5.3  TP8/EP1  chunk 8192
+  cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
+       0     8192      1 |       0.35         0.92      8908 |        919.7         919.7   compute          1.00
+       0   131072     16 |       9.53        18.61      7042 |        919.7        1400.5   compute          1.00
+last chunk by class (ms): attention 526.3, comm 66.3, draft 42.1, gemm 427.4, moe 325.4, other 13.0
+kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound
+```
+
+```bash
+servedfloor prefill --model dsv41 --device mi308x --tp 4 --ep 4 --new 8192 131072
+```
+
+```text
+DeepSeek-V4.1-Flash scenario=fp8_attention  TP4/EP4  chunk 8192
+  cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
+       0     8192      1 |       0.25         0.51     15974 |        512.8         512.8   compute          0.74
+       0   131072     16 |       5.14         9.34     14038 |        512.8         653.5   compute          0.74
+last chunk by class (ms): attention 314.6, comm 74.8, draft 34.3, moe 148.0, other 81.9
+kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound
+```

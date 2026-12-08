@@ -1,0 +1,6 @@
+# Measured data and generated figures: collapsed in diffs, left out of the language statistics.
+examples/** linguist-generated=true
+servedfloor/devices/*.json linguist-generated=true
+servedfloor/models/*.inventory.json linguist-generated=true
+docs/img/validation.svg linguist-generated=true
+*.png binary

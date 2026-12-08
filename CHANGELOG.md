@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
+
+## [0.1.0] - 2026-12-08
+
+First public release.
+
+### Added
+
+- `servedfloor decode` / `prefill`: per-rank roofline bound (bytes ÷ measured read bandwidth, FLOPs ÷ measured GEMM peak) and kernel-level estimate (per kernel, the largest of its bytes, FLOPs and measured time, summed, plus measured all-reduce) for decode steps, chunked prefill and mixed steps, with TP/EP, draft passes for MTP / DSpark-style speculative decoding, KV and index reads, measured routing (`--expert-touch`, `--rank-touch`) and scenarios.
+- Byte counts from safetensors headers (`servedfloor inventory`, Hugging Face Range requests or a local directory), re-priced in the formats the engine serves (`bf16`, `fp8_block128`, `fp8_block32_e8m0`, `mxfp4`).
+- Model TOML format ([docs/model-spec.md](docs/model-spec.md)): roles, served formats, experts, draft passes, KV groups, GEMM families and fusion, folded kernels, batched GEMMs (`[[bmm_ops]]`), small-kernel counts, host-side floors, activation and sampling floors, and scenarios that extend each other.
+- Lookup of measured times in utilisation space for GEMMs, grouped MoE, decode attention / indexer and batched GEMMs, with the source of each number (`measured`, `extrapolated`, `nearest-shape`, `analytical`) and regime-cliff warnings; `servedfloor selfcheck` reports the leave-one-out error.
+- `servedfloor-collect`: measures a GPU node with PyTorch on ROCm or CUDA (stream read / write, GEMM per family and shape, minimum kernel duration, all-reduce eager and in graphs, optional vLLM all-reduce, grouped MoE, decode attention, batched GEMMs, optional graph replay and tuned AITER kernel configs) and writes measurement records plus a device profile; `servedfloor device` rebuilds a profile from records.
+- `servedfloor check` / `validate`: compare both quantities with measured steps class by class; fifteen bundled validation cases (GLM-5.3 and DeepSeek-V4.1-Flash on MI308X, Qwen3-4B on A30).
+- `servedfloor diagnose` / `diff`: read multi-rank torch-profiler traces of a serving engine, keep pure-decode steps, remove rank skew, and rank kernels by time above their roofline and the minimum kernel duration, with a gap waterfall; `diff` compares two traces ([docs/diagnose.md](docs/diagnose.md)).
+- `servedfloor kernel`: tag single kernels memory / compute / latency bound.
+- Bundled device profiles `mi308x` (one AMD Instinct MI308X node, including graph-replayed decode tables at the GLM-5.3 TP8 shapes), `a30` and `example-synthetic`, each with the measurement records that rebuild it.
+- Bundled model specs and inventories: `glm53` (GLM-5.3), `dsv41` (DeepSeek-V4.1-Flash), `qwen3-4b` (Qwen3-4B) and `ergo` (Ergo).

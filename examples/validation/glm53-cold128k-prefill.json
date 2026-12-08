@@ -1,0 +1,15 @@
+{
+  "kind": "prefill",
+  "model": "glm53",
+  "label": "GLM-5.3 TP8 cold 131072-token prompt, C1, vLLM 0.33 ROCm: client time to first token",
+  "measured_basis": "client TTFT, unprofiled",
+  "layout": {
+    "tp": 8,
+    "ep": 1,
+    "new": 131072,
+    "cached": 0,
+    "chunk": 8192
+  },
+  "measured_ttft_s": 36.601418522477616,
+  "measured_note": "client TTFT, prefix cache 0, two unprofiled waves; max-num-batched-tokens 8192"
+}

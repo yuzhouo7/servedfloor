@@ -1,0 +1,16 @@
+{
+  "model": "qwen3-4b",
+  "device": "a30",
+  "kind": "prefill",
+  "label": "Qwen3-4B BF16 TP1, vLLM 0.16 on one NVIDIA A30, cold 8192-token prompt: client time to first token",
+  "measured_basis": "client TTFT, unprofiled",
+  "layout": {
+    "tp": 1,
+    "ep": 1,
+    "new": 8192,
+    "cached": 0,
+    "chunk": 8192
+  },
+  "measured_ttft_s": 0.8672831,
+  "measured_note": "client TTFT of one unique random prompt (prefix cache has no hit), median of 7 sequential requests, max-num-batched-tokens 8192, CUDA graphs on; includes HTTP, scheduling and the first sampled token"
+}

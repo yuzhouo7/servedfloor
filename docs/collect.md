@@ -1,0 +1,41 @@
+# Measuring your own GPU: `servedfloor-collect`
+
+`servedfloor-collect` measures one node and writes measurement records plus a device profile. It needs PyTorch for the GPU (ROCm or CUDA); AITER families are timed when `aiter` imports, vLLM's all-reduce with `--vllm-ar`. Only the collector imports PyTorch. Nothing is sent anywhere.
+
+```bash
+pip install git+https://github.com/yuzhouo7/servedfloor      # into the environment that has your GPU PyTorch
+servedfloor-collect --out node1 --name mi300x                  # about 20–40 min on 8 GPUs
+servedfloor-collect --out node1 --name mi300x --model ergo --tp 8 --vllm-ar   # plus the shapes Ergo serves, engine AR, and its MoE / attention layers
+servedfloor decode --model ergo --device node1/mi300x.json --tp 8 --ep 8 --batch 1 8
+```
+
+Run it on an idle node, inside the container or virtualenv you serve from, so the kernel libraries match your engine.
+
+## What it measures
+
+| Part | Method | Output |
+|---|---|---|
+| Stream read / write | faster of `sum` / `amax` over 1–16 GiB, and an M=8 BF16 GEMM over one large weight (`gemv_m8_bf16`); `fill_` for writes | `hbm` |
+| GEMM | per family and (M, N, K), weights rotated over ≥ 1 GiB so every call is cold; event-timed, median of 3 runs of ~30 ms. M 1–16,384; generic shapes plus `--model` / `--shape` | `gemm` (`gemm_error` when a family cannot run a shape) |
+| GEMM families | `bf16` (`torch.matmul`), `fp8_pertensor_hipblaslt` (`torch._scaled_mm`); with AITER `fp8_pertensor_aiter`, `blockscale_ck`, `blockscale_bpreshuffle` | |
+| Minimum kernel duration | 256 one-element adds in one graph, replay time each | `kernel_min` |
+| All-reduce | one process per GPU, all TP groups active at once; eager and graph replay of 32 chained calls; max over ranks, median of 200 samples. Sizes 4 KiB–64 MiB plus decode messages (1–96 rows × `--hidden` × 2 B). `--vllm-ar` (experimental) adds vLLM's custom / AITER all-reduce | `collectives-all.jsonl` (all, incl. errors), `rccl.jsonl` (eager), `extra.jsonl` (best per size: vLLM graph, else RCCL/NCCL graph, else eager) |
+| Grouped MoE (`--moe`, `--model`, `--moe-shape E,TOPK,N,K[,fp8]`) | one routed-expert layer per implementation, shape and T = 1–192 tokens (`--moe-tokens`), uniform random routing, distinct experts recorded; bf16 or fp8 128×128 weights. `moe_torch` (reference, runs anywhere), `moe_aiter_fp8` / `moe_aiter_bf16`, `moe_vllm_<fmt>`. `--model` adds the whole-expert and TP-sharded shapes | `moe` |
+| Decode attention (`--attention`, `--model`, `--attn-shape QH,KVH,D[,gqa\|mla\|indexer[,V]]`) | one layer per implementation and shape over batch 1–16 × context 1k–128k × 1 or 6 rows per request, BF16 cache (skipped above a quarter of free memory). `attn_sdpa` (reference), `attn_indexer_torch`, `attn_aiter_mla`, `attn_aiter_pa`, `attn_vllm_fa` (CUDA). `--model` uses kv groups with `attn_*` keys ([model-spec.md](model-spec.md)) at per-rank heads | `attn` |
+| Batched GEMM (`--bmm`, `--model` with `[[bmm_ops]]`, `--bmm-shape`) | heads × M × K @ K × N over `--bmm-m`, weights rotated as for GEMM | `bmm` |
+
+An implementation that cannot run (no AITER, changed signature, memory) gets a `bench_skipped` record with the reason; the run continues. Check those after a run. `--bench-time-cap S` (900) bounds each section, `--bench-impl NAME ...` picks implementations, `--skip moe attention` turns sections off.
+
+`--graph-replay` times MoE, attention and BMM kernels as a graph replay, as an engine runs them at decode; eager calls include Python overhead (an eager AITER MLA decode call took about 5× its in-graph time). `--fmoe-config` and `--gemm-config` point AITER at your serving image's tuned CSVs (sha256 recorded); without them AITER may pick untuned kernels several times slower. `--moe-quant-type` sets the AITER FP8 MoE quantisation (`per_1x128`).
+
+`--quick` cuts grids and samples for a first look. `--device cpu --quick` is a smoke test of every code path; its numbers mean nothing.
+
+## Files
+
+`records.jsonl`, `rccl.jsonl` and `extra.jsonl` are [measurement records](measurement-records.md); `<name>.json` is built from them by `servedfloor device` and records their sha256. Keep them together: `servedfloor device --records … --rccl … --extra extra.jsonl` rebuilds the profile byte for byte, and `servedfloor selfcheck --device <name>.json` shows how well its GEMM table interpolates.
+
+## Limits
+
+- GEMMs are timed cold, per call. In a warm serving graph they can be faster (in-graph GLM GEMMs ran at about 0.7× the micro-benchmark time). `servedfloor check` against a serving trace shows the difference.
+- Without `--moe` / `--attention` / `--bmm` (or `--model`) those kernels are priced from bytes, FLOPs and the minimum kernel duration. MoE and attention timings use fixed routing and context; `moe_torch` and `attn_sdpa` are references, not engine kernels.
+- `--vllm-ar` uses vLLM internals; on failure the error is recorded and RCCL/NCCL numbers are used. Each record names the `backend` vLLM took (`aiter_custom`, `custom`, `quick_reduce`, `pynccl`); a `pynccl` fallback is not preferred over RCCL.
