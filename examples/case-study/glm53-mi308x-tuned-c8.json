@@ -1,0 +1,43 @@
+{
+ "model": "glm53",
+ "scenario": "rocm_tuned",
+ "device": "mi308x",
+ "label": "GLM-5.3 TP8 MTP5 on MI308X, 8K random prompts, B8, tuned (MoE, FP8 GEMM, MLA and top-k kernels replaced): kernel classes from a 101-step profiled window",
+ "measured_basis": "client chunk gap p50, unprofiled; classes: profiled kernel durations (comm and draft left out)",
+ "layout": {
+  "tp": 8,
+  "ep": 1,
+  "batch": 8,
+  "rows": 6,
+  "ctx": 8192,
+  "yield": 1.4
+ },
+ "measured_step_ms": 39.09,
+ "measured_step_note": "unprofiled vllm bench serve, median inter-token (chunk) gap: one verify round",
+ "class_map": {
+  "moe": "moe",
+  "gemm": "gemm",
+  "attention": "attention",
+  "other": "other"
+ },
+ "measured_classes": [
+  {
+   "part": "pure-decode steps, de-skewed across 8 ranks",
+   "ms": {
+    "moe": 14.067,
+    "gemm": 7.758,
+    "attention": 4.728,
+    "other": 6.538
+   },
+   "calls": {
+    "moe": 375.0,
+    "gemm": 517.0,
+    "attention": 177.0,
+    "other": 856.0
+   }
+  }
+ ],
+ "excluded": {
+  "note": "comm and draft: under the profiler graph replay stalled on this node (steps/s 1-3% of unprofiled), so collective waits and draft-loop times inside the window are not the engine's; only per-class kernel durations are kept"
+ }
+}

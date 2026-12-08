@@ -27,6 +27,8 @@ The kernel classes come from a profiled window and the step from unprofiled clie
 - **And what not to chase.** All-reduce is 2.2 ms of a 33.8 ms step; a faster collective library cannot buy much here. The roofline bound (4.0 ms) is 8× away (8.5× at the fitted 4,924 GB/s read below, 5.4× at the 3,124 GB/s stream micro-benchmark, 9.1× at the 5,325 GB/s board figure): at B1 this step is bound by kernel count and per-kernel efficiency, not bandwidth.
 - **Not an independent test.** This model's kernel counts were calibrated from this same trace, and the MI308X MoE and attention tables were measured at its shapes; the read bandwidth (4,924 GB/s) is a marginal rate fitted to serving decode, not what every kernel reaches (the stream micro-benchmark reads 3,124 GB/s). [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) says which rows are independent.
 
+A worked case of the same reading, end to end: [one ROCm optimisation of this model](https://github.com/yuzhouo7/servedfloor/blob/main/docs/case-study-glm53-mi308x.md), what was left alone, what the kernel replacements saved per class (decode step 34.1 → 22.4 ms at concurrency 1, 48.5 → 39.1 ms at 8), and where servedfloor's own estimate for the tuned stack was 33% high.
+
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
 It does not predict tokens per second and does not simulate scheduling, queueing or prefill interference; for serving-level throughput use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
@@ -51,7 +53,7 @@ It does not predict tokens per second and does not simulate scheduling, queueing
 
 ## Documentation
 
-[Method and limitations](https://github.com/yuzhouo7/servedfloor/blob/main/docs/method.md) · [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) · [Collector](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md) · [Trace diagnosis](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md) · [Model TOML](https://github.com/yuzhouo7/servedfloor/blob/main/docs/model-spec.md) · [Bundled data](https://github.com/yuzhouo7/servedfloor/blob/main/docs/bundled-data.md) · [Measurement records](https://github.com/yuzhouo7/servedfloor/blob/main/docs/measurement-records.md) · [Related work](https://github.com/yuzhouo7/servedfloor/blob/main/docs/related-work.md)
+[Method and limitations](https://github.com/yuzhouo7/servedfloor/blob/main/docs/method.md) · [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) · [Collector](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md) · [Trace diagnosis](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md) · [Case study: GLM-5.3 on MI308X, stock vs tuned](https://github.com/yuzhouo7/servedfloor/blob/main/docs/case-study-glm53-mi308x.md) · [Model TOML](https://github.com/yuzhouo7/servedfloor/blob/main/docs/model-spec.md) · [Bundled data](https://github.com/yuzhouo7/servedfloor/blob/main/docs/bundled-data.md) · [Measurement records](https://github.com/yuzhouo7/servedfloor/blob/main/docs/measurement-records.md) · [Related work](https://github.com/yuzhouo7/servedfloor/blob/main/docs/related-work.md)
 
 ## Status
 
