@@ -197,8 +197,8 @@ class SpecMechanics(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        (d / "tiny.toml").write_text(TINY_SPEC)
-        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+        (d / "tiny.toml").write_text(TINY_SPEC, encoding="utf-8")
+        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
         self.path = d / "tiny.toml"
 
     def tearDown(self):
@@ -240,7 +240,7 @@ class SpecMechanics(unittest.TestCase):
         self.assertEqual(req["bytes_per_rank"]["kv:target"], 2 * 10 * 10 + 2 * 10)
 
     def test_unmatched_tensor_is_an_error(self):
-        self.path.write_text(TINY_SPEC.replace("'norm' = \"small\"\n", ""))
+        self.path.write_text(TINY_SPEC.replace("'norm' = \"small\"\n", ""), encoding="utf-8")
         with self.assertRaises(core.ServedfloorError):
             sf.Model(self.path)
 
@@ -295,8 +295,8 @@ class KernelEstimate(unittest.TestCase):
     def test_expert_family_does_not_create_gemm_ops(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "tiny.toml").write_text(TINY_SPEC.replace('[gemm]\nattn = "bf16"', '[gemm]\nattn = "bf16"\nexpert = "bf16"'))
-            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+            (d / "tiny.toml").write_text(TINY_SPEC.replace('[gemm]\nattn = "bf16"', '[gemm]\nattn = "bf16"\nexpert = "bf16"'), encoding="utf-8")
+            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
             m = sf.Model(d / "tiny.toml")
             ops = core._gemm_ops(m, "target", 1)
             self.assertFalse(any(o["role"] == "expert" for o in ops))
@@ -307,8 +307,8 @@ class KernelEstimate(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name)
-        (d / "mono.toml").write_text(TINY_SPEC + extra)
-        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+        (d / "mono.toml").write_text(TINY_SPEC + extra, encoding="utf-8")
+        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
         def run(m):
             res = sf.decode_step(m, DEVICE, tp=8, ep=1, batch=1, ctx=10, rows=1)
             return res, core.kernel_estimate(m, DEVICE, res, tp=8, ep=1, batch=1, rows=1)
@@ -331,11 +331,11 @@ class KernelEstimate(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name)
-        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
-        (d / "cyc.toml").write_text(TINY_SPEC + '\n[scenarios.a]\nextends = "b"\n[scenarios.b]\nextends = "a"\n')
+        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
+        (d / "cyc.toml").write_text(TINY_SPEC + '\n[scenarios.a]\nextends = "b"\n[scenarios.b]\nextends = "a"\n', encoding="utf-8")
         with self.assertRaises(core.ServedfloorError):
             sf.Model(d / "cyc.toml", "a")
-        (d / "cyc.toml").write_text(TINY_SPEC + '\n[scenarios.a]\nextends = "nope"\n')
+        (d / "cyc.toml").write_text(TINY_SPEC + '\n[scenarios.a]\nextends = "nope"\n', encoding="utf-8")
         with self.assertRaises(core.ServedfloorError):
             sf.Model(d / "cyc.toml", "a")
 
@@ -346,8 +346,8 @@ class KernelEstimate(unittest.TestCase):
     def test_kernel_estimate_tiny(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "tiny.toml").write_text(TINY_SPEC)
-            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+            (d / "tiny.toml").write_text(TINY_SPEC, encoding="utf-8")
+            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
             m = sf.Model(d / "tiny.toml")
             res = sf.decode_step(m, DEVICE, tp=1, ep=1, batch=1, ctx=10, rows=1)
             st = core.kernel_estimate(m, DEVICE, res, tp=1, ep=1, batch=1, rows=1)
@@ -372,8 +372,8 @@ class Prefill(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        (d / "tiny.toml").write_text(TINY_SPEC)
-        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+        (d / "tiny.toml").write_text(TINY_SPEC, encoding="utf-8")
+        (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
         self.m = sf.Model(d / "tiny.toml")
 
     def tearDown(self):
@@ -426,7 +426,7 @@ class Prefill(unittest.TestCase):
     def test_kv_ctx_div(self):
         spec = TINY_SPEC + '\n[[kv_groups]]\nname = "sparse"\nlayers = 2\nbytes_per_token = 10\nctx_div = 4\nper = "row"\n'
         d = Path(self.tmp.name)
-        (d / "div.toml").write_text(spec.replace('name = "tiny"', 'name = "div"').replace("tiny.inventory", "tiny.inventory"))
+        (d / "div.toml").write_text(spec.replace('name = "tiny"', 'name = "div"').replace("tiny.inventory", "tiny.inventory"), encoding="utf-8")
         m = sf.Model(d / "div.toml")
         _, det, _, _ = core.prefill_kv(m, "target", chunk=100, cached=300, tp=1)
         g = next(x for x in det if x["group"] == "sparse")
@@ -489,7 +489,7 @@ class Prefill(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as buf:
             rc = core.main(["prefill", "--model", "ergo", "--device", "mi308x", "--tp", "8", "--ep", "8",
                             "--new", "16384", "--cached", "0", "--json", str(Path(d) / "p.json")])
-            r = json.loads((Path(d) / "p.json").read_text())["runs"][0]
+            r = json.loads((Path(d) / "p.json").read_text(encoding="utf-8"))["runs"][0]
         self.assertEqual(rc, 0)
         self.assertEqual(r["chunks"], 2)
         self.assertEqual(r["steps"][-1]["binding"], "compute")
@@ -525,7 +525,7 @@ class KernelMinAlias(unittest.TestCase):
         rec = ROOT / "examples/records-synthetic"
         with tempfile.TemporaryDirectory() as t:
             x = Path(t) / "x.jsonl"
-            x.write_text('{"type": "kernel_floor", "us": 3.5, "what": "old name"}\n')
+            x.write_text('{"type": "kernel_floor", "us": 3.5, "what": "old name"}\n', encoding="utf-8")
             dev = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
         self.assertEqual(dev["kernel_min_us"], 3.5)
 
@@ -544,10 +544,10 @@ class ExtraRead(unittest.TestCase):
         rec = ROOT / "examples/records-synthetic"
         with tempfile.TemporaryDirectory() as d:
             x = Path(d) / "x.jsonl"
-            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 4500.0, "what": "regression"}) + "\n")
+            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 4500.0, "what": "regression"}) + "\n", encoding="utf-8")
             dev = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
             self.assertEqual((dev["hbm_read_gbps"], dev["hbm_read_microbench_gbps"]), (4500.0, 4000.0))
-            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 100.0, "what": "slow"}) + "\n")
+            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 100.0, "what": "slow"}) + "\n", encoding="utf-8")
             dev = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
             self.assertEqual(dev["hbm_read_gbps"], 4000.0)
 
@@ -557,10 +557,10 @@ class ReadRecords(unittest.TestCase):
         rec = ROOT / "examples/records-synthetic"
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            rows = [json.loads(x) for x in (rec / "records.jsonl").read_text().splitlines()]
+            rows = [json.loads(x) for x in (rec / "records.jsonl").read_text(encoding="utf-8").splitlines()]
             rows.append({"type": "hbm", "op": "read", "gib": 4, "gbps": 4300.0, "via": "gemv_m8_bf16"})
             rows.append({"type": "hbm", "op": "read", "gib": 1, "gbps": 100.0, "via": "gemv_m8_bf16"})
-            (d / "r.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            (d / "r.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             dev = sf.build_device(d / "r.jsonl", None, None, "two", base=d)
             self.assertEqual(dev["hbm_read_by_gib"], {"1": 3600.0, "4": 4300.0, "16": 3950.0})
             self.assertEqual(dev["hbm_read_by_via"]["4"], {"read": 4000.0, "gemv_m8_bf16": 4300.0})
@@ -570,7 +570,7 @@ class ReadRecords(unittest.TestCase):
         rec = ROOT / "examples/records-synthetic"
         with tempfile.TemporaryDirectory() as d:
             x = Path(d) / "x.jsonl"
-            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 4500.0, "what": "regression"}) + "\n")
+            x.write_text(json.dumps({"type": "hbm", "op": "read", "gbps": 4500.0, "what": "regression"}) + "\n", encoding="utf-8")
             dev = sf.build_device(rec / "records.jsonl", None, None, "s", base=ROOT, extra=[x])
             self.assertIsNone(dev["hbm_read_at_gib"])
             self.assertEqual(dev["hbm_read_by_gib"]["4"], 4000.0)
@@ -626,8 +626,30 @@ class BoardKernelEstimate(unittest.TestCase):
         with self.assertRaises(core.ServedfloorError):
             sf.kernel_estimate(m, DEVICE, res, tp=8, ep=8, batch=1, rows=1, board=True)
 
+    def test_board_prices_analytical_gemms_but_not_measured_ones(self):
+        fam = next(iter(DEVICE["gemm_table"]))
+        m0, n0, k0, us0 = DEVICE["gemm_table"][fam][0]
+        board = DEVICE["hbm_read_gbps"] * 4
+        self.assertEqual(sf.gemm_us(DEVICE, fam, m0, n0, k0, None, read_gbps=board),
+                         sf.gemm_us(DEVICE, fam, m0, n0, k0, None))
+        far = (m0, n0 * 64, k0 * 64)  # beyond two octaves of every shape: analytical speed of light
+        slow, src = sf.gemm_us(DEVICE, fam, *far, None)
+        fast, src_b = sf.gemm_us(DEVICE, fam, *far, None, read_gbps=board)
+        self.assertEqual((src, src_b), ("analytical", "analytical"))
+        self.assertLess(fast, slow)
+
 
 class Errors(unittest.TestCase):
+    def test_bad_model_toml_is_a_clean_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "bad.toml"
+            p.write_text("roles = {", encoding="utf-8")
+            with self.assertRaisesRegex(core.ServedfloorError, "bad.toml"):
+                sf.Model(p)
+            p.write_text('hidden_size = 8\n[roles]\n"x" = "attn"\n', encoding="utf-8")
+            with self.assertRaisesRegex(core.ServedfloorError, "missing inventory, parallel"):
+                sf.Model(p)
+
     def test_missing_records_is_a_clean_error(self):
         with self.assertRaises(SystemExit) as cm:
             core.main(["device", "--records", "/nonexistent/records.jsonl", "--name", "x"])
@@ -688,9 +710,9 @@ class Errors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             bad = d / "records.jsonl"
-            bad.write_text('{"type": "info"}\nthis is not json\n')
+            bad.write_text('{"type": "info"}\nthis is not json\n', encoding="utf-8")
             fails(["device", "--records", str(bad), "--name", "x"], "line 2 is not a JSON object")
-            bad.write_text("[1, 2]\n")
+            bad.write_text("[1, 2]\n", encoding="utf-8")
             fails(["device", "--records", str(bad), "--name", "x"], "line 1 is not a JSON object")
             fails(["inventory", "--weights-dir", str(d / "missing"), "--out", str(d / "i.json")], "not a directory")
             fails(["inventory", "--weights-dir", str(d), "--out", str(d / "i.json")], "no *.safetensors")
@@ -727,18 +749,18 @@ class CLICommands(unittest.TestCase):
             rc, _ = self.run_cli("device", "--records", str(rec / "records.jsonl"), "--rccl", str(rec / "rccl.jsonl"),
                                  "--extra", str(rec / "extra.jsonl"), "--name", "x", "--out", str(d / "x.json"))
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads((d / "x.json").read_text())["kernel_min_us"], 4.0)
+            self.assertEqual(json.loads((d / "x.json").read_text(encoding="utf-8"))["kernel_min_us"], 4.0)
             raw = {"dir": "synthetic", "shards": {"a.safetensors": {"layers.0.w.weight": ["BF16", [4, 4], 32],
                                                                      "layers.1.w.weight": ["BF16", [4, 4], 32]}}}
             import gzip
-            with gzip.open(d / "raw.json.gz", "wt") as f:
+            with gzip.open(d / "raw.json.gz", "wt", encoding="utf-8") as f:
                 json.dump(raw, f)
             rc, out = self.run_cli("inventory", "--raw", str(d / "raw.json.gz"), "--out", str(d / "inv.json"))
-            inv = json.loads((d / "inv.json").read_text())
+            inv = json.loads((d / "inv.json").read_text(encoding="utf-8"))
             self.assertEqual((inv["tensor_count"], inv["weight_bytes"], inv["groups"][0]["n"]), (2, 64, 2))
             rc, out = self.run_cli("check", "--device", "mi308x", str(ROOT / "examples/check/ergo-illustrative.json"),
                                    "--json", str(d / "c.json"))
-            res = json.loads((d / "c.json").read_text())[0]
+            res = json.loads((d / "c.json").read_text(encoding="utf-8"))[0]
             other = next(x for x in res["classes"] if x["class"] == "other")
             self.assertEqual(other["flag"], "NOT_MODELLED")
             self.assertIn("kernel est", out)
@@ -760,7 +782,7 @@ class CLI(unittest.TestCase):
         import io
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as buf:
             rc = core.main(["selfcheck", "--device", "mi308x", "--json", str(Path(d) / "s.json")])
-            res = json.loads((Path(d) / "s.json").read_text())
+            res = json.loads((Path(d) / "s.json").read_text(encoding="utf-8"))
         self.assertEqual(rc, 0)
         out = buf.getvalue()
         self.assertIn("mi308x: leave-one-out GEMM prediction error", out)
@@ -789,7 +811,7 @@ class CLI(unittest.TestCase):
             rc = core.main(["decode", "--model", "ergo", "--device", "example-synthetic", "--tp", "8", "--ep", "8",
                             "--batch", "1", "--ctx", "8192", "--json", str(out)])
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out.read_text())["results"][0]["batch"], 1)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["results"][0]["batch"], 1)
 
 
 def _dev_with_tables(util: float = 0.5) -> dict:
@@ -888,7 +910,7 @@ class KernelTables(unittest.TestCase):
                      "distinct": 2, "us": 10.0},
                     {"type": "attn", "family": "attn_sdpa", "batch": 1, "rows": 1, "ctx": 256, "q_heads": 4, "kv_heads": 2,
                      "head_dim": 32, "us": 20.0}]
-            rec.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            rec.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
             prof = core.build_device(rec, None, None, "t", base=Path(d))
         self.assertEqual(prof["moe_table"]["moe_torch"], [[1, 2, 8, 64, 128, 2, 10.0]])
         self.assertEqual(prof["attn_table"]["attn_sdpa"], [[1, 1, 256, 4, 2, 32, 20.0, None, None]])

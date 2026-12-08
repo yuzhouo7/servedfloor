@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/yuzhouo7/servedfloor/actions/workflows/ci.yml/badge.svg)](https://github.com/yuzhouo7/servedfloor/actions/workflows/ci.yml)
 
-Where does a served LLM step lose time, and which of those milliseconds are worth chasing? servedfloor prices one decode or prefill step per GPU rank twice: a **roofline bound** (bytes the step must read ÷ measured bandwidth, or FLOPs ÷ measured peak) and a **kernel-level estimate** (every kernel priced from measured times, launches included), then lines both up with a profiled step class by class. Bytes come from the checkpoint's safetensors headers in the formats the engine actually serves. It ships one measured AMD Instinct MI308X profile and a collector that measures your own GPU on ROCm or CUDA.
+Where does a served LLM step lose time, and which of those milliseconds are worth chasing? servedfloor prices one decode or prefill step per GPU rank twice: a **roofline bound** (bytes the step must read ÷ measured bandwidth, or FLOPs ÷ measured peak) and a **kernel-level estimate** (every kernel priced from measured times, launches included), then lines both up with a profiled step class by class. Bytes come from the checkpoint's safetensors headers in the formats the engine actually serves. It ships measured profiles of an AMD Instinct MI308X node and one NVIDIA A30, and a collector that measures your own GPU on ROCm or CUDA.
 
 ```bash
 git clone https://github.com/yuzhouo7/servedfloor && cd servedfloor && pip install .
@@ -21,8 +21,10 @@ GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-wind
   other              849        849      1.97     5.05       2.56
 ```
 
+The kernel classes come from a profiled window and the step from unprofiled client timing (median chunk gap), so the two totals are separate measurements: summed kernel time (35.3 ms) can exceed the step (33.8 ms). Each class ratio compares kernel time with kernel estimate.
+
 - **The total hides the story.** The step is 1.20× the estimate, but GEMMs run *faster* than their cold micro-benchmarks (0.77×, warm in a graph) while routed MoE (1.62×, +4.2 ms), small kernels (2.56×, +3.1 ms) and the draft passes (1.72×, +2.1 ms) run slower. Those three are where the next milliseconds are.
-- **And what not to chase.** All-reduce is 2.2 ms of a 33.8 ms step; a faster collective library cannot buy much here. The roofline bound (4.0 ms) is 8× away: at B1 this step is bound by kernel count and per-kernel efficiency, not bandwidth.
+- **And what not to chase.** All-reduce is 2.2 ms of a 33.8 ms step; a faster collective library cannot buy much here. The roofline bound (4.0 ms) is 8× away (8.5× at the fitted 4,924 GB/s read below, 5.4× at the 3,124 GB/s stream micro-benchmark, 9.1× at the 5,325 GB/s board figure): at B1 this step is bound by kernel count and per-kernel efficiency, not bandwidth.
 - **Not an independent test.** This model's kernel counts were calibrated from this same trace, and the MI308X MoE and attention tables were measured at its shapes; the read bandwidth (4,924 GB/s) is a marginal rate fitted to serving decode, not what every kernel reaches (the stream micro-benchmark reads 3,124 GB/s). [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) says which rows are independent.
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)

@@ -101,7 +101,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             for rid, ar_us, mono_us, gap_us in specs:
                 rdir = root / f"rank{rid}"
                 rdir.mkdir()
-                with gzip.open(rdir / "step.pt.trace.json.gz", "wt") as f:
+                with gzip.open(rdir / "step.pt.trace.json.gz", "wt", encoding="utf-8") as f:
                     json.dump(_make_trace(rid, ar_dur_us=ar_us, mono_dur_us=mono_us,
                                           host_gap_us=gap_us, include_prefill=True, n_steps=3), f)
 
@@ -110,7 +110,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             pmc.write_text(
                 "Kernel_Name,VALUUtilization,L2CacheHit\n"
                 "_ZN5aiter50fmoe_bf16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256E.kd,64.5,41.2\n"
-            )
+            , encoding="utf-8")
 
             dev = sf.load_device("mi308x")
             rep = D.diagnose_traces([root], model=sf.Model("glm53"), device=dev, tp=8, ep=1,
@@ -147,7 +147,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("skew separation:", buf.getvalue())
             self.assertIn("PMC(L2CacheHit=41.2", buf.getvalue())
-            self.assertEqual(json.loads(out_json.read_text())["schema"], "servedfloor-diagnose/v1")
+            self.assertEqual(json.loads(out_json.read_text(encoding="utf-8"))["schema"], "servedfloor-diagnose/v1")
 
     def test_single_rank_and_eager_fallback(self):
         with tempfile.TemporaryDirectory() as d:
@@ -158,7 +158,7 @@ class DiagnoseUnitTests(unittest.TestCase):
                 {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 50_000.0, "dur": 500.0},
                 {"ph": "X", "cat": "kernel", "name": "ck::kernel_gemm_xdl", "ts": 50_510.0, "dur": 500.0},
             ]
-            p.write_text(json.dumps({"traceEvents": ev}))
+            p.write_text(json.dumps({"traceEvents": ev}), encoding="utf-8")
             rep = D.diagnose_traces([p])
             self.assertEqual(rep["ranks"], 1)
             self.assertEqual(rep["steps_aligned"], 2)
@@ -167,7 +167,7 @@ class DiagnoseUnitTests(unittest.TestCase):
     def test_empty_trace_raises_clean_error(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "rank0.pt.trace.json"
-            p.write_text(json.dumps({"traceEvents": []}))
+            p.write_text(json.dumps({"traceEvents": []}), encoding="utf-8")
             with self.assertRaises(core.ServedfloorError):
                 D.diagnose_traces([p])
 
@@ -202,7 +202,7 @@ class DiagnoseUnitTests(unittest.TestCase):
                     "--json", str(out_json),
                 ])
             self.assertEqual(rc, 0)
-            diff = json.loads(out_json.read_text())
+            diff = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertEqual(diff["schema"], "servedfloor-diff/v1")
             self.assertGreater(diff["summary"]["saved_ms"], 0.3)
             self.assertGreater(diff["summary"]["speedup_pct"], 0.0)
@@ -217,8 +217,8 @@ class DiagnoseUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             spec = Path(t) / "glm53.toml"
             src = Path(core.__file__).resolve().parent / "models"
-            (Path(t) / "glm53.inventory.json").write_text((src / "glm53.inventory.json").read_text())
-            spec.write_text((src / "glm53.toml").read_text() + """
+            (Path(t) / "glm53.inventory.json").write_text((src / "glm53.inventory.json").read_text(encoding="utf-8"), encoding="utf-8")
+            spec.write_text((src / "glm53.toml").read_text(encoding="utf-8") + """
 [scenarios.bmm_split]
 extends = "rocm_tuned"
 
@@ -232,7 +232,7 @@ family = "bmm_bf16"
 layers = 78
 class = "gemm"
 replaces = 'kv_b_proj\\.weight$'
-""")
+""", encoding="utf-8")
             split = core.Model(spec, "bmm_split")
         for b in (1, 8):
             r_s = core.decode_step(stock, dev, tp=8, ep=1, batch=b, ctx=8192, rows=6)
@@ -247,7 +247,7 @@ replaces = 'kv_b_proj\\.weight$'
 
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "rank0.pt.trace.json"
-            p.write_text(json.dumps(_make_trace(0, ar_dur_us=100.0, mono_dur_us=300.0, host_gap_us=200.0)))
+            p.write_text(json.dumps(_make_trace(0, ar_dur_us=100.0, mono_dur_us=300.0, host_gap_us=200.0)), encoding="utf-8")
             rep = D.diagnose_traces([p], model=stock, device=dev, tp=8, batch=8, rows=6, ctx=8192)
             self.assertIsNotNone(rep["model_reference"]["roofline_eff_pct"])
             self.assertIsNotNone(rep["model_reference"]["achieved_step_gbps"])

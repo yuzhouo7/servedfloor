@@ -174,11 +174,11 @@ class Tables(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def _case(self, d, device=None):
-        case = json.loads(next(Path(__file__).resolve().parents[1].joinpath("examples/validation").glob("dsv41-8k-b1*.json")).read_text())
+        case = json.loads(next(Path(__file__).resolve().parents[1].joinpath("examples/validation").glob("dsv41-8k-b1*.json")).read_text(encoding="utf-8"))
         if device:
             case["device"] = device
         p = Path(d) / "c.json"
-        p.write_text(json.dumps(case))
+        p.write_text(json.dumps(case), encoding="utf-8")
         return p
 
     def test_check_uses_the_case_device_and_warns_on_a_mismatch(self):
@@ -197,8 +197,8 @@ class Cli(unittest.TestCase):
     def test_unmatched_fold_pattern_warns(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "t.toml").write_text(TINY_SPEC + '\n[scenarios.x.fold]\ntarget = [\'nothing\\.matches\\.this\']\n')
-            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()))
+            (d / "t.toml").write_text(TINY_SPEC + '\n[scenarios.x.fold]\ntarget = [\'nothing\\.matches\\.this\']\n', encoding="utf-8")
+            (d / "tiny.inventory.json").write_text(json.dumps(tiny_inventory()), encoding="utf-8")
             with warnings.catch_warnings(record=True) as w:
                 warnings.simplefilter("always")
                 core.Model(d / "t.toml", "x")

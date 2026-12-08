@@ -108,7 +108,7 @@ class CPUKernelBench(unittest.TestCase):
                          "--attn-shape", "4,1,16,indexer", "--moe-tokens", "1", "6", "--attn-batch", "1", "2",
                          "--attn-ctx", "64", "256", "--attn-rows", "1", "6"])
             self.assertEqual(rc, 0)
-            rows = [json.loads(x) for x in (out / "records.jsonl").read_text().splitlines()]
+            rows = [json.loads(x) for x in (out / "records.jsonl").read_text(encoding="utf-8").splitlines()]
             moe = [r for r in rows if r["type"] == "moe"]
             self.assertEqual({(r["family"], r["tokens"]) for r in moe}, {("moe_torch", 1), ("moe_torch", 6)})
             self.assertTrue(all(r["us"] > 0 and 1 <= r["distinct"] <= 8 and r["top_k"] == 2 for r in moe))
@@ -118,7 +118,7 @@ class CPUKernelBench(unittest.TestCase):
             # records feed a device profile that prices them
             gem = [{"type": "hbm", "op": "read", "gib": 1, "gbps": 100.0},
                    {"type": "gemm", "family": "bf16", "m": 1, "n": 8, "k": 8, "us": 5.0, "tflops": 1.0}]
-            (out / "p.jsonl").write_text("".join(json.dumps(r) + "\n" for r in gem + moe + att))
+            (out / "p.jsonl").write_text("".join(json.dumps(r) + "\n" for r in gem + moe + att), encoding="utf-8")
             prof = sf.build_device(out / "p.jsonl", None, None, "k", base=out)
             self.assertEqual(len(prof["moe_table"]["moe_torch"]), 2)
             self.assertIsNotNone(sf.core.moe_us(prof, "moe_torch", 4, 3.0, 32, 64))
@@ -129,7 +129,7 @@ class CPUKernelBench(unittest.TestCase):
             out = Path(d) / "k"
             C.main(["--out", str(out), "--name", "k", "--device", "cpu", "--skip", "gemm", "collectives", "hbm", "--moe",
                     "--attention"])
-            rows = [json.loads(x) for x in (out / "records.jsonl").read_text().splitlines()]
+            rows = [json.loads(x) for x in (out / "records.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual({r["section"] for r in rows if r["type"] == "bench_skipped"}, {"moe", "attention"})
 
 
@@ -145,13 +145,13 @@ class CPUSmoke(unittest.TestCase):
             self.assertGreater(prof["hbm_read_gbps"], 0)
             self.assertIn("bf16", prof["gemm_table"])
             self.assertIsNotNone(prof["kernel_min_us"])
-            coll = [json.loads(x) for x in (out / "collectives-all.jsonl").read_text().splitlines()]
+            coll = [json.loads(x) for x in (out / "collectives-all.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertTrue(any(c["type"] == "collective" and c["impl"] == "gloo" for c in coll))
             self.assertTrue(any(c["type"] == "unsupported" and c["impl"] == "gloo-graph" for c in coll))
             # all eager measurements come before any graph attempt
             impls = [c["impl"] for c in coll if c.get("impl", "").startswith("gloo")]
             self.assertEqual(impls, sorted(impls, key=lambda i: i.endswith("graph")))
-            floors = [json.loads(x) for x in (out / "extra.jsonl").read_text().splitlines()]
+            floors = [json.loads(x) for x in (out / "extra.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(floors[0]["type"], "kernel_min")
             self.assertEqual(sum(1 for f in floors if f["type"] == "kernel_min"), 1)
             res = sf.decode_step(sf.Model("ergo"), prof, tp=2, ep=2, batch=1, ctx=1024)

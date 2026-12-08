@@ -545,7 +545,7 @@ def _coll_worker(rank: int, world: int, port: int, tps: list[int], sizes: list[i
         return (lambda: box.__setitem__(0, time.perf_counter())), (lambda: (time.perf_counter() - box[0]) * 1e6)
 
     def emit(r):
-        with open(out, "a") as f:  # one line per record as soon as it exists: a later crash keeps earlier results
+        with open(out, "a", encoding="utf-8") as f:  # one line per record as soon as it exists: a later crash keeps earlier results
             f.write(json.dumps(r) + "\n")
 
     # every eager measurement (all group sizes, all message sizes) before any graph capture, which is the risky part
@@ -641,7 +641,7 @@ def _vllm_worker(rank: int, world: int, port: int, sizes: list[int], out: str, s
     except Exception as e:
         if rank == 0:
             Path(out).write_text(json.dumps({"type": "unsupported", "impl": "vllm", "op": "allreduce", "ranks": world,
-                                             "bytes": 0, "error": f"vLLM init: {e!r}"[:300]}) + "\n")
+                                             "bytes": 0, "error": f"vLLM init: {e!r}"[:300]}) + "\n", encoding="utf-8")
         return
     cpu_pg = dist.new_group(backend="gloo")
     dc = tp.device_communicator
@@ -663,7 +663,7 @@ def _vllm_worker(rank: int, world: int, port: int, sizes: list[int], out: str, s
 
     def emit(r):
         if rank == 0:
-            with open(out, "a") as f:
+            with open(out, "a", encoding="utf-8") as f:
                 f.write(json.dumps(r) + "\n")
 
     for mode, nbytes in [(m, n) for m in ("vllm-eager", "vllm-graph") for n in sizes]:
@@ -728,7 +728,7 @@ def _vllm_worker(rank: int, world: int, port: int, sizes: list[int], out: str, s
 
 
 def _write(path: Path, rows: list[dict]):
-    with path.open("a") as f:
+    with path.open("a", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
 
@@ -810,7 +810,7 @@ def _main(argv: list[str] | None) -> int:
     rec_p, rccl_p, extra_p, all_p = (a.out / n for n in ("records.jsonl", "rccl.jsonl", "extra.jsonl",
                                                             "collectives-all.jsonl"))
     for p in (rec_p, rccl_p, extra_p, all_p):
-        p.write_text("")
+        p.write_text("", encoding="utf-8")
     info = b.info()
     fams, why = b.families(a.families)
     info["families"] = fams
@@ -891,7 +891,7 @@ def _main(argv: list[str] | None) -> int:
         samples = 30 if a.quick else 200
         if tps:
             out = a.out / "coll.part.jsonl"
-            out.write_text("")
+            out.write_text("", encoding="utf-8")
             try:
                 mp.spawn(_coll_worker, args=(world, _free_port(), tps, sizes, a.device, str(out), samples, 32),
                          nprocs=world, join=True)
@@ -899,12 +899,12 @@ def _main(argv: list[str] | None) -> int:
                 print(f"collective workers failed: {e!r}", flush=True)
                 _write(all_p, [{"type": "unsupported", "impl": "torch.distributed", "op": "allreduce", "ranks": 0,
                                 "bytes": 0, "error": f"worker processes failed: {e!r}"[:300]}])
-            coll = [json.loads(x) for x in out.read_text().splitlines() if x.strip()]
+            coll = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines() if x.strip()]
             out.unlink()
             if a.vllm_ar and a.device == "gpu":
                 for tp in tps:
                     vout = a.out / f"vllm-tp{tp}.part.jsonl"
-                    vout.write_text("")
+                    vout.write_text("", encoding="utf-8")
                     try:
                         mp.spawn(_vllm_worker, args=(tp, _free_port(), sizes, str(vout), samples, 32), nprocs=tp,
                                  join=True)
@@ -912,7 +912,7 @@ def _main(argv: list[str] | None) -> int:
                         coll.append({"type": "unsupported", "impl": "vllm", "op": "allreduce", "ranks": tp,
                                      "bytes": 0, "error": repr(e)[:300]})
                     if vout.exists():
-                        coll += [json.loads(x) for x in vout.read_text().splitlines() if x.strip()]
+                        coll += [json.loads(x) for x in vout.read_text(encoding="utf-8").splitlines() if x.strip()]
                         vout.unlink()
             _write(all_p, coll)
             _write(rccl_p, [{"type": "rccl", "cfg": f"tp{r['ranks']}", "op": "allreduce", "ranks": r["ranks"],
@@ -933,10 +933,10 @@ def _main(argv: list[str] | None) -> int:
         print(f"measurement records in {a.out}; no device profile built (a profile needs hbm and gemm records)")
         return 0
     extra = [extra_p] if floors else []
-    rccl = rccl_p if rccl_p.read_text().strip() else None
+    rccl = rccl_p if rccl_p.read_text(encoding="utf-8").strip() else None
     prof = core.build_device(rec_p, rccl, a.board_hbm_gbps, a.name, base=a.out, extra=extra)
     dev_p = a.out / f"{a.name}.json"
-    dev_p.write_text(json.dumps(prof, indent=2, ensure_ascii=False) + "\n")
+    dev_p.write_text(json.dumps(prof, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {dev_p}: read {prof['hbm_read_gbps']} GB/s, peaks "
           + ", ".join(f"{k} {v['tflops']} TF" for k, v in prof["gemm_peak_tflops"].items())
           + f", minimum kernel duration {prof.get('kernel_min_us')} us, {len(prof['collectives'])} collective points")

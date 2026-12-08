@@ -4,9 +4,9 @@
 
 ```bash
 pip install git+https://github.com/yuzhouo7/servedfloor      # into the environment that has your GPU PyTorch
-servedfloor-collect --out node1 --name mi300x                  # about 20–40 min on 8 GPUs
-servedfloor-collect --out node1 --name mi300x --model ergo --tp 8 --vllm-ar   # plus the shapes Ergo serves, engine AR, and its MoE / attention layers
-servedfloor decode --model ergo --device node1/mi300x.json --tp 8 --ep 8 --batch 1 8
+servedfloor-collect --out node1 --name mynode                  # about 20–40 min on 8 GPUs
+servedfloor-collect --out node1 --name mynode --model ergo --tp 8 --vllm-ar   # plus the shapes Ergo serves, engine AR, and its MoE / attention layers
+servedfloor decode --model ergo --device node1/mynode.json --tp 8 --ep 8 --batch 1 8
 ```
 
 Run it on an idle node, inside the container or virtualenv you serve from, so the kernel libraries match your engine.
@@ -24,7 +24,7 @@ Run it on an idle node, inside the container or virtualenv you serve from, so th
 | Decode attention (`--attention`, `--model`, `--attn-shape QH,KVH,D[,gqa\|mla\|indexer[,V]]`) | one layer per implementation and shape over batch 1–16 × context 1k–128k × 1 or 6 rows per request, BF16 cache (skipped above a quarter of free memory). `attn_sdpa` (reference), `attn_indexer_torch`, `attn_aiter_mla`, `attn_aiter_pa`, `attn_vllm_fa` (CUDA). `--model` uses kv groups with `attn_*` keys ([model-spec.md](model-spec.md)) at per-rank heads | `attn` |
 | Batched GEMM (`--bmm`, `--model` with `[[bmm_ops]]`, `--bmm-shape`) | heads × M × K @ K × N over `--bmm-m`, weights rotated as for GEMM | `bmm` |
 
-An implementation that cannot run (no AITER, changed signature, memory) gets a `bench_skipped` record with the reason; the run continues. Check those after a run. `--bench-time-cap S` (900) bounds each section, `--bench-impl NAME ...` picks implementations, `--skip moe attention` turns sections off.
+The MoE, attention and BMM benchmarks are in [`servedfloor/kernelbench.py`](../servedfloor/kernelbench.py): it calls the PyTorch references everywhere and the AITER and vLLM kernels where they import, matching the call signature of the installed version. An implementation that cannot run (no AITER, changed signature, memory) gets a `bench_skipped` record with the reason; the run continues. Check those after a run. `--bench-time-cap S` (900) bounds each section, `--bench-impl NAME ...` picks implementations, `--skip moe attention` turns sections off.
 
 `--graph-replay` times MoE, attention and BMM kernels as a graph replay, as an engine runs them at decode; eager calls include Python overhead (an eager AITER MLA decode call took about 5× its in-graph time). `--fmoe-config` and `--gemm-config` point AITER at your serving image's tuned CSVs (sha256 recorded); without them AITER may pick untuned kernels several times slower. `--moe-quant-type` sets the AITER FP8 MoE quantisation (`per_1x128`).
 

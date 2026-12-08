@@ -62,7 +62,7 @@ def _need_file(path: Path, what: str) -> Path:
 def _read_jsonl(path: Path, what: str) -> list[dict]:
     """JSON-lines measurement-record rows; a line that is not a JSON object is a one-line error naming file and line."""
     rows = []
-    for n, line in enumerate(Path(path).read_text(errors="replace").splitlines(), 1):
+    for n, line in enumerate(Path(path).read_text(errors="replace", encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -89,7 +89,7 @@ def _sha256(path: Path) -> str:
 def _rel(path: Path, base: Path | None = None) -> str:
     """Path relative to `base` (default cwd) for a profile's `sources`; never an absolute path."""
     try:
-        return str(path.resolve().relative_to((base or Path.cwd()).resolve()))
+        return path.resolve().relative_to((base or Path.cwd()).resolve()).as_posix()
     except ValueError:
         return path.name
 
@@ -293,11 +293,13 @@ def _family_peak(table: list) -> float:
     return max(2.0 * r[0] * r[1] * r[2] / (r[3] * 1e-6) for r in table)
 
 
-def _gemm_sol_us(device: dict, peak: float, family: str, m: float, n: int, k: int, wbytes: float | None) -> float:
-    """Speed of light: max(FLOPs / family peak, (weights + BF16 activations in and out) / measured read)."""
+def _gemm_sol_us(device: dict, peak: float, family: str, m: float, n: int, k: int, wbytes: float | None,
+                 read_gbps: float | None = None) -> float:
+    """Speed of light: max(FLOPs / family peak, (weights + BF16 activations in and out) / read), read defaulting to
+    the measured read."""
     w = wbytes if wbytes else n * k * _elem_bytes(family)
     nbytes = w + 2.0 * m * (n + k)
-    return max(2.0 * m * n * k / peak * 1e6, nbytes / (device["hbm_read_gbps"] * 1e3))
+    return max(2.0 * m * n * k / peak * 1e6, nbytes / ((read_gbps or device["hbm_read_gbps"]) * 1e3))
 
 
 def _same_shape_us(points: list, m: float) -> tuple[float, str] | None:
@@ -311,7 +313,8 @@ def _same_shape_us(points: list, m: float) -> tuple[float, str] | None:
 
 
 def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float | None,
-            exclude: tuple | None = None, exclude_shape: tuple | None = None) -> tuple[float, str]:
+            exclude: tuple | None = None, exclude_shape: tuple | None = None,
+            read_gbps: float | None = None) -> tuple[float, str]:
     """Time of one GEMM of a served kernel family on this device, with where the number comes from.
 
     - ``measured``: same (N, K) measured; linear in M between points, the smallest M's time below it when that M is
@@ -322,7 +325,8 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
       octaves (|log2 N/N'| + |log2 K/K'| <= 2) at this M.
     - ``analytical``: nothing close: max(speed of light, the family's fastest measured kernel).
     Utilisation borrowing follows NVIDIA AIConfigurator's interpolation design.  `exclude` drops one (m, n, k) point
-    (leave-one-out self-check).
+    (leave-one-out self-check). `read_gbps` (the --board figure) prices only the analytical speed of light;
+    utilisations are relative to the measured read they were derived with.
     """
     table = device.get("gemm_table", {}).get(family)
     if not table:
@@ -375,7 +379,7 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
     nb = nearest(False, True) or nearest(False, False)
     if nb:
         return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
-    return max(sol, tau), "analytical"
+    return max(_gemm_sol_us(device, peak, family, m, n, k, wbytes, read_gbps), tau), "analytical"
 
 
 def gemm_selfcheck(device: dict) -> dict:
@@ -729,7 +733,7 @@ def inventory_from_dir(d: Path) -> dict:
     if not shards:
         raise ServedfloorError(f"no *.safetensors files in {str(d)!r}")
     idx = d / "model.safetensors.index.json"
-    total = (json.loads(idx.read_text()).get("metadata") or {}).get("total_size") if idx.exists() else None
+    total = (json.loads(idx.read_text(encoding="utf-8")).get("metadata") or {}).get("total_size") if idx.exists() else None
     src = {"weights_dir": str(d), "shards": len(shards)}
     if idx.exists():
         src["index_sha256"] = _sha256(idx)
@@ -739,7 +743,7 @@ def inventory_from_dir(d: Path) -> dict:
 def inventory_from_raw(path: Path) -> dict:
     """Raw dump {"dir", "index_sha256", "config_sha256", "shards": {shard: {name: [dtype, shape, bytes]}}}."""
     opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt") as f:
+    with opener(path, "rt", encoding="utf-8") as f:
         raw = json.load(f)
     tensors = {k: tuple(v) for s in raw["shards"].values() for k, v in s.items()}
     src = {k: raw.get(k) for k in ("dir", "index_sha256", "config_sha256")} | {"shards": len(raw["shards"])}
@@ -789,11 +793,17 @@ class Model:
     def __init__(self, spec_path: str | Path, scenario: str | None = None):
         spec_path = _resolve(spec_path, "model", ".toml")
         self.path = spec_path
-        self.spec = tomllib.loads(spec_path.read_text())
+        try:
+            self.spec = tomllib.loads(spec_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as e:
+            raise ServedfloorError(f"model spec {spec_path}: {e}") from None
+        missing = [k for k in ("inventory", "roles", "parallel", "hidden_size") if k not in self.spec]
+        if missing:
+            raise ServedfloorError(f"model spec {spec_path}: missing {', '.join(missing)} (see docs/model-spec.md)")
         self.scenario = scenario or self.spec.get("default_scenario")
         inv_path = (spec_path.parent / self.spec["inventory"]).resolve()
         opener = gzip.open if inv_path.suffix == ".gz" else open
-        with opener(inv_path, "rt") as f:
+        with opener(inv_path, "rt", encoding="utf-8") as f:
             self.inventory = json.load(f)
         roles = [(re.compile(p), r) for p, r in self.spec["roles"].items()]
         sections = [(re.compile(p), s) for p, s in self.spec.get("sections", {}).items()]
@@ -1428,10 +1438,11 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                 table = device["gemm_table"].get(o["family"])
                 if not table:
                     raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {o['family']!r}")
-                us, src = _gemm_sol_us(device, _family_peak(table), o["family"], mo, o["n"], o["k"], o["bytes"]), "folded"
+                us, src = _gemm_sol_us(device, _family_peak(table), o["family"], mo, o["n"], o["k"], o["bytes"],
+                                       bw / 1e3), "folded"
                 add(gclass.get(o["role"], "gemm"), 0, o["calls"] * us, sec)
             else:
-                us, src = gemm_us(device, o["family"], mo, o["n"], o["k"], o["bytes"])
+                us, src = gemm_us(device, o["family"], mo, o["n"], o["k"], o["bytes"], read_gbps=bw / 1e3)
                 add(gclass.get(o["role"], "gemm"), o["calls"], o["calls"] * us, sec)
             gemm_detail.append({"section": sec, "op": o["name"], "family": o["family"], "m": mo, "n": o["n"],
                                 "k": o["k"], "calls": o["calls"], "us_each": round(us, 2), "source": src})
@@ -1654,9 +1665,11 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
     rows, classes, loaded = [], [], {}
     for path in sorted(paths):
         _need_file(path, "validation case")
-        case = json.loads(path.read_text())
+        case = json.loads(path.read_text(encoding="utf-8"))
         dname = case.get("device")
-        dev = device if not dname else loaded.setdefault(dname, load_device(dname))
+        if dname and dname not in loaded:
+            loaded[dname] = load_device(dname)
+        dev = loaded[dname] if dname else device
         r = check_case(case, dev)
         lay = case["layout"]
         m = Model(case["model"], case.get("scenario"))
@@ -1733,7 +1746,7 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str = 
 
 # --------------------------------------------------------------------------------------------------------- CLI
 def load_device(path: str | Path) -> dict:
-    return json.loads(_resolve(path, "device", ".json").read_text())
+    return json.loads(_resolve(path, "device", ".json").read_text(encoding="utf-8"))
 
 
 def _print_kernel_estimate(results: list[dict]) -> None:
@@ -1918,14 +1931,14 @@ def _run(a: argparse.Namespace) -> int:
     if a.cmd == "device":
         prof = build_device(a.records, a.rccl, a.board_hbm_gbps, a.name, extra=a.extra)
         text = json.dumps(prof, indent=2, ensure_ascii=False) + "\n"
-        (a.out.write_text(text) if a.out else sys.stdout.write(text))
+        (a.out.write_text(text, encoding="utf-8") if a.out else sys.stdout.write(text))
     elif a.cmd == "inventory":
         inv = (inventory_from_hf(a.hf, a.revision, a.hf_base) if a.hf else
                inventory_from_dir(a.weights_dir) if a.weights_dir else inventory_from_raw(a.raw))
         if inv.get("index_total_size") not in (None, inv["weight_bytes"]):
             print(f"warning: tensor bytes {inv['weight_bytes']} != index total_size {inv['index_total_size']}",
                   file=sys.stderr)
-        a.out.write_text(json.dumps(inv, indent=1) + "\n")
+        a.out.write_text(json.dumps(inv, indent=1) + "\n", encoding="utf-8")
         print(f"{inv['tensor_count']} tensors in {len(inv['groups'])} groups, {inv['weight_bytes']} bytes -> {a.out}")
     elif a.cmd == "decode":
         model, dev = Model(a.model, a.scenario), load_device(a.device)
@@ -1945,7 +1958,7 @@ def _run(a: argparse.Namespace) -> int:
               + ", ".join(f"{k} {v['tflops']} TF" for k, v in dev["gemm_peak_tflops"].items())
               + "; all-reduce: " + "/".join(_AR_SOURCES.get(x, x) for x in srcs))
         if a.json:
-            a.json.write_text(json.dumps({"model": str(a.model), "device": dev["name"], "results": res}, indent=2) + "\n")
+            a.json.write_text(json.dumps({"model": str(a.model), "device": dev["name"], "results": res}, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "prefill":
         model, dev = Model(a.model, a.scenario), load_device(a.device)
         runs = [prefill_run(model, dev, tp=a.tp, ep=a.ep, new=new, chunk=a.chunk, cached=cached,
@@ -1965,7 +1978,7 @@ def _run(a: argparse.Namespace) -> int:
         print("kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are "
               "causal over cached + chunk/2 keys; an estimate, not a bound")
         if a.json:
-            a.json.write_text(json.dumps({"model": a.model, "device": dev["name"], "runs": runs}, indent=2) + "\n")
+            a.json.write_text(json.dumps({"model": a.model, "device": dev["name"], "runs": runs}, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "selfcheck":
         dev = load_device(a.device)
         res = gemm_selfcheck(dev)
@@ -2000,19 +2013,21 @@ def _run(a: argparse.Namespace) -> int:
                       f"{c['kind']}, {c['util_ratio']:.2f}x)")
             res["regime_cliffs"] = cliffs
         if a.json:
-            a.json.write_text(json.dumps(res, indent=1) + "\n")
+            a.json.write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     elif a.cmd == "check":
         allres, loaded = [], {}
         for path in a.cases:
             _need_file(path, "validation case")
-            case = json.loads(path.read_text())
+            case = json.loads(path.read_text(encoding="utf-8"))
             cdev = case.get("device")
             if a.device and cdev and Path(a.device).stem != Path(cdev).stem:
                 print(f"warning: {path.name} names device {cdev!r} but --device {a.device!r} is used", file=sys.stderr)
             name = a.device or cdev
             if not name:
                 raise ServedfloorError(f"{path.name} names no device; pass --device or set $SERVEDFLOOR_DEVICE")
-            dev = loaded.setdefault(name, load_device(name))
+            if name not in loaded:
+                loaded[name] = load_device(name)
+            dev = loaded[name]
             r = check_case(case, dev)
             allres.append(r)
             print(f"\n{r['label']}")
@@ -2027,7 +2042,7 @@ def _run(a: argparse.Namespace) -> int:
                 print(f"  {x['class']:<10} {x['model_calls']:>11.0f} {x['measured_calls']:>10.0f} {x['kernel_est_ms']:>9.2f} "
                       f"{x['measured_ms']:>8.2f} {_f2(x['measured_to_model']):>10}  {x['flag']}")
         if a.json:
-            a.json.write_text(json.dumps(allres, indent=2) + "\n")
+            a.json.write_text(json.dumps(allres, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "validate":
         dev, cdir = load_device(a.device), a.cases or _validation_dir()
         if not cdir.is_dir():
@@ -2039,7 +2054,7 @@ def _run(a: argparse.Namespace) -> int:
         res = validate_cases(cases, dev)
         _print_validate(res)
         if a.json:
-            a.json.write_text(json.dumps(res, indent=2) + "\n")
+            a.json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "kernel":
         dev = load_device(a.device)
         _need_file(a.inp, "kernel records")
@@ -2067,7 +2082,7 @@ def _run(a: argparse.Namespace) -> int:
         )
         diag_mod.print_report(report, top_n=a.top)
         if a.json:
-            a.json.write_text(json.dumps(report, indent=2) + "\n")
+            a.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "diff":
         from . import diagnose as diag_mod
         dev = load_device(a.device) if a.device else None
@@ -2083,7 +2098,7 @@ def _run(a: argparse.Namespace) -> int:
         )
         diag_mod.print_diff_report(diff, top_n=a.top)
         if a.json:
-            a.json.write_text(json.dumps(diff, indent=2) + "\n")
+            a.json.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

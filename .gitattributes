@@ -4,3 +4,5 @@ servedfloor/devices/*.json linguist-generated=true
 servedfloor/models/*.inventory.json linguist-generated=true
 docs/img/validation.svg linguist-generated=true
 *.png binary
+# LF everywhere: device profiles record the sha256 of their source files, so a CRLF checkout must not change them.
+* text=auto eol=lf

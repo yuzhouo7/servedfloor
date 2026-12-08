@@ -147,7 +147,7 @@ class Validate(unittest.TestCase):
             out_json = Path(d) / "v.json"
             rc, out = run_cli("validate", "--device", "mi308x", "--json", str(out_json))
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out_json.read_text()), json.loads(json.dumps(self.res)))
+            self.assertEqual(json.loads(out_json.read_text(encoding="utf-8")), json.loads(json.dumps(self.res)))
         self.assertIn("glm53-cold128k-prefill", out)
         self.assertIn("prefill", out)
         self.assertIn("per class", out)

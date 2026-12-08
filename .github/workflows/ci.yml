@@ -34,6 +34,18 @@ jobs:
       - name: Unit tests (no network)
         run: python -B -m unittest discover -s tests -v
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Unit tests, cp1252 locale, warnings on locale-default text I/O
+        env:
+          PYTHONUTF8: "0"
+        run: python -B -X warn_default_encoding -W error::EncodingWarning -m unittest discover -s tests -v
+
   package:
     runs-on: ubuntu-latest
     steps:

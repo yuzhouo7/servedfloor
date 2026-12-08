@@ -57,7 +57,7 @@ class FusedSharedExpertAndCliffs(unittest.TestCase):
 
         # Verify cliff detection and conservative guard against the archived buggy per_128x128 reference table.
         ref_path = Path(__file__).resolve().parents[1] / "examples/records-mi308x/moe-per128x128-reference.jsonl"
-        ref_rows = [json.loads(line) for line in ref_path.read_text().splitlines() if line.strip()]
+        ref_rows = [json.loads(line) for line in ref_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         dev = dict(live_dev)
         dev["moe_table"] = {
             "moe_aiter_fp8": [
@@ -147,8 +147,8 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
             root = Path(d)
             fmoe_csv = root / "tuned_fmoe.csv"
             gemm_csv = root / "tuned_gemm.csv"
-            fmoe_csv.write_text("col1,col2\n1,2\n")
-            gemm_csv.write_text("m,n,k\n1,2,3\n")
+            fmoe_csv.write_text("col1,col2\n1,2\n", encoding="utf-8")
+            gemm_csv.write_text("m,n,k\n1,2,3\n", encoding="utf-8")
             prov = C.config_provenance(fmoe_csv, gemm_csv)
             self.assertEqual(prov["fmoe"]["file"], "tuned_fmoe.csv")
             self.assertEqual(prov["fmoe"]["sha256"], hashlib.sha256(fmoe_csv.read_bytes()).hexdigest())
@@ -162,7 +162,7 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
                 {"type": "gemm", "family": "bf16", "m": 1, "n": 128, "k": 128, "us": 5.0, "tflops": 1.0},
                 {"type": "bmm", "family": "bmm_bf16", "b": 8, "m": 6, "n": 512, "k": 192, "us": 20.0},
             ]
-            rec.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            rec.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
             dev = core.build_device(rec, None, None, "test", base=root)
             self.assertEqual(dev["configs"], prov)
             self.assertTrue(dev["graph_replay"])
@@ -206,7 +206,7 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
                         {"type": "gemm", "family": "bf16", "m": 6, "n": 2624, "k": 6144, "us": 40.0, "tflops": 1.0},
                     )
                 )
-            )
+            , encoding="utf-8")
             extra.write_text(
                 "".join(
                     json.dumps(r) + "\n"
@@ -216,7 +216,7 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
                         {"type": "bmm", "family": "bmm_bf16", "b": 8, "m": 6, "n": 512, "k": 192, "us": 8.5},
                     )
                 )
-            )
+            , encoding="utf-8")
             dev = core.build_device(base, None, None, "test", base=root, extra=[extra])
             self.assertEqual(dev["gemm_table"]["bf16"], [[6, 2624, 6144, 26.0]])
             self.assertEqual(dev["bmm_table"]["bmm_bf16"], [[8, 6, 512, 192, 8.5]])

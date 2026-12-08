@@ -10,7 +10,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- Text files are read and written as UTF-8 everywhere; on a Windows GBK or cp1252 locale the bundled model specs failed to load. CI runs the tests on Windows.
+- Device-profile `sources` paths use forward slashes on every OS, and files are checked out with LF line endings, so a profile rebuilds byte for byte on Windows.
+- `--board` now also prices GEMMs that fall back to the analytical speed of light and folded GEMMs; measured GEMM times are unchanged.
+- A model TOML that does not parse or lacks a required key gives a one-line error instead of a traceback.
+- `validate` loads each device once.
 - `servedfloor-collect` without PyTorch no longer chains the `ImportError` into its exit message.
+
+### Changed
+
+- README: the roofline gap of the headline example at all three read figures (fitted, stream micro-benchmark, board), why summed kernel time can exceed the measured step, and the bundled A30 profile. docs/collect.md: the kernel benchmarks module.
 
 ## [0.1.1] - 2026-12-08
 
