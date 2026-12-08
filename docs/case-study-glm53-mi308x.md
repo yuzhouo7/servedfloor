@@ -1,14 +1,14 @@
 # Case study: one ROCm optimisation of GLM-5.3 decode on MI308X
 
-**Result.** On one 8x MI308X node, replacing the MoE, FP8 GEMM, indexer top-k and MLA query kernels of a stock vLLM ROCm stack cut the unprofiled decode step (one verify round, client median chunk gap) from 34.11 to 22.41 ms at concurrency 1 (-34.3%) and from 48.53 to 39.09 ms at concurrency 8 (-19.4%). Kernel durations from profiled windows place 8.10 ms of the 11.70 ms C1 saving (69%) and 7.92 ms of the 9.44 ms C8 saving (84%) in four kernel classes; the rest is in draft, communication and host time, which these windows cannot measure. Two things were left alone on purpose: the all-reduce library and the bytes read per token. servedfloor's own estimate for the tuned stack, fixed before the traces were taken, came out 33% high, and its flags name the classes that changed.
+**Result.** On one 8x MI308X node, replacing the MoE, FP8 GEMM and indexer top-k kernels of a stock vLLM ROCm stack and adding fused MLA-query quantise kernels cut the unprofiled decode step (one verify round, client median chunk gap) from 34.11 to 22.41 ms at concurrency 1 (-34.3%) and from 48.53 to 39.09 ms at concurrency 8 (-19.4%). Kernel durations from profiled windows place 8.10 ms of the 11.70 ms C1 saving (69%) and 7.92 ms of the 9.44 ms C8 saving (84%) in four kernel classes; the rest is in draft, communication and host time, which these windows cannot measure. Two things were left alone on purpose: the all-reduce library and the bytes read per token. servedfloor's own estimate for the tuned stack, from a scenario written for an earlier tuned build, came out 33% (B1) and 26% (B8) high; measured-to-model fell in the classes whose kernels were replaced.
 
 This page is the measurement record behind those sentences, including where the tool was wrong.
 
 ## Setup
 
 - One node, 8x AMD Instinct MI308X. GLM-5.3 with FP8 block-scale weights and FP8 KV cache, TP8, MTP speculative decoding with 5 draft tokens (6 rows per request in the target pass), a vLLM 0.34 pre-release ROCm build, graph-mode decode, chunked prefill 8192.
-- Two stacks in the same container image on the same node, measured back to back on the same day. **stock** is the image's defaults (AITER kernels as shipped). **tuned** is a kernel configuration plus a set of kernel replacements, listed [below](#what-changed-and-what-it-saved).
-- Workload: `vllm bench serve` with random prompts, 8192 input tokens, 1024 output tokens, EOS ignored. C8 is 64 requests at concurrency 8, C1 is 6 requests at concurrency 1. The engine's `/metrics` were snapshotted before and after each run.
+- Two stacks in the same container image on the same node, measured back to back on the same day. **stock** is the image's defaults (AITER kernels as shipped). **tuned** is a kernel configuration plus a set of kernel replacements, listed [below](#what-changed-and-what-it-saved). Some of the tuned kernels are not public; this page reports what they changed, not how to obtain them.
+- Workload: `vllm bench serve` with random prompts, 8192 input tokens, 1024 output tokens, EOS ignored. C8 is 64 requests at concurrency 8, C1 is 6 requests at concurrency 1; in steady decode C8 runs batch 8 (B8) and C1 batch 1 (B1), and the `check` cases use the B names. The engine's `/metrics` were snapshotted before and after each run.
 - A decode step is one verify round. Each streamed chunk is one verify round, so the step time is the client's median inter-chunk gap, taken without a profiler.
 
 ## What was saved (unprofiled)
@@ -24,25 +24,25 @@ This page is the measurement record behind those sentences, including where the 
 | C1 tokens per step (1 + accepted/drafts) | 2.10 | 1.98 | 1.62 | |
 | C8 tokens per step | 1.32 | 1.38 | 1.40 | |
 
-"Engine time per step incl. prefill" is run duration divided by engine steps. Step time repeats within 1% across the two stock runs; tok/s moved 3–6% between them because draft acceptance moved. At C1 the stock runs happened to accept more drafts than the tuned run, so tok/s understates the step saving there. Step time is the number to read.
+"Engine time per step incl. prefill" is run duration divided by engine steps. Step time repeats within 1% across the two stock runs; tok/s moved 3–6% between them because draft acceptance moved. At C1 the tuned run accepted fewer drafts (1.62 tokens per step against 2.10 and 1.98, over 6 requests); this page cannot tell noise from an effect of the tuned stack. At C8 acceptance is about equal (1.40 against 1.32 and 1.38). Step time does not depend on acceptance and is the number to read.
 
 ## What not to optimise, and why
 
-**The all-reduce library.** A trace of this engine puts collectives at the top. `servedfloor diagnose` on the stock trace slices ranks an all-reduce kernel first at both batch sizes (`aiter::allreduce_fusion_kernel_1stage` at B1, `aiter::lamportAllReduceTwoShotWaveSplit` at B8). Three measurements say that is waiting, not wire time:
+**The all-reduce library.** A trace of this engine puts collectives at the top. `servedfloor diagnose` on the stock trace slices ranks an all-reduce kernel first at both batch sizes (`aiter::allreduce_fusion_kernel_1stage` at B1, `aiter::lamportAllReduceTwoShotWaveSplit` at B8). Two measurements say that is mostly waiting, not wire time, and a third is consistent with it:
 
-- In the bundled unprofiled-window census of the stock path ([`examples/validation/glm53-hot8k-b1-census.json`](../examples/validation/glm53-hot8k-b1-census.json), B1), `comm` is 2.16 ms of a 33.84 ms step (6%).
+- In the bundled census of the earlier vLLM 0.33 stock path ([`examples/validation/glm53-hot8k-b1-census.json`](../examples/validation/glm53-hot8k-b1-census.json), B1; classes from a profiled window with the collective tail trimmed, step unprofiled), `comm` is 2.16 ms of a 33.84 ms step (6%). Collective kernels in a profiled window absorb waiting, so if anything this overstates wire time.
 - An isolated in-graph all-reduce of the decode message (TP8, 73.7 KB) takes 8.6 µs on this node [measured, not bundled].
-- Swapping in an alternative custom all-reduce together with a matching MoE-sorting kernel made end-to-end decode 3.3–9.2% slower [measured, not bundled].
+- Consistent but confounded: swapping in an alternative custom all-reduce together with a matching MoE-sorting kernel made end-to-end decode 3.3–9.2% slower [measured, not bundled]. It shows that one alternative lost, not that none could win.
 
 Most of what a trace books as `comm` is a rank waiting inside a collective for the slowest rank. `diagnose` separates wire all-reduce from that skew; on the traces of this case study even the separated figure is unusable, for the reason in [the profiler lesson](#the-profiler-lesson).
 
-**Bandwidth, and bytes per token.** The roofline bound is far below the measured step at B1: 4.00 ms against 33.84 ms in the bundled census (8.45×, at the fitted 4,924 GB/s read; 5.4× at the 3,124 GB/s stream micro-benchmark), and 4.63 ms against 34.11 ms in this case study's stock B1 case (7.36×). A step that far above its byte bound is not waiting for memory. Batch says the same: on the stock stack, eight concurrent requests take a 48.53 ms step against 34.11 ms for one, so most of the B1 step is a cost paid once per step, not per request. The bundled unprofiled step-rate cases for the earlier vLLM 0.33 stock path have the same shape (32.7, 38.6 and 51.1 ms at B1, B4, B8; `servedfloor validate`). Decode here is bound by per-kernel cost and kernel count, so the tuned stack went after kernel efficiency in MoE, GEMM and the indexer, and did not try to move fewer bytes.
+**Bandwidth, and bytes per token.** The roofline bound is far below the measured step at B1: 4.00 ms against 33.84 ms in the bundled census (8.45×, at the fitted 4,924 GB/s read; 5.4× at the 3,124 GB/s stream micro-benchmark), and 4.63 ms against 34.11 ms in this case study's stock B1 case (7.36×). A step that far above its byte bound is not waiting for memory. Batch says the same: on the stock stack, eight concurrent requests take a 48.53 ms step against 34.11 ms for one, so most of the B1 step is a cost paid once per step, not per request. The bundled unprofiled step-rate cases for the earlier vLLM 0.33 stock path have the same shape (32.7, 38.6 and 51.1 ms at B1, B4, B8; `servedfloor validate`). At B1, decode here is bound by per-kernel cost and kernel count, so the tuned stack went after kernel efficiency in MoE, GEMM and the indexer, and did not try to move fewer bytes. At B8 the roofline gap is only 2.8× and uniform routing overstates the MoE byte bound, so this page makes no bandwidth claim there.
 
 With the two `comm` kernels set aside, the top entries in the stock B1 `diagnose` ranking are the kernels the tuned stack replaced: the fused-MoE kernel (10.69 ms per step at B1, hint "grouped MoE GEMM"), `ck::kernel_gemm_xdl_cshuffle_v3` (5.42 ms, hint "FP8 GEMM, default kernel (try tuned or pre-shuffled block-scale kernels)") and `vllm::topKPerRowDecode` (1.21 ms, hint "indexer top-k").
 
 ## What changed and what it saved
 
-What the traces show changed between stock and tuned (`servedfloor diff`):
+The main changes the traces show between stock and tuned (`servedfloor diff`; not exhaustive, the sampler and some elementwise kernels changed too):
 
 | Area | stock kernel | tuned kernel |
 |---|---|---|
@@ -66,11 +66,10 @@ Kernel classes, de-skewed ms per pure-decode step, kernel durations only, mean o
 - MoE is the largest single saving at both batch sizes, GEMM the second.
 - **A saving elsewhere has a small-kernel cost.** `other` grew by 1.07 ms at C1 (calls per step 645 → 700). The B1 slice shows where: the two fused quantise kernels are new launches in `other` (+0.76 and +0.49 ms). The class table shows this cost; a total would not.
 - **One replacement crosses classes.** The classifier books the old top-k kernel under `attention` (1.21 ms per step in the B1 slice) and the new one under `other` (0.53 ms). So part of the `attention` saving and part of the `other` growth are the same kernel moving class; the four-class sum is unaffected.
-- Measured against the unprofiled chunk gap, the four classes account for 8.10 of 11.70 ms at C1 (69%) and 7.92 of 9.44 ms at C8 (84%). The remainder is in draft, communication and host time.
 
 ## The profiler lesson
 
-On this node the torch profiler (Kineto, CUDA activities only) slowed graph replay for both stacks to 1.4–2.5% of the unprofiled step rate (profiled-window steps/s over neighbouring unprofiled windows: stock 0.021 and 0.025, tuned 0.016 and 0.014). The host-side graph launch took about 50–330 ms instead of about 0.3 ms. On another node of the same type, on an earlier date, the stock stack ran at 97% of its unprofiled rate under the same profiler configuration, so the stall depends on the node and driver stack, not on the tuned kernels.
+On this node the torch profiler (Kineto, CUDA activities only) slowed graph replay for both stacks to 1.4–2.5% of the unprofiled step rate (profiled-window steps/s over neighbouring unprofiled windows: stock 0.021 and 0.025, tuned 0.016 and 0.014). The host-side graph launch took about 50–330 ms instead of about 0.3 ms. On another node of the same type, on an earlier date, the stock stack ran at 97% of its unprofiled rate under the same profiler configuration, so the tuned kernels are not the cause; which difference between the two nodes, builds or dates is, was not isolated.
 
 Kernel durations are timed on the GPU and stay usable. Anything that contains waiting does not: collectives (they absorb cross-rank skew), the draft loop, host gaps and in-graph bubbles. Here is `servedfloor diff` on the B1 trace slices:
 
@@ -112,7 +111,8 @@ The four files in [`examples/case-study/`](../examples/case-study/) are `servedf
 | tuned B8 | 17.19 ms | 49.10 ms | 39.09 ms | 0.80 | moe 0.58, gemm 0.67 |
 
 - **Stock: warm in-graph GEMMs beat cold micro-benchmarks.** The stock total is within 11% of the estimate at both batch sizes, but GEMMs in the graph run at 0.72× (B1) and 0.86× (B8) of an estimate built from cold micro-benchmarks. The bundled census shows the same on an earlier build (0.77×). The estimate is not a bound, and for in-graph GEMMs it has been high each time.
-- **Tuned: the out-of-sample result.** The `rocm_tuned` scenario's kernel counts and tables were fixed before these traces were taken. Its estimate is 29.79 ms against a measured 22.41 ms at B1: 33% high. The model does not know the new kernels. The flags fall on `moe`, `gemm` and `attention` and not on `other`, which are the classes whose kernels were replaced, and they say which tables to re-measure with `servedfloor-collect`. So the tool located the classes that changed, and its absolute number for the tuned stack is wrong until those tables are re-measured.
+- **Tuned: the out-of-sample result.** The `rocm_tuned` scenario is unchanged since v0.1.0 and describes an earlier tuned build, not this one; the model does not know the new kernels. Its estimate is 33% high at B1 (29.79 ms against a measured 22.41 ms) and 26% high at B8 (49.10 against 39.09 ms). What does locate the change is the shift in measured ÷ estimate from stock to tuned: at B1 `moe` 1.30 → 0.68, `gemm` 0.72 → 0.52, `attention` 0.84 → 0.50; at B8 `moe` 0.75 → 0.58, `gemm` 0.86 → 0.67, `attention` 1.21 → 0.91. Those are the classes whose kernels were replaced. `other` moved the other way (1.35 → 1.80 at B1, 2.17 → 2.38 at B8), matching the added quantise launches. The `BELOW_ESTIMATE` flag alone does not single the changed classes out, because stock already flags `gemm`; compare the two runs. The absolute number for the tuned stack stays wrong until those tables are re-measured with `servedfloor-collect`.
+- **`other` is 1.35–2.38× the estimate in all four cases.** The declared small-kernel counts in both scenarios are too low for this build.
 - **Stock B8 `moe` at 0.75 is a routing effect.** The case files carry no measured routing, so expert bytes are priced for uniform routing, which overstates them (`diagnose` prints the same note for the stock B8 slice: measured MoE is 0.74× the uniform estimate).
 - Call counts differ too: the scenarios count one MoE kernel per layer (75 per step), while this build launches two to five per layer (150 to 375 measured, sorting and GEMM kernels counted separately), so both scenarios undercount MoE launches.
 

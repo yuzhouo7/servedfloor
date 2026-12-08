@@ -35,12 +35,13 @@ class CaseStudy(unittest.TestCase):
             self.assertAlmostEqual(stock["measured_kernel_ms"] - tuned["measured_kernel_ms"], saved, delta=0.01)
             self.assertLess(tuned["measured_step_ms"], stock["measured_step_ms"])
 
-    def test_tuned_flags_point_at_the_changed_classes(self):
-        cls = by_class(check("tuned-b1"))
-        for k in ("moe", "gemm", "attention"):
-            self.assertTrue(cls[k]["flag"].startswith("BELOW_ESTIMATE"), k)
-        self.assertFalse(cls["other"]["flag"])
-
+    def test_ratio_shift_locates_the_replaced_classes(self):
+        for batch in ("b1", "c8"):
+            stock, tuned = by_class(check(f"stock-{batch}")), by_class(check(f"tuned-{batch}"))
+            for k in ("moe", "gemm", "attention"):
+                self.assertLess(tuned[k]["measured_to_model"], stock[k]["measured_to_model"], (batch, k))
+            self.assertGreater(tuned["other"]["measured_to_model"], stock["other"]["measured_to_model"], batch)
+            self.assertFalse(tuned["other"]["flag"])
 
 if __name__ == "__main__":
     unittest.main()
