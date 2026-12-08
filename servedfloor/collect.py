@@ -622,8 +622,12 @@ def _vllm_worker(rank: int, world: int, port: int, sizes: list[int], out: str, s
     torch.cuda.set_device(rank)
     try:
         from vllm.config import ParallelConfig, VllmConfig, set_current_vllm_config
-        from vllm.distributed.parallel_state import (ensure_model_parallel_initialized, get_tp_group,
-                                                     graph_capture, init_distributed_environment)
+        from vllm.distributed.parallel_state import (
+            ensure_model_parallel_initialized,
+            get_tp_group,
+            graph_capture,
+            init_distributed_environment,
+        )
         from vllm.platforms import current_platform
         backend = str(current_platform.dist_backend)
         # vLLM's communicators read the current config when they are created and when they run, so it has to stay
@@ -798,7 +802,7 @@ def _main(argv: list[str] | None) -> int:
     try:
         import torch  # noqa: F401
     except ImportError:
-        raise SystemExit("servedfloor-collect needs PyTorch built for your GPU (ROCm or CUDA)")
+        raise SystemExit("servedfloor-collect needs PyTorch built for your GPU (ROCm or CUDA)") from None
     b = Bench(a.device)
     if a.device == "gpu" and not b.torch.cuda.is_available():
         raise SystemExit("no GPU visible to PyTorch (use --device cpu for a smoke test)")

@@ -43,3 +43,16 @@ version = { attr = "servedfloor.core.__version__" }
 
 [tool.setuptools.package-data]
 servedfloor = ["devices/*.json", "models/*.toml", "models/*.json"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I"]
+# E501: long help and report strings are kept on one line; B905: zip(strict=) would change behaviour on purpose-built unequal inputs
+ignore = ["E501", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+# benchmark closures are defined and called within the same loop iteration
+"servedfloor/collect.py" = ["B023"]

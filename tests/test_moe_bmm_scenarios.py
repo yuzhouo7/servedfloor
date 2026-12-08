@@ -13,7 +13,9 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-from servedfloor import collect as C, core, kernelbench as K
+from servedfloor import collect as C
+from servedfloor import core
+from servedfloor import kernelbench as K
 
 
 class FusedSharedExpertAndCliffs(unittest.TestCase):

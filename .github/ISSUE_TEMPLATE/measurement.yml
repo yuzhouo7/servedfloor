@@ -1,0 +1,31 @@
+name: Measurement or validation case
+description: A measured step, benchmark or device profile that servedfloor gets right or wrong
+labels: [measurement]
+body:
+  - type: textarea
+    id: setup
+    attributes:
+      label: Hardware and software
+      description: GPU, node, driver, ROCm/CUDA, engine and version, kernel libraries
+    validations:
+      required: true
+  - type: textarea
+    id: workload
+    attributes:
+      label: Model and layout
+      description: Model, served format, TP/EP, batch, rows (1 + drafts), context, yield
+    validations:
+      required: true
+  - type: textarea
+    id: measured
+    attributes:
+      label: What was measured, and how
+      description: Step time or kernel-class times, and the basis (unprofiled steps/s, client benchmark, profiled kernel durations)
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: servedfloor output
+      description: The `check`, `validate` or `diagnose` output, as text
+      render: text

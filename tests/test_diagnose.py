@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 import servedfloor as sf
-from servedfloor import core, diagnose as D
+from servedfloor import core
+from servedfloor import diagnose as D
 
 
 def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us: float,
@@ -24,7 +25,7 @@ def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us:
         # Optional prefill burst injected between step 0 and step 1 (should be dropped!).
         if include_prefill and step == 1:
             t += 20_000.0
-            for i in range(120):
+            for _ in range(120):
                 corr += 1
                 events.append({"ph": "X", "cat": "cuda_runtime", "name": "hipLaunchKernel",
                                "ts": t, "dur": 1.0, "args": {"correlation": corr}})

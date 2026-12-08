@@ -15,6 +15,7 @@ from .core import (
     inventory_from_dir,
     inventory_from_hf,
     inventory_from_raw,
+    kernel_estimate,
     kernel_tag,
     load_device,
     moe_regime_cliffs,
@@ -23,7 +24,6 @@ from .core import (
     prefill_step,
     rccl_us,
     served_bytes,
-    kernel_estimate,
     validate_cases,
 )
 from .diagnose import diagnose_traces, diff_traces

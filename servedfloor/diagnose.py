@@ -340,7 +340,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
     contaminated = 0
     if graph_groups:
         g_list = []
-        for corr, ks in graph_groups.items():
+        for ks in graph_groups.values():
             ks.sort(key=lambda x: x["ts"])
             g_list.append((ks[0]["ts"], max(x["ts"] + x["dur"] for x in ks), len(ks), ks))
         g_list.sort(key=lambda x: x[0])
