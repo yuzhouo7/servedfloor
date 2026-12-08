@@ -2,13 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-08
 
 ### Added
 
-- [docs/case-study-glm53-mi308x.md](docs/case-study-glm53-mi308x.md): one ROCm optimisation of GLM-5.3 decode on one 8x MI308X node, stock against tuned kernels. Unprofiled decode step 34.11 → 22.41 ms at concurrency 1 and 48.53 → 39.09 ms at concurrency 8; why the all-reduce library and bytes per token were left alone; the saving per kernel class and the small-kernel cost; which `diff` lines to ignore when the profiler stalls graph replay; and an out-of-sample `check` of the `rocm_tuned` scenario (estimate 33% high, `BELOW_ESTIMATE` on the classes whose kernels changed).
+- [docs/case-study-glm53-mi308x.md](docs/case-study-glm53-mi308x.md): one ROCm optimisation of GLM-5.3 decode on one 8x MI308X node, stock against tuned kernels. Unprofiled decode step 34.11 → 22.41 ms at concurrency 1 and 48.53 → 39.09 ms at concurrency 8; why the all-reduce library and bytes per token were left alone; the saving per kernel class and the small-kernel cost; which `diff` lines to ignore when the profiler stalls graph replay; and an out-of-sample `check` of the `rocm_tuned` scenario (estimate 26–33% high; measured ÷ estimate falls from stock to tuned in the classes whose kernels changed).
 - `examples/case-study/`: four `servedfloor check` cases (`glm53-mi308x-{stock,tuned}-{b1,c8}.json`) with the unprofiled step and the profiled-window kernel classes `moe`, `gemm`, `attention` and `other`; `comm` and `draft` are left out because the profiled windows cannot measure them. The matching trace slices are a release asset, not part of the repository.
-- `tests/test_case_study.py`: the four cases check, and the tuned flags fall on the changed classes.
+- `tests/test_case_study.py`: the four cases check, and measured ÷ estimate falls from stock to tuned in the replaced classes and rises in `other`.
 
 ### Changed
 
