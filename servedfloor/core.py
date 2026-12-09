@@ -285,8 +285,20 @@ def _read_gbps(device: dict, board: bool) -> float:
     return device["board_hbm_gbps"] if board else device["hbm_read_gbps"]
 
 
-def _elem_bytes(family: str) -> int:
-    return 2 if "bf16" in family else 1
+_FP4_TOKENS = ("fp4", "a16w4", "a8w4", "w4a16", "w4a8")
+
+
+def _elem_bytes(family: str, default: float = 1.0) -> float:
+    """Weight bytes per element a kernel family reads, from its name: 4-bit (MXFP4, with one E8M0 scale byte per 32
+    elements, as served_bytes) 0.53125, BF16 2, FP8 1, else `default`."""
+    fl = family.lower()
+    if any(t in fl for t in _FP4_TOKENS):
+        return 0.53125
+    if "bf16" in fl:
+        return 2.0
+    if "fp8" in fl or "blockscale" in fl or "a8w8" in fl:
+        return 1.0
+    return default
 
 
 def _family_peak(table: list) -> float:
@@ -426,7 +438,7 @@ def _peak_flop_us(device: dict, family: str) -> float:
 def _moe_sol_us(device: dict, family: str, pairs: float, distinct: float, n: int, k: int) -> float:
     """Grouped MoE layer speed of light: max(distinct experts' weights / measured read, 6 n k FLOPs per token-expert pair /
     peak).  n is one expert's intermediate width (gate and up fused: 2n rows), k the hidden size."""
-    eb = 1 if "fp8" in family else 2
+    eb = _elem_bytes(family, default=2.0)
     return max(distinct * 3.0 * n * k * eb / (device["hbm_read_gbps"] * 1e3),
                pairs * 6.0 * n * k / _peak_flop_us(device, family))
 
@@ -524,11 +536,12 @@ def moe_us(device: dict, family: str, pairs: float, distinct: float, n: int, k: 
     return moe_lookup(rows, device, family, pairs, distinct, n, k, experts, top_k) if rows else None
 
 
-def _bmm_sol_us(device: dict, family: str, b: int, m: float, n: int, k: int) -> float:
-    """Batched GEMM [B, M, K] @ [B, K, N] speed of light: max(bytes / read, 2 B M N K / peak)."""
+def _bmm_sol_us(device: dict, family: str, b: int, m: float, n: int, k: int, read_gbps: float | None = None) -> float:
+    """Batched GEMM [B, M, K] @ [B, K, N] speed of light: max(bytes / read, 2 B M N K / peak), read defaulting to the
+    measured read."""
     eb = _elem_bytes(family)
     nbytes = float(b) * (n * k * eb + 2.0 * m * (n + k))
-    return max(2.0 * b * m * n * k / _peak_flop_us(device, family), nbytes / (device["hbm_read_gbps"] * 1e3))
+    return max(2.0 * b * m * n * k / _peak_flop_us(device, family), nbytes / ((read_gbps or device["hbm_read_gbps"]) * 1e3))
 
 
 def bmm_lookup(rows: list, device: dict, family: str, b: int, m: float, n: int, k: int) -> tuple[float, str] | None:
@@ -1500,7 +1513,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             if hit:
                 us, src = hit
             else:
-                sol = _bmm_sol_us(device, bo["family"], bo["b"], m, bo["n"], bo["k"])
+                sol = _bmm_sol_us(device, bo["family"], bo["b"], m, bo["n"], bo["k"], bw / 1e3)
                 us, src = max(sol, tau), "analytical"
             add(bo["class"], bo["calls"], bo["calls"] * us, sec)
             bmm_detail.append({"section": sec, "op": bo["name"], "family": bo["family"], "b": bo["b"], "m": m,

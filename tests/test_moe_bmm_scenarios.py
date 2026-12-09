@@ -196,6 +196,23 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
         self.assertEqual(src, "measured")
         self.assertLess(abs(pred / 37.84 - 1.0), 0.15)
 
+    def test_weight_bytes_follow_the_family_format(self):
+        self.assertEqual(core._elem_bytes("bf16"), 2.0)
+        self.assertEqual(core._elem_bytes("blockscale_ck"), 1.0)
+        self.assertEqual(core._elem_bytes("moe_aiter_mxfp4", default=2.0), 0.53125)
+        self.assertEqual(core._elem_bytes("moe_torch", default=2.0), 2.0)  # an unnamed format keeps the caller's default
+        dev = core.load_device("mi308x")
+        fp4, bf16 = (core._moe_sol_us(dev, f, 8, 64, 2048, 6144) for f in ("moe_x_a16w4", "moe_x_bf16"))
+        self.assertAlmostEqual(fp4 / bf16, 0.53125 / 2.0)  # memory-bound at 8 pairs: bytes set it
+
+    def test_board_read_reaches_the_analytical_bmm(self):
+        m, dev = core.Model("glm53"), core.load_device("mi308x")
+        dev = dict(dev, bmm_table={}, kernel_min_us=0.0)  # no BMM table and no per-kernel floor: priced from bytes
+        res = core.decode_step(m, dev, tp=8, ep=1, batch=1, ctx=8192, rows=6)
+        fit, board = (core.kernel_estimate(m, dev, res, tp=8, ep=1, batch=1, rows=6, board=b) for b in (False, True))
+        us = {b: next(x["us_each"] for x in e["bmm_ops"] if x["op"] == "mla_w_uk") for b, e in ((0, fit), (1, board))}
+        self.assertLess(us[1], us[0])  # the board figure is the faster read
+
     def test_attn_lookup_fits_a_fixed_per_call_time(self):
         # A table that is exactly T = 20 us + speed of light / 0.5 is reproduced off its measured range, where a
         # utilisation-only fit would scale the 20 us with the work.
