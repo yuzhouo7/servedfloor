@@ -186,6 +186,7 @@ Cascade attention is off because the model reads every request's KV. With it on,
 - Anything between steps: scheduler, CPU, sampling outside the graph, host copies. A step is one verify round, not one token; use `yield` to convert.
 - Overlap between kernels or streams: kernels are summed.
 - Other software versions: a profile is one node and one stack, and each spec's kernel counts come from one trace.
+- Work split differently from the stack the spec describes. In GLM-5.3 the sparse-attention indexer is replicated: every rank scores every new token against every cached key. At long context that term dominates prefill (211.6 of the 262.4 s roofline for a cold 971,000-token prompt at TP8). A stack that splits the indexer's queries across ranks does an eighth of that work per rank, so its measured time can sit below this bound without contradicting it; compare such a stack against a spec that describes it.
 
 ## Per-model outputs
 
