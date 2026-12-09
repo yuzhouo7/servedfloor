@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.3.0] - 2026-12-09
+
+Estimates move in this release; compare numbers with 0.2.x only after reading "Changed". The throughput backtest median goes from 3.6% to 3.3% (max 14.9% unchanged, 40/40 cells inside ±15%), and GLM-5.3 decode kernel estimates fall 4–7%.
+
+### Changed
+
+- Attention tables: a fixed per-call time t0 is fitted per table and taken off before utilisation is interpolated, then added back, so a call outside the measured rows or contexts no longer scales its launch cost with the work. MI308X leave-one-out: MLA extrapolated median 70% → 3%, in range 23% → 4%; indexer extrapolated 32% → 19%, in range 11% → 19%.
+- This changes how the README example reads. At GLM-5.3 hot 8K B1 the six-row MLA call is now 21 µs (the trace measures about 24 µs a layer), not 45 µs, so the attention class is 1.68× its estimate instead of 0.90×. The old figure hid that the sparse indexer's logits and top-k run 3.2× their micro-benchmark.
+- GEMMs outside a shape's measured M range use the same form, t0 + speed of light ÷ utilisation. MI308X BF16 leave-one-out extrapolated median 29% → 8%.
+- GLM-5.3 spec: the indexer reads the cached keys once per request (`per = "request"`), not once per verified row, and `[draft] logits_rows = "request"`: each sequential MTP pass computes logits for one row per request ([model-spec.md](docs/model-spec.md)). Roofline −0.5% to −1.2%.
+- Draft passes keep their own rows: the estimate prices each draft pass's MoE bytes, and the bound each pass's all-reduce at its own message size, instead of an average over passes.
+- Weight bytes follow the family's format: 4-bit families (`fp4`, `a16w4`, `a8w4`, `w4a16`, `w4a8`) are 0.53 B a weight, not 1–2 B. `--board` now also reaches the analytical BMM.
+- A step that carries a prefill chunk gets no decode graph-launch or host-bubble floor.
+- `servedfloor device`: a GEMM shape measured more than once becomes one point, its median time. The lookup merges repeated M the same way in profiles built earlier.
+- `diagnose` and `diff` book fused W_UK / W_UV kernels as `gemm` and every indexer top-k kernel as `attention`; both were `other`. The case study's class table is corrected: the tuned stack did not add small-kernel time to `other`. The four-class saving is 8.11 / 7.93 ms at C1 / C8, and the tuned stack's estimate is 24% / 21% high, not 33% / 26%.
+- [validation.md](docs/validation.md#not-modelled) says the GLM-5.3 prefill bound assumes the replicated sparse indexer: 211.6 s of the 262.4 s roofline for a cold 971,000-token prompt. A stack that splits the indexer's queries across ranks can measure below this bound without contradicting it.
+
+### Fixed
+
+- `validate --cases DIR` crashed with `AttributeError` on a JSON file in DIR that is not a case (a list or a summary). It now skips such files, naming each one, and unreadable JSON is an error that names the file.
+
+Considered and left out: a per-row attention lookup (backtest max 15.2%, outside ±15%); a regime-cliff guard in the MoE lookup (BF16 MoE leave-one-out median 19% → 33%); the FP8 peak for block-scale families (moves every FP8 compute bound with no measurement behind it); shared-expert FLOPs in the analytical MoE (prefill cases closer, but backtest max 15.7%); data-parallel attention (`--dp`) and a KV-transfer bound (no public case to check them against).
+
 ## [0.2.1] - 2026-12-09
 
 ### Fixed
