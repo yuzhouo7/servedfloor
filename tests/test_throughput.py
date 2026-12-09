@@ -1,6 +1,7 @@
 """servedfloor throughput: closed-loop model, calibration tiers and the held-out validation cases."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -140,6 +141,44 @@ class Cli(unittest.TestCase):
                 tq.calibration(m, DEV, tp=8, ep=1, rows=6, **kw)
         with self.assertRaises(sf.ServedfloorError):
             tq.parse_bench("c=8,input=8192,output=1024,yield=3.5,tok_s=300,c=4")
+
+    def test_repeated_bench_flags_accumulate_and_same_shape_is_refused(self):
+        spec = "c=8,input=8192,cached=0,output=1024,yield=3.5,tok_s={}"
+        r = self.run_cli("--concurrency", "8", "--yield", "3.5", "--bench", spec.format(300), "--bench", spec.format(310))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("two cells describe the same shape", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        other = "c=4,input=8192,cached=0,output=1024,yield=3.5,tok_s=230"
+        r = self.run_cli("--concurrency", "8", "--yield", "3.5", "--bench", spec.format(300), "--bench", other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ratio 1.274", r.stdout)  # the first cell fits; the second is reported as not used
+        self.assertIn("benchmark cell C4 in 8192 cached 0 not used", r.stdout)
+        self.assertIn("not a confidence interval", r.stdout)
+
+    def test_check_scores_a_throughput_case(self):
+        r = subprocess.run([sys.executable, "-m", "servedfloor", "check", "--device", "mi308x",
+                            str(CASES / "glm53-tput-8k1k-a.json")], capture_output=True, encoding="utf-8",
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("throughput cases:", r.stdout)
+        self.assertIn("glm53-tput-8k1k-a", r.stdout)
+        with tempfile.TemporaryDirectory() as d:  # unrelated broken JSON next to the case is not read
+            case = json.loads((CASES / "glm53-tput-8k1k-a.json").read_text(encoding="utf-8"))
+            for n in case["calibrate_from"]:
+                shutil.copy(CASES / f"{n}.json", d)
+            shutil.copy(CASES / "glm53-tput-8k1k-a.json", d)
+            (Path(d) / "notes.json").write_bytes(b"\xff{not json")
+            r = subprocess.run([sys.executable, "-m", "servedfloor", "check", "--device", "mi308x",
+                                str(Path(d) / "glm53-tput-8k1k-a.json")], capture_output=True, encoding="utf-8",
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=ROOT)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            (Path(d) / f"{case['calibrate_from'][0]}.json").write_text("{broken", encoding="utf-8")
+            r = subprocess.run([sys.executable, "-m", "servedfloor", "check", "--device", "mi308x",
+                                str(Path(d) / "glm53-tput-8k1k-a.json")], capture_output=True, encoding="utf-8",
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=ROOT)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("is not readable JSON", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
 
     def test_yield_required_with_draft_rows(self):
         r = self.run_cli("--concurrency", "4")

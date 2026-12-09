@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.2.1] - 2026-12-09
+
+### Fixed
+- `check` on a `"kind": "throughput"` case no longer fails with `KeyError: 'batch'`: it scores the case against the calibration cases it names, found next to it, as `validate` does (only those files are read; an unreadable one is a clean error).
+- `throughput --bench` given more than once kept only the last flag; the cells now accumulate, and two cells of the same shape are refused instead of one silently replacing the other.
+- `diff` JSON: when the profiler dominates the step, `speedup_pct` is `null` like `gap_closed_pct` and `% gain`, so a reader of `summary` alone does not take the stalled-step ratio as a result; the text prints "speedup withheld".
+
+### Changed
+- `throughput` prints where its interval comes from (the envelope of the tier's backtest errors, not a confidence interval), and the `validate` summary says the 40/40 is set from those same cells.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

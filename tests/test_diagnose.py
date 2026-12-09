@@ -235,6 +235,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertTrue(s["profiler_dominated"])
             self.assertGreater(min(s["waiting_share"].values()), 0.5)
             self.assertIsNone(s["gap_closed_pct"])
+            self.assertIsNone(s["speedup_pct"])  # the JSON summary carries no stalled-step ratio either
             self.assertTrue(all(w["share_of_gain_pct"] is None for w in diff["waterfall"]))
             att = {w["component"]: w for w in diff["waterfall"]}["attention"]
             self.assertAlmostEqual(att["delta_ms"], -0.2, places=2)  # class deltas are still reported

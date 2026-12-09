@@ -868,6 +868,8 @@ def diff_traces(
                      if ss["deskewed_step_ms"] > 0 else 0.0 for side, ss in (("base", bs), ("cand", cs))}
     profiler_dominated = max(waiting_share.values()) > WAITING_DOMINATED
     shares = abs(saved_ms) > 1e-6 and not profiler_dominated
+    if profiler_dominated:
+        speedup_pct = None  # a ratio of two stalled step totals; the JSON must not carry it as a number either
     gap_closed_pct = None
     if roof_plus_ar is not None and base_ms > roof_plus_ar and not profiler_dominated:
         gap_closed_pct = round(100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar), 1)
@@ -952,7 +954,8 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
     bref = diff["base"].get("model_reference")
     print(f"servedfloor diff: base ({diff['base']['ranks']}r, {diff['base']['steps_aligned']} steps) -> "
           f"cand ({diff['cand']['ranks']}r, {diff['cand']['steps_aligned']} steps)")
-    sp = f"{s['speedup_pct']:+.2f}%" if s["speedup_pct"] is not None else "n/a"
+    sp = (f"{s['speedup_pct']:+.2f}%" if s["speedup_pct"] is not None
+          else "speedup withheld" if s.get("profiler_dominated") else "n/a")
     line = f"  de-skewed step: {s['base_step_ms']:.2f} -> {s['cand_step_ms']:.2f} ms ({s['delta_ms']:+.2f} ms, {sp})"
     if s["roofline_plus_comm_ms"] is not None and s["gap_closed_pct"] is not None:
         line += f" | roofline+AR {s['roofline_plus_comm_ms']:.2f} ms | gap closed {s['gap_closed_pct']:.1f}%"

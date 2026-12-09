@@ -188,7 +188,14 @@ def calibration(model: Model, device: dict, *, tp: int, ep: int, rows: int, chun
         kp = prefill_ratio
         sources.append({"case": "--prefill-ratio", "kind": "prefill", "ratio": prefill_ratio})
     scalar = None
+    shapes: dict[tuple, dict] = {}
     for cell in bench:
+        key = (cell["concurrency"], cell["input"], cell.get("cached", 0), cell["output"], cell["yield"], cell.get("chunk", chunk))
+        if key in shapes:
+            raise ServedfloorError(f"--bench: two cells describe the same shape (C{key[0]}, input {key[1]}, cached {key[2]}, "
+                                   f"output {key[3]}, yield {key[4]:g}) with tok_s {shapes[key]['output_tok_s']:g} and "
+                                   f"{cell['output_tok_s']:g}; give one (their mean, if they are repeats)")
+        shapes[key] = cell
         w = Workload(model, device, tp=tp, ep=ep, rows=rows, input_len=cell["input"], cached=cell.get("cached", 0),
                      output=cell["output"], chunk=cell.get("chunk", chunk))
         c, y, meas = cell["concurrency"], cell["yield"], cell["output_tok_s"]
@@ -309,6 +316,9 @@ def print_prediction(w: Workload, cal: dict, res: list[dict]) -> None:
         print(f"warning: {wmsg}")
     print("closed loop, fixed lengths, every request decodes to the full output; no queueing, arrivals or "
           "variable lengths. TPOT: decode-only to fully interleaved with other requests' prefill.")
+    if band and any(r["output_tok_s"]["low"] is not None for r in res):
+        print("interval: the envelope of this tier's errors on the bundled MI308X backtest (docs/throughput.md), "
+              "not a confidence interval")
 
 
 # ------------------------------------------------------------------------------------------------ validation
@@ -398,7 +408,8 @@ def print_throughput_validation(res: list[dict]) -> None:
     s = throughput_summary(res)
     if s:
         print(f"{s['cells']} cells: median |error| {s['median_abs_error']:.1%}, max {s['max_abs_error']:.1%}, "
-              f"{s['within_band']}/{s['cells']} inside the tier's interval; uncalibrated (at estimate) median |error| "
+              f"{s['within_band']}/{s['cells']} inside the tier's interval (an envelope set from these cells, not an "
+              f"independent test); uncalibrated (at estimate) median |error| "
               f"{s['at_estimate_median_abs_error']:.1%}")
         d = s["decode_only"]
         if d["cells"]:

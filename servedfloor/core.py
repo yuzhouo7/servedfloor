@@ -42,7 +42,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 # Peak used for a matmul, keyed by the format the kernel computes in.  On GPUs without native FP4 (e.g. gfx942),
 # "a16w4" (BF16 activations x MXFP4 weights) runs at the BF16 peak and "a8w4" at the FP8 peak.
 COMPUTE_FAMILY = {"bf16": "bf16", "fp8": "fp8", "a16w4": "bf16", "a8w4": "fp8"}
@@ -1901,7 +1901,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="measured decode-step cases (decode ratio per batch) and prefill TTFT cases (prefill ratio)")
     tq.add_argument("--decode-ratio", nargs="+", metavar="B:K", help="measured / estimated decode step at batch B")
     tq.add_argument("--prefill-ratio", type=float, metavar="K", help="measured / estimated prefill time")
-    tq.add_argument("--bench", nargs="+", metavar="SPEC",
+    tq.add_argument("--bench", nargs="+", action="extend", metavar="SPEC",
                     help="measured benchmark cell c=,input=,cached=,output=,yield=,tok_s=: fits the prefill ratio "
                          "(with decode ratios) or one ratio for both phases")
     tq.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
@@ -2073,6 +2073,22 @@ def _run(a: argparse.Namespace) -> int:
             if name not in loaded:
                 loaded[name] = load_device(name)
             dev = loaded[name]
+            if case.get("kind") == "throughput":
+                # a throughput case is scored against the decode/prefill cases it names, found next to it (as validate does);
+                # only those files are read, so unrelated JSON in the folder cannot break it
+                from . import throughput as tp_mod
+                sib = {}
+                for n in case.get("calibrate_from", []):
+                    sp = path.parent / f"{n}.json"
+                    if sp.is_file():
+                        try:
+                            sib[n] = json.loads(sp.read_text(encoding="utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                            raise ServedfloorError(f"{path.name}: calibration case {sp.name} is not readable JSON: {e}") from e
+                tres = tp_mod.validate_throughput(path, case, dev, sib)
+                tp_mod.print_throughput_validation([tres])
+                allres.append(tres)
+                continue
             r = check_case(case, dev)
             allres.append(r)
             print(f"\n{r['label']}")

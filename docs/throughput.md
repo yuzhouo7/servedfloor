@@ -20,6 +20,7 @@ calibration: calibrated - decode ratio per batch + prefill ratio, measured on th
    4 |              203-275 (239)     59.8    17.1   9.6-18.0         35% |  0.97  1.61    40.0   923.7
    8 |              262-355 (308)     38.6    26.6  12.7-28.8         45% |  1.04  1.61    49.2   926.5
 closed loop, fixed lengths, every request decodes to the full output; no queueing, arrivals or variable lengths. TPOT: decode-only to fully interleaved with other requests' prefill.
+interval: the envelope of this tier's errors on the bundled MI308X backtest (docs/throughput.md), not a confidence interval
 ```
 
 The bundled cells of this shape on that stack at a yield of about 3.5 measured 100 tok/s at C1, 225–239 at C4 and 298–315 at C8.
@@ -41,7 +42,7 @@ TPOT  from t_dec ÷ yield (no prefill lands in a request's decode) to every othe
 - **`yield`** is output tokens per request per verify step: 1 + accepted ÷ drafts from the engine's speculative-decoding counters, or 1 without speculative decoding. It is required with `--rows` > 1; servedfloor does not guess acceptance. `--yield-range LO HI` widens the tok/s interval of a calibrated prediction (not TPOT).
 - **`k_dec(B)`** = measured decode step ÷ estimate at batch B, from decode cases (`--calibrate`, [format](validation-case.md)) or `--decode-ratio B:K`. Interpolated linearly between calibrated batches and held at the nearest one outside (with a warning). It is computed with uniform routing, as the prediction is.
 - **`k_pf`** = measured time to first token ÷ prefill estimate, from a C1 prefill case or `--prefill-ratio K`.
-- **`--bench c=8,input=8192,cached=0,output=1024,yield=3.5,tok_s=300`** uses one measured benchmark cell: with decode ratios it fits `k_pf` (refused when prefill is under 20% of that cell's engine time, where the fit is meaningless), without them one ratio for both phases.
+- **`--bench c=8,input=8192,cached=0,output=1024,yield=3.5,tok_s=300`** uses one measured benchmark cell: with decode ratios it fits `k_pf` (refused when prefill is under 20% of that cell's engine time, where the fit is meaningless), without them one ratio for both phases. Further cells are reported as not used; two cells of the same shape are refused (give their mean).
 - `yield` must lie between 1 and `--rows`; a prediction where other requests' prefills cover a request's whole decode (very long input, short output) is flagged as prefill-bound and unvalidated.
 
 Prefill matters even for decode-heavy shapes: at 8K in / 1K out it is 13–45% of engine time at C1–C8 in the output above, so a decode-only rate overstates the client rate.
