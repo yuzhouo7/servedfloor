@@ -151,8 +151,9 @@ lookup = ["embedding"]
 allreduce_per_layer = 2
 
 # Sparse attention reads the top-2048 selected latent rows (FP8 576 B: kv_lora 512 + rope 64) per query;
-# the indexer scans every cached key (128 + 4 B) on the 21 full-indexer layers. per = "row" charges each verified
-# query; --kv-per request assumes reuse across one request's query block.
+# the indexer scans every cached key (128 + 4 B) on the 21 full-indexer layers. The latent rows are charged per verified
+# query (per = "row": each selects its own keys); the indexer reads the keys once per request for all of its query rows
+# (per = "request": in the bundled MI308X table six rows take 1.2-3.1x the time of one, never 6x).
 [[kv_groups]]
 name = "sparse-latent"
 attn_family = "attn_aiter_mla_fp8"  # measured decode-attention table family; attn_* keys give the benchmark shape
@@ -180,7 +181,7 @@ flops_per_head_token = 256  # 2 x index_head_dim 128
 attn_format = "fp8"  # deepgemm fp8_paged_mqa_logits
 layers = 21
 bytes_per_token = 132
-per = "row"
+per = "request"
 
 [[kv_groups]]
 name = "mtp-sparse-latent"
@@ -211,7 +212,7 @@ attn_format = "fp8"  # deepgemm fp8_paged_mqa_logits
 section = "draft"
 layers = 1
 bytes_per_token = 132
-per = "row"
+per = "request"
 
 # ROCm serving stack scenarios:
 #   rocm_stock  stock ROCm FP8-KV decode path (6 separate graph replays per step: 1 target + 5 MTP passes,
@@ -248,7 +249,7 @@ flops_per_head_token = 256
 attn_format = "fp8"
 layers = 21
 bytes_per_token = 132
-per = "row"
+per = "request"
 
 [[scenarios.rocm_stock.kv_groups]]
 name = "mtp-sparse-latent"
@@ -279,7 +280,7 @@ attn_format = "fp8"
 section = "draft"
 layers = 1
 bytes_per_token = 132
-per = "row"
+per = "request"
 
 [scenarios.rocm_tuned]
 extends = "rocm_stock"
