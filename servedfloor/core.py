@@ -579,34 +579,81 @@ def _attn_sol_us(device: dict, family: str, batch: float, rows: float, ctx: floa
                batch * rows * ctx * qh * fph / _peak_flop_us(device, family))
 
 
+def _fit_wls_t0(spts: list[tuple[float, float]], cap_ratio: float = 0.95) -> float:
+    """Fixed per-call time t0 (us) in T = t0 + slope x speed of light, by 1/T^2-weighted least squares over (speed of light,
+    T) points, clamped to [0, cap_ratio x the fastest point]."""
+    if len(spts) < 2:
+        return 0.0
+    ws = [1.0 / (y * y) for _, y in spts]
+    sw = sum(ws)
+    xm = sum(w * x for w, (x, _) in zip(ws, spts)) / sw
+    ym = sum(w * y for w, (_, y) in zip(ws, spts)) / sw
+    sxx = sum(w * (x - xm) ** 2 for w, (x, _) in zip(ws, spts))
+    if sxx <= 1e-18:
+        return 0.0
+    slope = sum(w * (x - xm) * (y - ym) for w, (x, y) in zip(ws, spts)) / sxx
+    if slope <= 0:
+        return 0.0
+    return max(0.0, min(ym - slope * xm, cap_ratio * min(y for _, y in spts)))
+
+
+def _fit_attn_t0(grp: list[tuple[float, float, float, float]]) -> float:
+    """Fixed per-call time t0 (us) of one attention-table curve [(batch, ctx, speed of light, us)]: the median over batches
+    of the intercept of the secant through each batch's two smallest-context points (so batches with different occupancy
+    do not mix), else a weighted fit over all points; at most 92% of the fastest point."""
+    if len(grp) < 2:
+        return 0.0
+    min_us = min(us for _, _, _, us in grp)
+    by_b: dict[float, list[tuple[float, float]]] = {}
+    for bb, _, s_pt, us in grp:
+        by_b.setdefault(bb, []).append((s_pt, us))
+    t0s = []
+    for pts in by_b.values():
+        pts = sorted(pts)
+        if len(pts) < 2:
+            continue
+        (s0, y0), (s1, y1) = pts[0], pts[1]
+        if s1 > s0 and y1 > y0:
+            t0s.append(max(0.0, y0 - (y1 - y0) / (s1 - s0) * s0))
+    if t0s:
+        return max(0.0, min(statistics.median(t0s), 0.92 * min_us))
+    return _fit_wls_t0([(s_pt, us) for _, _, s_pt, us in grp], cap_ratio=0.92)
+
+
 def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int, ctx: float, qh: int, kvh: int, hd: int,
                 kv_bytes: float, fph: float) -> tuple[float, str] | None:
     """Time of one decode-attention (or indexer) layer from `rows` of an `attn_table` family ([batch, rows, ctx, q_heads,
     kv_heads, head_dim, us, kv_bytes, flops_per_head_token]).
 
-    Utilisation (speed of light / time) is interpolated log-log in batch x ctx at the table's rows-per-request nearest to
-    `qrows`.  Same (q_heads, kv_heads, head_dim) and rows: ``measured`` inside the measured range, else ``extrapolated``;
-    another rows value or a shape within two octaves (summed |log2| of the three): ``nearest-shape``.
+    T = t0 + speed of light / u: t0 is a fixed per-call time fitted to the curve at the table's rows-per-request nearest to
+    `qrows`, and u (speed of light / (time - t0)) is interpolated log-log in batch x ctx on that curve.  Same
+    (q_heads, kv_heads, head_dim) and rows: ``measured`` inside the measured range, else ``extrapolated``; another rows
+    value or a shape within two octaves (summed |log2| of the three): ``nearest-shape``.
     """
+    if batch <= 0 or qrows <= 0 or ctx <= 0 or qh <= 0 or kvh <= 0 or hd <= 0:
+        return None
     sol = _attn_sol_us(device, family, batch, qrows, ctx, qh, kv_bytes, fph)
-
-    def pts_by_batch(shape, rw):
-        by_b: dict[float, list[tuple[float, float, float]]] = {}
-        for r in rows:
-            if (r[3], r[4], r[5]) == shape and r[1] == rw and r[6] > 0:
-                kb, fp = _attn_defaults(r)
-                u_pt = _attn_sol_us(device, family, r[0], r[1], r[2], r[3], kb, fp) / r[6]
-                by_b.setdefault(float(r[0]), []).append((float(r[2]), u_pt, 0.0))
-        return {b: sorted(v) for b, v in by_b.items()}
-
-    shapes = {(r[3], r[4], r[5]) for r in rows}
+    shapes = {(r[3], r[4], r[5]) for r in rows if r[6] > 0}
     dist = sorted((sum(abs(math.log2(a / b)) for a, b in zip((qh, kvh, hd), s)), s) for s in shapes)
     if not dist or dist[0][0] > 2.0:
         return None
     shape, borrowed = dist[0][1], dist[0][0] > 0
-    have = sorted({r[1] for r in rows if (r[3], r[4], r[5]) == shape})
+    have = sorted({r[1] for r in rows if (r[3], r[4], r[5]) == shape and r[6] > 0})
     rw = min(have, key=lambda v: abs(math.log2(v / qrows)))
-    by_b = pts_by_batch(shape, rw)
+    grp = []
+    for r in rows:
+        if (r[3], r[4], r[5]) == shape and r[1] == rw and r[6] > 0:
+            kb, fp = _attn_defaults(r)
+            s_pt = _attn_sol_us(device, family, r[0], r[1], r[2], r[3], kb, fp)
+            grp.append((float(r[0]), float(r[2]), s_pt, float(r[6])))
+    if not grp:
+        return None
+    t0 = _fit_attn_t0(grp)
+    by_b: dict[float, list[tuple[float, float, float]]] = {}
+    for bb, cc, s_pt, us in grp:
+        u_pt = s_pt / max(us - t0, 1e-6)
+        by_b.setdefault(bb, []).append((cc, u_pt, 0.0))
+    by_b = {b: sorted(v) for b, v in by_b.items()}
     if len(by_b) >= 2:
         bs = sorted(by_b)
         b_pts = []
@@ -629,7 +676,7 @@ def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int,
         only_b, c_pts = next(iter(by_b.items()))
         u, _, inside = _interp_util([(only_b * c, uu, 0.0) for c, uu, _ in c_pts], batch * ctx)
     src = "nearest-shape" if borrowed or rw != qrows else "measured" if inside else "extrapolated"
-    return sol / u, src
+    return t0 + sol / u, src
 
 
 def attn_us(device: dict, family: str, batch: float, qrows: int, ctx: float, qh: int, kvh: int, hd: int, kv_bytes: float,

@@ -196,6 +196,18 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
         self.assertEqual(src, "measured")
         self.assertLess(abs(pred / 37.84 - 1.0), 0.15)
 
+    def test_attn_lookup_fits_a_fixed_per_call_time(self):
+        # A table that is exactly T = 20 us + speed of light / 0.5 is reproduced off its measured range, where a
+        # utilisation-only fit would scale the 20 us with the work.
+        dev = core.load_device("mi308x")
+        fam, qh, kvh, hd, kb, fph = "attn_x", 64, 1, 576, 576.0, 2176.0
+        rows = [[b, 1, c, qh, kvh, hd, 20.0 + core._attn_sol_us(dev, fam, b, 1, c, qh, kb, fph) / 0.5, kb, fph]
+                for b in (1, 4, 8) for c in (2048, 8192, 32768)]
+        for b, c in ((1, 131072), (8, 1024), (4, 16384)):
+            want = 20.0 + core._attn_sol_us(dev, fam, b, 1, c, qh, kb, fph) / 0.5
+            pred, _ = core.attn_lookup(rows, dev, fam, b, 1, c, qh, kvh, hd, kb, fph)
+            self.assertAlmostEqual(pred / want, 1.0, places=3)
+
     def test_build_device_extra_overrides_gemm_and_dedups_tables(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
