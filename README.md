@@ -12,7 +12,6 @@ servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json
 `pip install servedfloor` installs the commands with the bundled device profiles and model specs; the example cases above come with a clone.
 
 ```text
-
 GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round
   roofline 3.98 ms | kernel est 26.24 ms | measured kernels 35.32 ms | measured step 33.84 ms | measured/model 1.29 | roofline gap 8.51
   class      calls model calls meas    est ms  meas ms meas/model
@@ -36,7 +35,7 @@ A worked case of the same reading, end to end: [one ROCm optimisation of this mo
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
-It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload. Backtest: 40 closed-loop cells on one MI308X node type, 38 of them GLM-5.3, with the ratios measured on that same stack: median error 3.3%, max 14.9% (27 cells from sessions that supplied no calibration; the ±15% band was set from these cells). Calibrated from decode steps alone the median error is 19%; uncalibrated the estimate runs 9–75% above the measured rate; ratios carried to a differently tuned stack came out 21–29% low. No cell has yet been predicted before it was measured ([details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)). For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
+It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload. Backtest: 40 closed-loop cells on one MI308X node type, 38 of them GLM-5.3, with the ratios measured on that same stack: median error 3.3%, max 14.9% (27 cells from sessions that supplied no calibration; the ±15% band was set from these cells). Calibrated from decode steps alone the median error is 19%; uncalibrated the estimate runs 9–75% above the measured rate; in runs not bundled here, ratios carried to a differently tuned stack came out 21–29% low. No cell has yet been predicted before it was measured ([details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)). For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
 
 ## Commands
 

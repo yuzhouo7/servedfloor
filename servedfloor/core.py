@@ -1730,6 +1730,8 @@ def stack_notes(m: "Model", case: dict, device: dict) -> list[str]:
     cal, stack = m.spec.get("calibrated_on") or {}, case.get("stack") or {}
     if not cal:
         return []
+    if not isinstance(stack, dict):
+        raise ServedfloorError(f"case 'stack' must be an object with engine / version / build, not {type(stack).__name__}")
     notes = []
     ran = dict(stack, device=device.get("name"))
     diff = [k for k in ("engine", "version", "device")
@@ -1739,6 +1741,10 @@ def stack_notes(m: "Model", case: dict, device: dict) -> list[str]:
             return " ".join(str(d[k]) for k in ("engine", "version") if d.get(k)) + (f" on {d['device']}" if d.get("device") else "")
         notes.append(f"kernel counts of {Path(m.path).stem}{' (' + m.scenario + ')' if m.scenario else ''} were calibrated "
                      f"on {show(cal)}; this case ran {show(ran)}: read call counts and the small-kernel class with care")
+    elif ran.get("version") and not cal.get("version"):
+        notes.append(f"kernel counts of {Path(m.path).stem}{' (' + m.scenario + ')' if m.scenario else ''} record no engine "
+                     f"version ({cal.get('trace') or 'no trace named'}); this case ran {ran.get('engine', '')} "
+                     f"{ran['version']}: read call counts and the small-kernel class with care")
     return notes
 
 

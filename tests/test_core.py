@@ -408,7 +408,15 @@ class CountDriftAndStack(unittest.TestCase):
         self.assertNotIn("version", m.spec["calibrated_on"])
         self.assertEqual(sf.Model("glm53", "rocm_stock").spec["calibrated_on"]["version"], "0.33")
         tuned = self.case("case-study/glm53-mi308x-tuned-b1.json")
-        self.assertEqual(core.check_case(tuned, core.load_device("mi308x"))["notes"], [])
+        notes = core.check_case(tuned, core.load_device("mi308x"))["notes"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("record no engine version", notes[0])
+
+    def test_stack_must_be_an_object(self):
+        case = self.case("validation/glm53-hot8k-b1-census.json")
+        case["stack"] = "vLLM 0.34"
+        with self.assertRaises(core.ServedfloorError):
+            core.check_case(case, core.load_device("mi308x"))
 
 
 class Prefill(unittest.TestCase):
