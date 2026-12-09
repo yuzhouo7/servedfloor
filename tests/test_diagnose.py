@@ -91,6 +91,15 @@ class DiagnoseUnitTests(unittest.TestCase):
         self.assertEqual(D.classify_kernel("Cijk_attn_proj_MT64x64x64"), "gemm")  # an attention projection GEMM stays a GEMM
         self.assertEqual(D.classify_kernel("Cijk_Ailk_Bljk_BBS_MT384x48x64_MI16x16x1"), "gemm")
         self.assertEqual(D.classify_kernel("_ZN5aiter37dynamic_per_group_scaled_quant_kernelEv"), "other")
+        # Absorbed-MLA W_UK / W_UV batched GEMMs fused with their rope / quantise epilogues are GEMMs.
+        self.assertEqual(D.classify_kernel("_fused_wuk_rope_quant_pad16_kernel.kd"), "gemm")
+        self.assertEqual(D.classify_kernel("_fused_wuv_fp8_quant_1x128_col_kernel.kd"), "gemm")
+        # Indexer top-2048 per row is attention under any of its names; the router's top-k is not.
+        for name in ("void vllm::topKPerRowDecode<1024, true, false, true>(float const*)",
+                     "topk_per_row_decode_k2048_w64_v0_s0", "radix_topk_one_block_decode_mixed_k2048_b1024_w64_v0_s0"):
+            self.assertEqual(D.classify_kernel(name), "attention", name)
+        self.assertEqual(D.classify_kernel("void aiter::topk_reg_kernel<float, 4, true>"), "moe")
+        self.assertEqual(D.classify_kernel("_sigmoid_bias_flat_topk_kernel"), "other")
 
     def test_multirank_skew_separation_and_prefill_drop(self):
         with tempfile.TemporaryDirectory() as d:

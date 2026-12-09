@@ -30,7 +30,7 @@ class CaseStudy(unittest.TestCase):
             self.assertEqual((cls["comm"]["measured_ms"], cls["draft"]["measured_ms"]), (0.0, 0.0))  # left out on purpose
 
     def test_saving_in_the_four_classes(self):
-        for batch, saved in (("b1", 8.10), ("c8", 7.92)):
+        for batch, saved in (("b1", 8.11), ("c8", 7.93)):
             stock, tuned = check(f"stock-{batch}"), check(f"tuned-{batch}")
             self.assertAlmostEqual(stock["measured_kernel_ms"] - tuned["measured_kernel_ms"], saved, delta=0.01)
             self.assertLess(tuned["measured_step_ms"], stock["measured_step_ms"])
@@ -38,9 +38,9 @@ class CaseStudy(unittest.TestCase):
     def test_ratio_shift_locates_the_replaced_classes(self):
         for batch in ("b1", "c8"):
             stock, tuned = by_class(check(f"stock-{batch}")), by_class(check(f"tuned-{batch}"))
-            for k in ("moe", "gemm", "attention"):
+            # The fused W_UK / W_UV kernels are GEMMs and the new top-k is attention, so no class grows.
+            for k in FOUR:
                 self.assertLess(tuned[k]["measured_to_model"], stock[k]["measured_to_model"], (batch, k))
-            self.assertGreater(tuned["other"]["measured_to_model"], stock["other"]["measured_to_model"], batch)
             self.assertFalse(tuned["other"]["flag"])
 
 if __name__ == "__main__":

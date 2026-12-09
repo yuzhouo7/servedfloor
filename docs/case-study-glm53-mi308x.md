@@ -1,6 +1,6 @@
 # Case study: one ROCm optimisation of GLM-5.3 decode on MI308X
 
-**Result.** On one 8x MI308X node, replacing the MoE, FP8 GEMM and indexer top-k kernels of a stock vLLM ROCm stack and adding fused MLA-query quantise kernels cut the unprofiled decode step (one verify round, client median chunk gap) from 34.11 to 22.41 ms at concurrency 1 (-34.3%) and from 48.53 to 39.09 ms at concurrency 8 (-19.4%). Kernel durations from profiled windows place 8.10 ms of the 11.70 ms C1 saving (69%) and 7.92 ms of the 9.44 ms C8 saving (84%) in four kernel classes; the rest is in draft, communication and host time, which these windows cannot measure. Two things were left alone on purpose: the all-reduce library and the bytes read per token. servedfloor's own estimate for the tuned stack, from a scenario written for an earlier tuned build, came out 33% (B1) and 26% (B8) high; measured-to-model fell in the classes whose kernels were replaced.
+**Result.** On one 8x MI308X node, replacing the MoE, FP8 GEMM and indexer top-k kernels of a stock vLLM ROCm stack and fusing the absorbed-MLA query projections with their quantise steps cut the unprofiled decode step (one verify round, client median chunk gap) from 34.11 to 22.41 ms at concurrency 1 (-34.3%) and from 48.53 to 39.09 ms at concurrency 8 (-19.4%). Kernel durations from profiled windows place 8.11 ms of the 11.70 ms C1 saving (69%) and 7.93 ms of the 9.44 ms C8 saving (84%) in four kernel classes; the rest is in draft, communication and host time, which these windows cannot measure. Two things were left alone on purpose: the all-reduce library and the bytes read per token. servedfloor's own estimate for the tuned stack, from a scenario written for an earlier tuned build, came out 33% (B1) and 26% (B8) high; measured-to-model fell in every kernel class.
 
 This page is the measurement record behind those sentences, including where the tool was wrong.
 
@@ -48,8 +48,8 @@ The main changes the traces show between stock and tuned (`servedfloor diff`; no
 |---|---|---|
 | MoE | fused-MoE assembly kernel `aiter::fmoe_bf16_*blockscaleFp8*` | `ck::kernel_moe_gemm` plus a separate MoE-sorting kernel |
 | FP8 block-scale GEMMs | `ck::kernel_gemm_xdl_cshuffle_v3` and some hipBLASLt `Cijk_*` kernels | Triton block-scale GEMMs on pre-shuffled weights (`_gemm_a8w8_blockscale_preshuffle_*`) plus a split-K reduce kernel |
-| Sparse-attention indexer | `vllm::topKPerRowDecode` | a faster top-k kernel (`topk_per_row_decode_*`) |
-| MLA query path | (none) | fused quantise kernels added: `_fused_wuv_fp8_quant_1x128_col_kernel`, `_fused_wuk_rope_quant_pad16_kernel` |
+| Sparse-attention indexer | `vllm::topKPerRowDecode` | faster top-k kernels (`topk_per_row_decode_*` at B1, `radix_topk_one_block_decode_*` at B8) |
+| MLA query path | hipBLASLt batched GEMMs (`Cijk_*`) for the absorbed W_UK and W_UV projections | the same products fused with RoPE and FP8 quantise: `_fused_wuk_rope_quant_pad16_kernel`, `_fused_wuv_fp8_quant_1x128_col_kernel` |
 
 The tuned stack also restructures the draft (MTP) loop. Its effect is not measurable in these windows.
 
@@ -58,14 +58,13 @@ Kernel classes, de-skewed ms per pure-decode step, kernel durations only, mean o
 | class | C1 stock | C1 tuned | delta | C8 stock | C8 tuned | delta |
 |---|---|---|---|---|---|---|
 | moe | 11.01 | 5.79 | -5.22 | 17.94 | 14.07 | -3.88 |
-| gemm | 8.00 | 5.39 | -2.61 | 10.52 | 7.76 | -2.76 |
-| attention | 3.33 | 1.98 | -1.35 | 6.32 | 4.73 | -1.59 |
-| other | 3.89 | 4.96 | +1.07 | 6.24 | 6.54 | +0.30 |
-| four classes | 26.23 | 18.13 | -8.10 | 41.01 | 33.09 | -7.92 |
+| gemm | 8.00 | 6.58 | -1.42 | 10.52 | 9.11 | -1.40 |
+| attention | 3.33 | 2.43 | -0.90 | 6.32 | 5.13 | -1.19 |
+| other | 3.89 | 3.32 | -0.57 | 6.24 | 4.77 | -1.47 |
+| four classes | 26.23 | 18.12 | -8.11 | 41.01 | 33.08 | -7.93 |
 
-- MoE is the largest single saving at both batch sizes, GEMM the second.
-- **A saving elsewhere has a small-kernel cost.** `other` grew by 1.07 ms at C1 (calls per step 645 → 700). The B1 slice shows where: the two fused quantise kernels are new launches in `other` (+0.76 and +0.49 ms). The class table shows this cost; a total would not.
-- **One replacement crosses classes.** The classifier books the old top-k kernel under `attention` (1.21 ms per step in the B1 slice) and the new one under `other` (0.53 ms). So part of the `attention` saving and part of the `other` growth are the same kernel moving class; the four-class sum is unaffected.
+- MoE is the largest saving at both batch sizes. No class grew.
+- **Corrected in 0.3.0.** Up to 0.2.1 this table read `gemm` -2.61 / -2.76, `attention` -1.35 / -1.59 and `other` +1.07 / +0.30, and said the tuned stack paid a small-kernel cost in `other`. That was the classifier, not the stack. It booked the two fused W_UK / W_UV kernels under `other`, although they replace a pair of hipBLASLt batched GEMMs (about 1,225 calls each in the stock B1 slice, none in the tuned one), and it did not recognise the new top-k kernels as the indexer's. `diagnose` now books them under `gemm` and `attention`. The four-class sums moved by 0.01 ms.
 
 ## The profiler lesson
 
@@ -73,7 +72,7 @@ On this node the torch profiler (Kineto, CUDA activities only) slowed graph repl
 
 Kernel durations are timed on the GPU. Whether they stay usable when the GPU sits idle most of the time (a lower clock would lengthen every kernel) was checked two ways:
 
-- **Inside a graph replay the stall is a few long pauses, not slow kernels.** More than 99% of graph kernels start back to back; 0.4% start after a pause of more than 1 ms. The first kernel after a pause runs 1.19–1.37× the median of the same kernel started back to back, the kernels after it are back within a few percent by the second or third, and the extra time is at most 0.7% of any class, against class changes of 22–47% ([`examples/case-study/idle_check.py`](../examples/case-study/idle_check.py) on the slices).
+- **Inside a graph replay the stall is a few long pauses, not slow kernels.** More than 99% of graph kernels start back to back; 0.4% start after a pause of more than 1 ms. The first kernel after a pause runs 1.19–1.37× the median of the same kernel started back to back, the kernels after it are back within a few percent by the second or third, and the extra time is at most 0.7% of any class, against class changes of 13–47% ([`examples/case-study/idle_check.py`](../examples/case-study/idle_check.py) on the slices).
 - **The stock B1 classes are no higher than in a window that did not stall.** The bundled census was profiled at 97% of its unprofiled rate (earlier vLLM 0.33 build, another node): `moe` 11.01 against 11.05 ms, `gemm` 8.00 against 8.47 ms, `attention` 3.33 against 3.57 ms.
 
 A clock lowered evenly for the whole window would pass the first check; the second argues against it, across builds. Anything that contains waiting is not usable: collectives (they absorb cross-rank skew), the draft loop, host gaps and in-graph bubbles. Here is `servedfloor diff` on the B1 trace slices:
@@ -87,10 +86,10 @@ servedfloor diff: base (8r, 14 steps) -> cand (8r, 13 steps)
 per-component ablation waterfall (de-skewed ms/step):
   component          base ms   cand ms  delta ms   % gain
   moe                  10.98      5.77     -5.21        -
-  gemm                  7.99      5.39     -2.60        -
-  attention             3.30      1.98     -1.32        -
+  gemm                  7.99      6.58     -1.41        -
+  attention             3.30      2.43     -0.87        -
   comm                 22.78     21.88     -0.91        -
-  other                 3.93      4.97     +1.05        -
+  other                 3.93      3.34     -0.58        -
   draft                29.59     72.68    +43.09        -
   host_gap             68.89     15.88    -53.01        -
   in_graph_bubble    1795.75   1862.97    +67.22        -
@@ -102,7 +101,7 @@ Read on these traces:
 - **Ignore** the `comm`, `draft`, `host_gap` and `in_graph_bubble` lines and the "de-skewed step" total (1,929 ms where the unprofiled step is 34 ms). They are profiler artefacts.
 - From 0.2.0 `diff` detects this (host gaps and in-graph bubbles over half the step) and withholds `% gain` and "gap closed", which are relative to that total; 0.1.x printed them with meaningless signs.
 - **Ignore** `comm` kernels in the kernel-delta list and in the `diagnose` ranking, for the same reason.
-- The kernel-delta list also counts launches inside the draft graphs, which the waterfall books under `draft`, so the rows of one class do not add up to that class's line: with `--top 1000` the B1 `other` rows sum to +1.45 ms against +1.05 ms in the waterfall.
+- The kernel-delta list also counts launches inside the draft graphs, which the waterfall books under `draft`, so the rows of one class do not add up to that class's line: with `--top 1000` the B1 `other` rows sum to -0.34 ms against -0.58 ms in the waterfall.
 
 This is the rule already in [method.md](method.md#assumptions-and-limitations) and [diagnose.md](diagnose.md#1-capture): never use a profiled window's wall or step time. This case adds that the size of the stall varies by node, and that it reaches every line that includes a wait, not only the total.
 
@@ -118,7 +117,7 @@ The four files in [`examples/case-study/`](../examples/case-study/) are `servedf
 | tuned B8 | 17.19 ms | 49.10 ms | 39.09 ms | 0.80 | moe 0.58, gemm 0.67 |
 
 - **Stock: warm in-graph GEMMs beat cold micro-benchmarks.** The stock total is within 11% of the estimate at both batch sizes, but GEMMs in the graph run at 0.72× (B1) and 0.86× (B8) of an estimate built from cold micro-benchmarks. The bundled census shows the same on an earlier build (0.77×). The estimate is not a bound, and for in-graph GEMMs it has been high each time.
-- **Tuned: the out-of-sample result.** The `rocm_tuned` scenario is unchanged since v0.1.0 and describes an earlier tuned build, not this one; the model does not know the new kernels. Its estimate is 33% high at B1 (29.79 ms against a measured 22.41 ms) and 26% high at B8 (49.10 against 39.09 ms). What does locate the change is the shift in measured ÷ estimate from stock to tuned: at B1 `moe` 1.30 → 0.68, `gemm` 0.72 → 0.52, `attention` 0.84 → 0.50; at B8 `moe` 0.75 → 0.58, `gemm` 0.86 → 0.67, `attention` 1.21 → 0.91. Those are the classes whose kernels were replaced. `other` moved the other way (1.35 → 1.80 at B1, 2.17 → 2.38 at B8), matching the added quantise launches. The `BELOW_ESTIMATE` flag alone does not single the changed classes out, because stock already flags `gemm`; compare the two runs. The absolute number for the tuned stack stays wrong until those tables are re-measured with `servedfloor-collect`.
+- **Tuned: the out-of-sample result.** The `rocm_tuned` scenario is unchanged since v0.1.0 and describes an earlier tuned build, not this one; the model does not know the new kernels. Its estimate is 33% high at B1 (29.79 ms against a measured 22.41 ms) and 26% high at B8 (49.10 against 39.09 ms). What does locate the change is the shift in measured ÷ estimate from stock to tuned: at B1 `moe` 1.30 → 0.68, `gemm` 0.72 → 0.52, `attention` 0.84 → 0.50; at B8 `moe` 0.75 → 0.58, `gemm` 0.86 → 0.67, `attention` 1.21 → 0.91. `other` fell as well (1.35 → 1.21 at B1, 2.17 → 1.73 at B8): the kernels added to it are fewer than those that left it. The `BELOW_ESTIMATE` flag alone does not single the changed classes out, because stock already flags `gemm`; compare the two runs. The absolute number for the tuned stack stays wrong until those tables are re-measured with `servedfloor-collect`.
 - **`other` is 1.35–2.38× the estimate in all four cases.** The declared small-kernel counts in both scenarios are too low for this build.
 - **Stock B8 `moe` at 0.75 is a routing effect.** The case files carry no measured routing, so expert bytes are priced for uniform routing, which overstates them (`diagnose` prints the same note for the stock B8 slice: measured MoE is 0.74× the uniform estimate).
 - Call counts differ too: the scenarios count one MoE kernel per layer (75 per step), while this build launches two to five per layer (150 to 375 measured, sorting and GEMM kernels counted separately), so both scenarios undercount MoE launches.
@@ -140,7 +139,7 @@ servedfloor diagnose --model glm53 --scenario rocm_stock --device mi308x --tp 8 
 python3 examples/case-study/idle_check.py case-study-traces/glm53-mi308x-*
 ```
 
-For C8, use `--batch 8` and the `-c8` folders. Each slice is 40 s of one window (11–14 pure-decode steps), so its class numbers differ slightly from the full-window table: the slice deltas are moe -5.21, gemm -2.60, attention -1.32, other +1.05 at B1 and moe -4.03, gemm -2.74, attention -1.58, other +0.33 at C8. The largest difference in a class value is tuned C8 `moe`, 13.83 ms in the slice against 14.07 ms over the full window.
+For C8, use `--batch 8` and the `-c8` folders. Each slice is 40 s of one window (11–14 pure-decode steps), so its class numbers differ slightly from the full-window table: the slice deltas are moe -5.21, gemm -1.41, attention -0.87, other -0.58 at B1 and moe -4.03, gemm -1.38, attention -1.18, other -1.44 at C8. The largest difference in a class value is tuned C8 `moe`, 13.83 ms in the slice against 14.07 ms over the full window.
 
 ## Limitations
 

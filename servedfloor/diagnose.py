@@ -38,13 +38,13 @@ _MOE_RE = re.compile(
     re.I,
 )
 _ATTN_RE = re.compile(
-    r"mla_|kn_mla|flash_attn|paged_attention|mqa_logits|topKPerRow|top_k_per_row|"
+    r"mla_|kn_mla|flash_attn|paged_attention|mqa_logits|topKPerRow|top_k_per_row|topk\w*decode|"
     r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )
 _GEMM_RE = re.compile(
     r"Cijk_|kernel_gemm|gemm_xdl|gemm_a8w8|cublas|hipblas|rocblas|cutlass|ck::.*gemm|bmm|"
-    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm",
+    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_",
     re.I,
 )
 

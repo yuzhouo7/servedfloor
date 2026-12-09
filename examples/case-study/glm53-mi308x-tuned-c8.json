@@ -25,15 +25,15 @@
    "part": "pure-decode steps, de-skewed across 8 ranks",
    "ms": {
     "moe": 14.067,
-    "gemm": 7.758,
-    "attention": 4.728,
-    "other": 6.538
+    "gemm": 9.112,
+    "attention": 5.134,
+    "other": 4.769
    },
    "calls": {
     "moe": 375.0,
-    "gemm": 517.0,
-    "attention": 177.0,
-    "other": 856.0
+    "gemm": 673.0,
+    "attention": 198.0,
+    "other": 679.0
    }
   }
  ],
