@@ -1,0 +1,6 @@
+{"B": 1, "plen": 15000, "wave": 0, "step_ms": 15.71435896973861, "steps": 760.0, "ctx_mid": 15445.0, "gate": {"usage": true, "window_s": 12.08, "preempt_delta": 0.0, "per_request_step_ms": 15.661143354897506, "ok": true}}
+{"B": 1, "plen": 15000, "wave": 1, "step_ms": 15.99540603647747, "steps": 759.0, "ctx_mid": 15450.0, "gate": {"usage": true, "window_s": 12.33, "preempt_delta": 0.0, "per_request_step_ms": 15.939380488751063, "ok": true}}
+{"B": 1, "plen": 15000, "wave": 2, "step_ms": 16.06405948204969, "steps": 756.0, "ctx_mid": 15452.0, "gate": {"usage": true, "window_s": 12.4, "preempt_delta": 0.0, "per_request_step_ms": 16.018645251553103, "ok": true}}
+{"B": 1, "plen": 15000, "wave": 3, "step_ms": 16.03178713406723, "steps": 757.0, "ctx_mid": 15450.0, "gate": {"usage": true, "window_s": 12.34, "preempt_delta": 0.0, "per_request_step_ms": 15.95115237294368, "ok": true}}
+{"B": 1, "plen": 15000, "wave": 4, "step_ms": 15.929924964904787, "steps": 750.0, "ctx_mid": 15453.0, "gate": {"usage": true, "window_s": 12.28, "preempt_delta": 0.0, "per_request_step_ms": 15.879357351742279, "ok": true}}
+SUMMARY {"B1-p15000": {"step_ms": [15.71435896973861, 15.99540603647747, 16.06405948204969, 16.03178713406723, 15.929924964904787], "ctx_mid": [15445.0, 15450.0, 15452.0, 15450.0, 15453.0], "waves_failed_gate": 0, "median": 15.99540603647747}}

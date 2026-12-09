@@ -1,0 +1,461 @@
+{
+ "results": {
+  "A-decode-b1-ctx2450": {
+   "cell": "A-decode-b1-ctx2450",
+   "model": "qwen3-1.7b",
+   "B": 1,
+   "plen": 2000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 5.99537080931432,
+   "steps_ms_all": [
+    5.9933,
+    5.9938,
+    5.9965,
+    6.0011,
+    5.9954
+   ],
+   "ctx_mid": 2436,
+   "roofline_ms": 4.255,
+   "kernel_est_ms": 5.92,
+   "classes_est_ms": {
+    "attention": 0.321,
+    "comm": 0.0,
+    "gemm": 5.326,
+    "other": 0.273
+   },
+   "ratio": 1.012731555627419,
+   "above_roofline": true
+  },
+  "A-decode-b4-ctx2450": {
+   "cell": "A-decode-b4-ctx2450",
+   "model": "qwen3-1.7b",
+   "B": 4,
+   "plen": 2000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 7.176559145857648,
+   "steps_ms_all": [
+    7.168,
+    7.1601,
+    7.181,
+    7.1766,
+    7.1818
+   ],
+   "ctx_mid": 2454,
+   "roofline_ms": 5.219,
+   "kernel_est_ms": 6.795,
+   "classes_est_ms": {
+    "attention": 1.285,
+    "comm": 0.0,
+    "gemm": 5.237,
+    "other": 0.273
+   },
+   "ratio": 1.0561529280143707,
+   "above_roofline": true
+  },
+  "A-decode-b8-ctx2450": {
+   "cell": "A-decode-b8-ctx2450",
+   "model": "qwen3-1.7b",
+   "B": 8,
+   "plen": 2000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 8.791013758295021,
+   "steps_ms_all": [
+    8.7723,
+    8.791,
+    8.7799,
+    8.8031,
+    8.8239
+   ],
+   "ctx_mid": 2441,
+   "roofline_ms": 6.504,
+   "kernel_est_ms": 8.081,
+   "classes_est_ms": {
+    "attention": 2.57,
+    "comm": 0.0,
+    "gemm": 5.238,
+    "other": 0.273
+   },
+   "ratio": 1.0878621158637571,
+   "above_roofline": true
+  },
+  "A-decode-b16-ctx2450": {
+   "cell": "A-decode-b16-ctx2450",
+   "model": "qwen3-1.7b",
+   "B": 16,
+   "plen": 2000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 13.105338374938544,
+   "steps_ms_all": [
+    13.0683,
+    13.091,
+    13.1053,
+    13.1291,
+    13.146
+   ],
+   "ctx_mid": 2459,
+   "roofline_ms": 9.074,
+   "kernel_est_ms": 10.711,
+   "classes_est_ms": {
+    "attention": 5.14,
+    "comm": 0.0,
+    "gemm": 5.299,
+    "other": 0.273
+   },
+   "ratio": 1.223540133968681,
+   "above_roofline": true
+  },
+  "B-decode-b1-ctx8450": {
+   "cell": "B-decode-b1-ctx8450",
+   "model": "qwen3-4b",
+   "B": 1,
+   "plen": 8000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 13.7958877896547,
+   "steps_ms_all": [
+    13.7569,
+    13.7745,
+    13.7959,
+    13.817,
+    13.8266
+   ],
+   "ctx_mid": 8446,
+   "roofline_ms": 10.622,
+   "kernel_est_ms": 14.376,
+   "classes_est_ms": {
+    "attention": 1.425,
+    "comm": 0.0,
+    "gemm": 12.604,
+    "other": 0.348
+   },
+   "ratio": 0.9596471751290137,
+   "above_roofline": true
+  },
+  "B-decode-b2-ctx8450": {
+   "cell": "B-decode-b2-ctx8450",
+   "model": "qwen3-4b",
+   "B": 2,
+   "plen": 8000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 15.240375639452106,
+   "steps_ms_all": [
+    15.1286,
+    15.1578,
+    15.2404,
+    15.6905,
+    15.8886
+   ],
+   "ctx_mid": 8449,
+   "roofline_ms": 12.046,
+   "kernel_est_ms": 15.559,
+   "classes_est_ms": {
+    "attention": 2.849,
+    "comm": 0.0,
+    "gemm": 12.363,
+    "other": 0.348
+   },
+   "ratio": 0.9795215399095126,
+   "above_roofline": true
+  },
+  "B-decode-b1-ctx15450": {
+   "cell": "B-decode-b1-ctx15450",
+   "model": "qwen3-4b",
+   "B": 1,
+   "plen": 15000,
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 15.99540603647747,
+   "steps_ms_all": [
+    15.7144,
+    15.9954,
+    16.0641,
+    16.0318,
+    15.9299
+   ],
+   "ctx_mid": 15450,
+   "roofline_ms": 11.802,
+   "kernel_est_ms": 15.556,
+   "classes_est_ms": {
+    "attention": 2.604,
+    "comm": 0.0,
+    "gemm": 12.604,
+    "other": 0.348
+   },
+   "ratio": 1.0282467238671555,
+   "above_roofline": true
+  },
+  "A-prefill-2048": {
+   "cell": "A-prefill-2048",
+   "waves": 7,
+   "waves_ok": 7,
+   "ttft_ms": 81.02726936340332,
+   "ttft_all": [
+    79.82,
+    81.71,
+    81.03,
+    81.63,
+    80.69,
+    81.75,
+    80.47
+   ],
+   "roofline_ms": 52.47,
+   "kernel_est_ms": 63.94,
+   "ratio": 1.2672391204786257,
+   "above_roofline": true
+  },
+  "A-prefill-8192": {
+   "cell": "A-prefill-8192",
+   "waves": 7,
+   "waves_ok": 7,
+   "ttft_ms": 368.51954460144043,
+   "ttft_all": [
+    365.87,
+    379.05,
+    366.43,
+    371.3,
+    367.14,
+    382.94,
+    368.52
+   ],
+   "roofline_ms": 258.31,
+   "kernel_est_ms": 272.75,
+   "ratio": 1.3511257363939153,
+   "above_roofline": true
+  }
+ },
+ "profiles": {
+  "A-decode-b1-ctx2450": {
+   "trace": "rank-0.1796805591106109727.pt.trace.json.gz",
+   "steps": 322,
+   "classes": {
+    "gemm": {
+     "calls": 113.0,
+     "ms": 4.668
+    },
+    "attention": {
+     "calls": 56.0,
+     "ms": 0.795
+    },
+    "other": {
+     "calls": 231.0,
+     "ms": 0.577
+    }
+   }
+  },
+  "A-decode-b16-ctx2450": {
+   "trace": "rank-0.1796805620596251264.pt.trace.json.gz",
+   "steps": 164,
+   "classes": {
+    "gemm": {
+     "calls": 113.0,
+     "ms": 4.784
+    },
+    "attention": {
+     "calls": 28.0,
+     "ms": 6.538
+    },
+    "other": {
+     "calls": 287.0,
+     "ms": 0.897
+    }
+   }
+  },
+  "B-decode-b1-ctx15450": {
+   "trace": "rank-0.1796805725718767178.pt.trace.json.gz",
+   "steps": 135,
+   "classes": {
+    "gemm": {
+     "calls": 145,
+     "ms": 10.85
+    },
+    "attention": {
+     "calls": 72,
+     "ms": 3.285
+    },
+    "other": {
+     "calls": 295,
+     "ms": 0.818
+    }
+   }
+  }
+ },
+ "claims": [
+  {
+   "claim": "A1",
+   "cell": "A-decode-b1-ctx2450",
+   "value": "5.995 vs roofline 4.255",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "A1",
+   "cell": "A-decode-b4-ctx2450",
+   "value": "7.177 vs roofline 5.219",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "A1",
+   "cell": "A-decode-b8-ctx2450",
+   "value": "8.791 vs roofline 6.504",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "A1",
+   "cell": "A-decode-b16-ctx2450",
+   "value": "13.105 vs roofline 9.074",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "A2",
+   "cell": "A-decode-b1-ctx2450",
+   "value": "1.013",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.20"
+  },
+  {
+   "claim": "A2",
+   "cell": "A-decode-b4-ctx2450",
+   "value": "1.056",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.20"
+  },
+  {
+   "claim": "A2",
+   "cell": "A-decode-b8-ctx2450",
+   "value": "1.088",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.20"
+  },
+  {
+   "claim": "A2",
+   "cell": "A-decode-b16-ctx2450",
+   "value": "1.224",
+   "verdict": "MISS",
+   "pass_line": "0.85 <= ratio <= 1.20"
+  },
+  {
+   "claim": "A3",
+   "cell": "A-decode-b1-ctx2450",
+   "value": "0.876",
+   "verdict": "PASS",
+   "pass_line": "gemm measured_ms / kernel_est_ms <= 1.00"
+  },
+  {
+   "claim": "A3",
+   "cell": "A-decode-b16-ctx2450",
+   "value": "0.903",
+   "verdict": "PASS",
+   "pass_line": "gemm measured_ms / kernel_est_ms <= 1.00"
+  },
+  {
+   "claim": "A4",
+   "cell": "A-decode-b1-ctx2450",
+   "value": {
+    "gemm": 113.0,
+    "attention": 56.0,
+    "other": 231.0
+   },
+   "verdict": "PASS",
+   "pass_line": "gemm 113, attention 56 and other 231.3 calls, each within 10% (no COUNT_DRIFT)"
+  },
+  {
+   "claim": "A5",
+   "cell": "A-prefill-2048",
+   "value": "81.027 vs roofline 52.470",
+   "verdict": "PASS",
+   "pass_line": "measured_ttft_ms >= roofline_ms"
+  },
+  {
+   "claim": "A5",
+   "cell": "A-prefill-8192",
+   "value": "368.520 vs roofline 258.310",
+   "verdict": "PASS",
+   "pass_line": "measured_ttft_ms >= roofline_ms"
+  },
+  {
+   "claim": "A6",
+   "cell": "A-prefill-2048",
+   "value": "1.267",
+   "verdict": "PASS",
+   "pass_line": "0.95 <= ratio <= 1.60"
+  },
+  {
+   "claim": "A6",
+   "cell": "A-prefill-8192",
+   "value": "1.351",
+   "verdict": "PASS",
+   "pass_line": "0.95 <= ratio <= 1.60"
+  },
+  {
+   "claim": "B1",
+   "cell": "B-decode-b1-ctx8450",
+   "value": "13.796 vs roofline 10.622",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "B1",
+   "cell": "B-decode-b1-ctx15450",
+   "value": "15.995 vs roofline 11.802",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "B1",
+   "cell": "B-decode-b2-ctx8450",
+   "value": "15.240 vs roofline 12.046",
+   "verdict": "PASS",
+   "pass_line": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "claim": "B2",
+   "cell": "B-decode-b1-ctx8450",
+   "value": "0.960",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.25"
+  },
+  {
+   "claim": "B2",
+   "cell": "B-decode-b1-ctx15450",
+   "value": "1.028",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.25"
+  },
+  {
+   "claim": "B2",
+   "cell": "B-decode-b2-ctx8450",
+   "value": "0.980",
+   "verdict": "PASS",
+   "pass_line": "0.85 <= ratio <= 1.25"
+  },
+  {
+   "claim": "B3",
+   "cell": "B-decode-b1-ctx15450",
+   "value": "1.262",
+   "verdict": "PASS",
+   "pass_line": "attention measured_ms / kernel_est_ms between 0.90 and 2.00"
+  }
+ ]
+}
