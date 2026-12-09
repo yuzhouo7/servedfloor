@@ -8,11 +8,11 @@ Estimates move in this release; compare numbers with 0.2.x only after reading "C
 
 ### Changed
 
-- Attention tables: a fixed per-call time t0 is fitted per table and taken off before utilisation is interpolated, then added back, so a call outside the measured rows or contexts no longer scales its launch cost with the work. MI308X leave-one-out: MLA extrapolated median 70% → 3%, in range 23% → 4%; indexer extrapolated 32% → 19%, in range 11% → 19%.
+- Attention tables: a fixed per-call time t0 is fitted per table and taken off before utilisation is interpolated, then added back, so a call outside the measured rows or contexts no longer scales its launch cost with the work. MI308X leave-one-out: MLA extrapolated median 70% → 3% (2–10% for any cap on t0 from 0.80 to 0.98 of the fastest point; the bundled MLA table's t0 sits at the 0.92 cap), in range 23% → 4%; indexer extrapolated 32% → 19%, in range 11% → 19%.
 - This changes how the README example reads. At GLM-5.3 hot 8K B1 the six-row MLA call is now 21 µs (the trace measures about 24 µs a layer), not 45 µs, so the attention class is 1.68× its estimate instead of 0.90×. The old figure hid that the sparse indexer's logits and top-k run 3.2× their micro-benchmark.
-- GEMMs outside a shape's measured M range use the same form, t0 + speed of light ÷ utilisation. MI308X BF16 leave-one-out extrapolated median 29% → 8%.
-- GLM-5.3 spec: the indexer reads the cached keys once per request (`per = "request"`), not once per verified row, and `[draft] logits_rows = "request"`: each sequential MTP pass computes logits for one row per request ([model-spec.md](docs/model-spec.md)). Roofline −0.5% to −1.2%.
-- Draft passes keep their own rows: the estimate prices each draft pass's MoE bytes, and the bound each pass's all-reduce at its own message size, instead of an average over passes.
+- GEMMs outside a shape's measured M range use the same form, t0 + speed of light ÷ utilisation, never below the speed of light (nor is an attention lookup). MI308X BF16 leave-one-out extrapolated median 29% → 8%.
+- GLM-5.3 spec: the indexer reads the cached keys once per request (`per = "request"`), not once per verified row, and `[draft] logits_rows = "request"`: each sequential MTP pass computes logits for one row per request ([model-spec.md](docs/model-spec.md)). Roofline −0.6% to −1.3%.
+- Draft passes keep their own rows: the estimate prices each draft pass's MoE bytes, and the bound (decode and prefill) each pass's all-reduce at its own message size, instead of an average over passes. The result's `allreduce.bytes` and `us_each` now describe the target pass, so read the step's all-reduce time from `t_comm_ms` (`per_step × us_each` no longer equals it).
 - Weight bytes follow the family's format: 4-bit families (`fp4`, `a16w4`, `a8w4`, `w4a16`, `w4a8`) are 0.53 B a weight, not 1–2 B. `--board` now also reaches the analytical BMM.
 - A step that carries a prefill chunk gets no decode graph-launch or host-bubble floor.
 - `servedfloor device`: a GEMM shape measured more than once becomes one point, its median time. The lookup merges repeated M the same way in profiles built earlier.

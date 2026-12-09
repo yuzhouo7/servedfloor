@@ -248,12 +248,20 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
         def sol(m):
             return core._gemm_sol_us(dev, 5e14, "bf16", m, 8192, 8192, None)
 
-        table = [[m, 8192, 8192, 15.0 + sol(m) / 0.6] for m in (1024, 2048, 4096)] + [[16, 512, 512, 5.0]]
-        dev = dict(dev, gemm_table={"bf16": table})  # the small far shape only lowers the fastest-kernel floor
+        # Two far shapes: a small one lowers the fastest-kernel floor, a large one runs at 5e14 FLOP/s and sets the peak.
+        big = [8192, 32768, 32768, 2.0 * 8192 * 32768 * 32768 / 5e14 * 1e6]
+        table = [[m, 8192, 8192, 15.0 + sol(m) / 0.6] for m in (1024, 2048, 4096)] + [[16, 512, 512, 5.0], big]
+        dev = dict(dev, gemm_table={"bf16": table})
         for m in (512, 16384):
             us, how = core.gemm_us(dev, "bf16", m, 8192, 8192, None)
             self.assertEqual(how, "extrapolated")
             self.assertAlmostEqual(us / (15.0 + sol(m) / 0.6), 1.0, places=3)
+        # Without the fast shape this table's own best point is the peak, and far above it the fit would run faster
+        # than any kernel measured: the speed of light holds it.
+        dev = dict(dev, gemm_table={"bf16": table[:-1]})
+        peak = core._family_peak(table[:-1])
+        far = core._gemm_sol_us(dev, peak, "bf16", 65536, 8192, 8192, None)
+        self.assertEqual(core.gemm_us(dev, "bf16", 65536, 8192, 8192, None), (far, "extrapolated"))
 
     def test_a_gemm_shape_measured_twice_is_one_point(self):
         with tempfile.TemporaryDirectory() as d:

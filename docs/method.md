@@ -96,7 +96,7 @@ regime cliffs detected in moe_table (4 transitions — check FMoE CSV / quant_ty
 - Within a measured shape, decode sizes are accurate: median error 0.5–2.5% at M ≤ 128.
 - Borrowing from another shape has median errors of 6–22% and p90 errors of 54–132%. It cannot see kernel-selection cliffs: one block-scale shape takes 111 µs at M ≤ 8 and 27 µs at M = 16, and borrowing from it overpredicts others by up to 6×. Measure the shapes you serve.
 - Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8. Keeping a fixed per-call time (0.3.0) brought the BF16 median from 29% to 8%; the p90 is kernel-selection cliffs, which no fit sees.
-- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%.
+- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%. On the MLA table t0 is set by its cap (0.92× the fastest point), a constant chosen on these same tables: with the cap anywhere from 0.80 to 0.98 MLA extrapolation is 2–10%, so the gain does not depend on it, but the 3% does.
 - A **regime cliff** is a jump in utilisation of more than 1.5× between adjacent points, usually a kernel-configuration switch. The lookup holds the conservative side and warns.
 
 ## MoE and attention lookup

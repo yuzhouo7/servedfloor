@@ -401,7 +401,7 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
             nb = nearest(True, True)
             if nb:
                 return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
-        return max(extrapolated(n, k, m), tau), "extrapolated"
+        return max(extrapolated(n, k, m), sol, tau), "extrapolated"
     nb = nearest(False, True) or nearest(False, False)
     if nb:
         return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
@@ -703,7 +703,7 @@ def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int,
         only_b, c_pts = next(iter(by_b.items()))
         u, _, inside = _interp_util([(only_b * c, uu, 0.0) for c, uu, _ in c_pts], batch * ctx)
     src = "nearest-shape" if borrowed or rw != qrows else "measured" if inside else "extrapolated"
-    return t0 + sol / u, src
+    return max(t0 + sol / u, sol), src  # never below the speed of light, whatever t0 left
 
 
 def attn_us(device: dict, family: str, batch: float, qrows: int, ctx: float, qh: int, kvh: int, hd: int, kv_bytes: float,
@@ -1321,11 +1321,16 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     n_ar = ar_t + ar_d * len(draft_tokens)
     ar_bytes = m_t * int(spec["hidden_size"]) * 2
     ar_src = "given"
-    if ar_us is None:
+    if ar_us is not None:
+        t_comm = n_ar * ar_us * 1e-6
+    else:  # each pass's all-reduces carry that pass's rows, as in decode_step
         ar_us, ar_src = collective_us(device, "allreduce", tp, ar_bytes) if tp > 1 and n_ar else (0.0, "none")
         if tp > 1 and n_ar and ar_us is None:
             _warn_no_collectives(device, tp)
-    t_comm = n_ar * (ar_us or 0.0) * 1e-6
+        t_comm = ar_t * (ar_us or 0.0) * 1e-6
+        for mt in draft_tokens:
+            a_i = collective_us(device, "allreduce", tp, mt * int(spec["hidden_size"]) * 2)[0] if tp > 1 and ar_d else 0.0
+            t_comm += ar_d * (a_i or 0.0) * 1e-6
     t_roofline = max(t_mem, t_comp)
     dec_out = decode_batch * (decode_yield if decode_yield is not None else decode_rows)
     return {
