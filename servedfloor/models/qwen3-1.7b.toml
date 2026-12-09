@@ -1,0 +1,61 @@
+# Qwen3-1.7B (Qwen/Qwen3-1.7B, BF16 dense, tied embeddings), written to be served by vLLM like qwen3-4b: TP1, no speculative decoding.
+# Inventory: safetensors headers of the 2 shards (see qwen3-1.7b.inventory.json for the index and config sha256).
+# 28 layers, hidden 2048, GQA 16 q / 8 kv heads, head_dim 128, SwiGLU 6144, vocab 151,936, no sliding window.
+# tie_word_embeddings is true: vLLM uses the embedding matrix as the LM head and does not load the checkpoint's
+# lm_head.weight, so that tensor is unread and the embedding is read in full each step as the LM head.
+# Written for a pre-registered prediction (examples/prereg/qwen3-a30): nothing here was measured on this model. The
+# layer structure is qwen3-4b's, and its kernel counts are qwen3-4b's per-layer counts carried over unchanged.
+name = "Qwen/Qwen3-1.7B"
+inventory = "qwen3-1.7b.inventory.json"
+hidden_size = 2048
+split_k = ['o_proj\.weight$', 'down_proj\.weight$']
+
+[layers]
+target = 28
+
+[roles]
+'^lm_head\.' = "tied_copy"
+'^model\.embed_tokens\.' = "lm_head"
+'\.self_attn\.(q_proj|k_proj|v_proj|o_proj)\.' = "attn_proj"
+'\.mlp\.(gate|up|down)_proj\.' = "ffn"
+'(norm)\.weight$' = "small"
+
+[compute_format]
+attn_proj = "bf16"
+ffn = "bf16"
+lm_head = "bf16"
+
+[gemm]
+attn_proj = "bf16"
+ffn = "bf16"
+lm_head = "bf16"
+
+[fuse]
+'\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
+'\.mlp\.(gate|up)_proj\.weight$' = "gate_up_proj"
+
+# Where the declared counts below come from; `servedfloor check` notes a case run on another engine or device.
+[calibrated_on]
+engine = "vLLM"
+version = "0.16"
+device = "a30"
+trace = "none on this model: qwen3-4b's per-layer counts (one torch.profiler window, TP1, CUDA graphs, batch 1)"
+
+[kernels]
+small_per_layer = 7.94
+small_per_step = 9
+
+[parallel]
+tp_split = ["attn_proj", "ffn", "lm_head"]
+replicated = ["small"]
+unread = ["tied_copy"]
+allreduce_per_layer = 2
+
+[[kv_groups]]
+name = "gqa"
+q_heads = 16
+layers = 28
+kv_heads = 8
+head_dim = 128
+kv_bytes = 2
+kernels = 2  # flash-attention split-KV + combine
