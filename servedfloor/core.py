@@ -1115,7 +1115,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
     flops, t_comp, t_attn = flops + f + af, t_comp + t + at, at
 
     d = spec.get("draft")
-    draft_rows = []
+    draft_rows, draft_pass_bytes = [], []
     if d:
         passes = int(d["passes"])
         first = rows if d.get("first_rows") == "target" else int(d.get("first_rows", d.get("rows", 1)))
@@ -1128,6 +1128,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
             pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=batch * r, touch=None, rank_touch=None,
                              pairs=pairs, reread=list(d.get("reread", [])))
             pb.pop("_touch", None)
+            draft_pass_bytes.append(dict(pb))
             for k, v in pb.items():
                 parts[f"draft:{k}"] += v
             kv, det, af, at = kv_bytes(model, "draft", ctx, tp, batch, r, kv_per, device)
@@ -1146,19 +1147,27 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
 
     ar_t, ar_d = _allreduce_count(spec)
     n_ar = ar_t + ar_d * len(draft_rows)
-    ar_bytes = tok_t * int(spec["hidden_size"]) * 2
+    hidden = int(spec["hidden_size"])
+    ar_bytes = tok_t * hidden * 2
     ar_src = "given"
-    if ar_us is None:
-        ar_us, ar_src = collective_us(device, "allreduce", tp, ar_bytes) if tp > 1 and n_ar else (0.0, "none")
-        if tp > 1 and n_ar and ar_us is None:
+    if ar_us is not None:
+        t_comm = n_ar * ar_us * 1e-6
+    elif tp > 1 and n_ar:  # each pass's all-reduces carry that pass's rows
+        ar_us, ar_src = collective_us(device, "allreduce", tp, ar_bytes)
+        if ar_us is None:
             _warn_no_collectives(device, tp)
-    t_comm = n_ar * (ar_us or 0.0) * 1e-6
+        t_comm = ar_t * (ar_us or 0.0) * 1e-6
+        for r in draft_rows:
+            a_i = collective_us(device, "allreduce", tp, batch * r * hidden * 2)[0] if ar_d else 0.0
+            t_comm += ar_d * (a_i or 0.0) * 1e-6
+    else:
+        ar_us, ar_src, t_comm = 0.0, "none", 0.0
 
     t_roofline = max(t_mem, t_comp)
     out_tokens = batch * (yield_ if yield_ is not None else rows)
     return {
         "tp": tp, "ep": ep, "batch": batch, "rows": rows, "ctx": ctx, "scenario": model.scenario,
-        "draft_rows": draft_rows, "yield": yield_ if yield_ is not None else rows,
+        "draft_rows": draft_rows, "draft_pass_bytes": draft_pass_bytes, "yield": yield_ if yield_ is not None else rows,
         "pass_tokens": [tok_t] + [batch * r for r in draft_rows], "out_tokens": out_tokens,
         "experts_touched_per_layer": None if touched in (None, -1) else round(touched, 2),
         "bytes_per_rank": {k: round(v) for k, v in sorted(parts.items())},
@@ -1521,11 +1530,16 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         e = model.expert_cfg(sec)
         if e:
             key = "expert" if sec == "target" else "draft:expert"
-            fused = sum(res["bytes_per_rank"].get(("draft:" if sec == "draft" else "") + role, 0)
-                        for role in kspec.get("moe_includes", []))
-            per_layer_b = (res["bytes_per_rank"].get(key, 0) + fused) / int(e["moe_layers"])
-            if sec == "draft":
-                per_layer_b /= max(1, len(res["draft_rows"]))
+            dpb = res.get("draft_pass_bytes") or []
+            if sec == "draft" and pass_i < len(dpb):  # this draft pass's own bytes (passes may differ in rows)
+                exp_pass = dpb[pass_i].get("expert", 0.0)
+                fused = sum(dpb[pass_i].get(role, 0.0) for role in kspec.get("moe_includes", []))
+            else:
+                div = max(1, len(res["draft_rows"])) if sec == "draft" else 1
+                exp_pass = res["bytes_per_rank"].get(key, 0) / div
+                fused = sum(res["bytes_per_rank"].get(("draft:" if sec == "draft" else "") + role, 0)
+                            for role in kspec.get("moe_includes", [])) / div
+            per_layer_b = (exp_pass + fused) / int(e["moe_layers"])
             fmt = spec.get("compute_format", {}).get("expert", "bf16")
             el = model.matmul_elems("expert", sec) / int(e["num_experts"]) * int(e["top_k"]) / int(e["moe_layers"])
             fl = 2.0 * m * el / (ep if ep > 1 else tp)
@@ -1540,8 +1554,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             dims = model.expert_dims(sec) if tables and mfam in device.get("moe_table", {}) else None
             shared_in_table = False
             if dims:  # measured routed-expert layer; avoid double-counting shared experts when table already fuses them
-                exp_b = res["bytes_per_rank"].get(key, 0) / int(e["moe_layers"]) / (
-                    max(1, len(res["draft_rows"])) if sec == "draft" else 1)
+                exp_b = exp_pass / int(e["moe_layers"])
                 per_exp_rank = model.per_expert_bytes(sec) / (1 if ep > 1 else tp)
                 local_experts = max(1, int(e["num_experts"]) // (ep if ep > 1 else 1))
                 n_shared = model.fused_shared_count(sec)
@@ -1565,8 +1578,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                     if shared_in_table:
                         us, src = hit[0], hit[1]
                     else:
-                        us, src = hit[0] + fused / int(e["moe_layers"]) / (
-                            max(1, len(res["draft_rows"])) if sec == "draft" else 1) / bw, hit[1]
+                        us, src = hit[0] + fused / int(e["moe_layers"]) / bw, hit[1]
             moe_detail.append({"section": sec, "layers": int(e["moe_layers"]), "us_each": round(us, 2), "source": src,
                                "shared_in_table": shared_in_table})
             add("moe", k_moe * int(e["moe_layers"]), us * int(e["moe_layers"]), sec)

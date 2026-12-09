@@ -213,6 +213,17 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
         us = {b: next(x["us_each"] for x in e["bmm_ops"] if x["op"] == "mla_w_uk") for b, e in ((0, fit), (1, board))}
         self.assertLess(us[1], us[0])  # the board figure is the faster read
 
+    def test_draft_passes_keep_their_own_rows(self):
+        # GLM-5.3 MTP5: the first draft pass runs over the 6 verified rows, the other four over 1 row each.
+        m, dev = core.Model("glm53"), core.load_device("mi308x")
+        res = core.decode_step(m, dev, tp=8, ep=1, batch=8, ctx=8192, rows=6)
+        self.assertEqual(res["draft_rows"], [6, 1, 1, 1, 1])
+        exp = [pb["expert"] for pb in res["draft_pass_bytes"]]
+        self.assertGreater(exp[0], exp[1])  # 48 tokens touch more experts than 8
+        self.assertAlmostEqual(sum(exp), res["bytes_per_rank"]["draft:expert"], delta=5)
+        est = core.kernel_estimate(m, dev, res, tp=8, ep=1, batch=8, rows=6)
+        self.assertEqual(set(est["moe_ms_by_source"]), {"measured"})  # no pass is averaged off the table
+
     def test_attn_lookup_fits_a_fixed_per_call_time(self):
         # A table that is exactly T = 20 us + speed of light / 0.5 is reproduced off its measured range, where a
         # utilisation-only fit would scale the 20 us with the work.
