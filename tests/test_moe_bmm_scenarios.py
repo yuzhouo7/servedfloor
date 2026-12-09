@@ -127,6 +127,10 @@ class BmmActivationsSamplingAndScenarios(unittest.TestCase):
         e_c = core.kernel_estimate(clean, dev, r_c, tp=8, ep=1, batch=1, rows=6)
         self.assertAlmostEqual(e_s["host_bubble_ms"], 0.9, places=3)
         self.assertAlmostEqual(e_c["host_bubble_ms"], 0.9, places=3)
+        # A prefill chunk runs eagerly: no decode graph replays, with or without decode rows mixed in.
+        for db in (0, 4):
+            pre = core.prefill_step(stock, dev, tp=8, ep=1, chunk=8192, cached=0, decode_batch=db, decode_rows=6)
+            self.assertEqual(core.kernel_estimate(stock, dev, pre, tp=8, ep=1, batch=db, rows=6)["host_bubble_ms"], 0.0)
         # Clean stack moves fused_qkv_a onto blockscale_bpreshuffle and trims small kernels
         qkv_s = next(g for g in e_s["gemm_ops"] if g["op"] == "fused_qkv_a" and g["section"] == "target")
         qkv_c = next(g for g in e_c["gemm_ops"] if g["op"] == "fused_qkv_a" and g["section"] == "target")

@@ -1554,8 +1554,11 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             sampling_us += s_us
             add("other", s_kern, s_us, sec)
     add("other", float(kspec.get("small_per_step", 0)), float(kspec.get("small_per_step", 0)) * tau)
-    g_launch = float(kspec.get("graph_launch_us", 0.0)) * float(kspec.get("graphs_per_step", 0))
-    h_bubble = float(kspec.get("host_bubble_ms", 0.0)) * 1e3
+    # Graph replays and the host bubble between them belong to decode steps; a step carrying a prefill chunk runs
+    # eagerly (its launches are already priced per kernel).
+    prefill_chunk = bool(res.get("prefill_tokens"))
+    g_launch = 0.0 if prefill_chunk else float(kspec.get("graph_launch_us", 0.0)) * float(kspec.get("graphs_per_step", 0))
+    h_bubble = 0.0 if prefill_chunk else float(kspec.get("host_bubble_ms", 0.0)) * 1e3
     if g_launch + h_bubble > 0:
         host_bubble_us = g_launch + h_bubble
         add("other", 0.0, host_bubble_us, "target")
