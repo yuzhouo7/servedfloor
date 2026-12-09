@@ -240,6 +240,21 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
             pred, _ = core.attn_lookup(rows, dev, fam, b, 1, c, qh, kvh, hd, kb, fph)
             self.assertAlmostEqual(pred / want, 1.0, places=3)
 
+    def test_gemm_extrapolation_keeps_a_fixed_per_call_time(self):
+        # Compute-bound points that are exactly T = 15 us + speed of light / 0.6 are reproduced outside their M range
+        # (on either side); scaling the edge point's utilisation alone would carry the 15 us along with the work.
+        dev = core.load_device("mi308x")
+
+        def sol(m):
+            return core._gemm_sol_us(dev, 5e14, "bf16", m, 8192, 8192, None)
+
+        table = [[m, 8192, 8192, 15.0 + sol(m) / 0.6] for m in (1024, 2048, 4096)] + [[16, 512, 512, 5.0]]
+        dev = dict(dev, gemm_table={"bf16": table})  # the small far shape only lowers the fastest-kernel floor
+        for m in (512, 16384):
+            us, how = core.gemm_us(dev, "bf16", m, 8192, 8192, None)
+            self.assertEqual(how, "extrapolated")
+            self.assertAlmostEqual(us / (15.0 + sol(m) / 0.6), 1.0, places=3)
+
     def test_a_gemm_shape_measured_twice_is_one_point(self):
         with tempfile.TemporaryDirectory() as d:
             rec = Path(d) / "records.jsonl"

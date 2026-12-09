@@ -50,7 +50,7 @@ At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth, but the estimate is 9.1
 Each GEMM time carries a source (`gemm_ms_by_source`):
 
 - `measured`: same shape, interpolated in M.
-- `extrapolated`: same shape outside the measured M range; the boundary utilisation is kept.
+- `extrapolated`: same shape outside the measured M range; the shape's fixed per-call time t0 is fitted across its points and kept, and the boundary utilisation (after removing t0) scales the rest.
 - `nearest-shape`: unmeasured shape; the utilisation of the nearest measured shape of the family (within two octaves) is borrowed.
 - `analytical`: nothing close; speed of light or the family's fastest kernel.
 

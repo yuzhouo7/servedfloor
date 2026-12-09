@@ -334,8 +334,8 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
 
     - ``measured``: same (N, K) measured; linear in M between points, the smallest M's time below it when that M is
       small (<= 64; decode-size GEMMs are flat).
-    - ``extrapolated``: same (N, K) but M outside the measured range; keep the boundary point's utilisation (speed of
-      light / measured time) and divide this query's speed of light by it.
+    - ``extrapolated``: same (N, K) but M outside the measured range; T = t0 + speed of light / u, with t0 the shape's
+      fixed per-call time (weighted fit across its points) and u the boundary point's utilisation once t0 is removed.
     - ``nearest-shape``: (N, K) not measured; borrow the utilisation of the nearest measured shape of the family within two
       octaves (|log2 N/N'| + |log2 K/K'| <= 2) at this M.
     - ``analytical``: nothing close: max(speed of light, the family's fastest measured kernel).
@@ -360,6 +360,13 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
             if r[1] == nn and r[2] == kk:
                 by_m[r[0]].append(r[3])
         return sorted((mm, statistics.median(v)) for mm, v in by_m.items())
+
+    def extrapolated(nn, kk, mm):  # T = t0 + speed of light / u, u from the measured edge after removing t0
+        pts = shape_points(nn, kk)
+        spts = [(_gemm_sol_us(device, peak, family, pm, nn, kk, None), pt) for pm, pt in pts]
+        t0 = _fit_wls_t0(spts)
+        e_sol, e_us = spts[0] if mm < pts[0][0] else spts[-1]
+        return t0 + sol * max(e_us - t0, 1e-6) / e_sol
 
     def util_at(nn, kk, mm):
         pts = shape_points(nn, kk)
@@ -394,7 +401,7 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
             nb = nearest(True, True)
             if nb:
                 return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
-        return max(sol / util_at(n, k, m), tau), "extrapolated"
+        return max(extrapolated(n, k, m), tau), "extrapolated"
     nb = nearest(False, True) or nearest(False, False)
     if nb:
         return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
