@@ -19,6 +19,11 @@ No estimate moves: the throughput backtest (median 3.3%, max 14.9%) and every va
 - `check` / `validate` JSON: a class row's `flag` is now space-separated tags (`"BELOW_ESTIMATE COUNT_DRIFT"`); `BELOW_ESTIMATE` no longer carries its explanation inline. Results carry `notes`.
 - README: the throughput backtest line names what limits it (one device family, 38 of 40 cells one model, ratios from the same stack, the band set from these cells), the decode-calibrated (19%) and uncalibrated (9–75% high) errors, ratios carried to a differently tuned stack (21–29% low), and that no cell was predicted before it was measured. The case-study link said the tuned estimate was 33% high; it is 24% (B1) / 21% (B8) since 0.3.0.
 
+### Fixed
+
+- `diagnose` / `diff` counted an eager kernel twice when it ran less than 2 ms before the next step's first graph: the windows that attach out-of-graph kernels to a step overlapped by up to 2 ms. On an unprofiled-speed CUDA trace (Qwen3-4B on the A30, B1) that put the LM head into two steps: 146 GEMMs and 11.67 ms per step instead of 145 and 10.77 ms. Each eager kernel now belongs to one step, and `diagnose` reproduces the bundled A30 census (B1 GEMM 145 / 10.77 ms, attention 72 / 0.98 ms, other 295 / 0.79 ms; B8 other 331; B16 attention 36, other 367). The case-study traces are unchanged to the last digit: their profiler-stalled steps are about 2 s apart, so the windows never met.
+- `diagnose` classes CUDA kernels: cuBLAS `ampere_*gemm` (and `turing`, `volta`, `hopper`, `sm*`) GEMMs as `gemm`, FlashAttention `flash_fwd*` split-KV and combine kernels as `attention`, and cuBLASLt's split-K reduce as `other`. Before, every A30 GEMM was `other` and attention had no calls.
+
 Considered and left out: adding the 46 index-metadata kernels to the GLM-5.3 spec (moves every GLM estimate and the backtest; a separate change with its own before/after); error bars on the estimate from `selfcheck` leave-one-out errors (those are per-kernel micro-benchmark errors; the step misses by class ratios of 0.77–2.56, so the bars would be narrower than the error they claim to bound); a `census` command that writes `[kernels]` counts from a trace (first see how far counts drift on a predicted case); splitting `core.py` (no user-facing gain, and `throughput.py` and the tests import its names).
 
 ## [0.3.0] - 2026-12-09

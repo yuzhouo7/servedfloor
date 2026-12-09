@@ -94,6 +94,12 @@ class DiagnoseUnitTests(unittest.TestCase):
         # Absorbed-MLA W_UK / W_UV batched GEMMs fused with their rope / quantise epilogues are GEMMs.
         self.assertEqual(D.classify_kernel("_fused_wuk_rope_quant_pad16_kernel.kd"), "gemm")
         self.assertEqual(D.classify_kernel("_fused_wuv_fp8_quant_1x128_col_kernel.kd"), "gemm")
+        # CUDA (vLLM on an A30): cuBLAS GEMMs, FlashAttention split-KV and its combine, cuBLASLt split-K reduce, KV write
+        self.assertEqual(D.classify_kernel("ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stages_64x5_tn"), "gemm")
+        self.assertEqual(D.classify_kernel("void flash::flash_fwd_splitkv_kernel<Flash_fwd_kernel_traits<128, 64>>"), "attention")
+        self.assertEqual(D.classify_kernel("void flash::flash_fwd_splitkv_combine_kernel<Flash_fwd_kernel_traits<128>>"), "attention")
+        self.assertEqual(D.classify_kernel("void cublasLt::splitKreduce_kernel<32, 16, int, __nv_bfloat16>"), "other")
+        self.assertEqual(D.classify_kernel("void vllm::reshape_and_cache_flash_kernel<__nv_bfloat16>"), "other")
         # Indexer top-2048 per row is attention under any of its names; the router's top-k is not.
         for name in ("void vllm::topKPerRowDecode<1024, true, false, true>(float const*)",
                      "topk_per_row_decode_k2048_w64_v0_s0", "radix_topk_one_block_decode_mixed_k2048_b1024_w64_v0_s0"):
@@ -305,6 +311,26 @@ replaces = 'kv_b_proj\\.weight$'
             with contextlib.redirect_stdout(buf):
                 D.print_report(rep, top_n=5)
             self.assertIn("hardware-limit gap waterfall", buf.getvalue())
+
+
+class EagerKernelCountedOnce(unittest.TestCase):
+    def test_lm_head_just_before_the_next_graph_belongs_to_one_step(self):
+        """CUDA-graph decode with the LM head eager, 0.5 ms before the next step's graph (the A30 trace's shape)."""
+        ev, corr, t = [], 0, 0.0
+        for _ in range(6):
+            corr += 1  # one graph replay: 3 kernels
+            ev.append({"cat": "cuda_runtime", "name": "cudaGraphLaunch", "ts": t, "dur": 1.0, "args": {"correlation": corr}})
+            for i in range(3):
+                ev.append({"cat": "kernel", "name": f"ampere_bf16_s16816gemm_{i}", "ts": t + 10 + 100 * i, "dur": 90.0,
+                           "args": {"correlation": corr}})
+            corr += 1  # eager LM head
+            ev.append({"cat": "cuda_runtime", "name": "cudaLaunchKernel", "ts": t + 400, "dur": 1.0, "args": {"correlation": corr}})
+            ev.append({"cat": "kernel", "name": "ampere_bf16_s16816gemm_lmhead", "ts": t + 500, "dur": 900.0,
+                       "args": {"correlation": corr}})
+            t += 1900.0  # next graph starts 0.5 ms after the LM head ends
+        steps = D.extract_decode_steps(ev)["steps"]
+        self.assertEqual(len(steps), 6)
+        self.assertEqual([st["total_kernels"] for st in steps], [4] * 6)
 
 
 if __name__ == "__main__":
