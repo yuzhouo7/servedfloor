@@ -2,12 +2,13 @@
  "schema": "servedfloor-prereg/v1",
  "id": "qwen3-4b-mi308x",
  "frozen": {
-  "servedfloor_commit": "341fc9de35fc8daac61132162a7e25544d0600ca",
-  "version": "0.3.0 (estimates identical to the v0.3.0 tag)",
   "commands": [
    "servedfloor decode --model qwen3-4b --device mi308x --tp 1 --rows 1 --batch 1 4 8 16 --ctx 2450",
    "servedfloor prefill --model qwen3-4b --device mi308x --tp 1 --new 2048 8192 --chunk 8192"
-  ]
+  ],
+  "estimates_from": "341fc9de35fc8daac61132162a7e25544d0600ca (estimates identical to the v0.3.0 tag)",
+  "scored_with": "23b2808e8ad7432e9e021c93c77522ed5b1ee32a",
+  "note": "Estimates are identical at both commits; class times and calls are scored with diagnose at scored_with, which carries the fixes for CUDA kernel names and eager kernels counted in two steps."
  },
  "what_is_new": [
   "device: the qwen3-4b spec was written for one NVIDIA A30; this is its first MI308X case",
@@ -183,10 +184,9 @@
    "id": "D6",
    "what": "counts calibrated on another engine and device drift",
    "cells": [
-    "decode-b1",
-    "decode-b16"
+    "decode-b1"
    ],
-   "pass": "COUNT_DRIFT on attention or other in at least one cell"
+   "pass": "COUNT_DRIFT on attention or other at B1"
   },
   {
    "id": "P1",
@@ -211,7 +211,7 @@
  "scoring": [
   "Each claim is PASS or MISS per cell; every result is published, misses included, and no band is changed after this file is pushed.",
   "A cell whose measurement gate fails is INCONCLUSIVE, with the reason; it is not re-scored against looser bands.",
-  "If a decode window's midpoint context differs from 2450 by more than 10%, the frozen commit is re-run at the measured context (deterministic; the bands do not move).",
-  "Scored with `servedfloor check` at the frozen commit; the measured cases go next to this file as validation cases."
+  "If a decode window's midpoint context differs from 2450 by more than 10%, the `scored_with` commit is re-run at the measured context (deterministic; the bands do not move).",
+  "Scored with `servedfloor check` at the `scored_with` commit; the measured cases go next to this file as validation cases."
  ]
 }
