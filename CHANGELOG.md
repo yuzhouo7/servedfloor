@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - `check` on a `"kind": "throughput"` case no longer fails with `KeyError: 'batch'`: it scores the case against the calibration cases it names, found next to it, as `validate` does (only those files are read; an unreadable one is a clean error).
-- `throughput --bench` given more than once kept only the last flag; the cells now accumulate, and two cells of the same shape are refused instead of one silently replacing the other.
+- `throughput --bench` given more than once kept only the last flag. Every flag is now read: the first cell fits the ratio, a cell of another shape is reported as not used, and two cells of the same shape are refused instead of one silently replacing the other.
 - `diff` JSON: when the profiler dominates the step, `speedup_pct` is `null` like `gap_closed_pct` and `% gain`, so a reader of `summary` alone does not take the stalled-step ratio as a result; the text prints "speedup withheld".
 
 ### Changed
