@@ -131,6 +131,16 @@ class Cli(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
                               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 
+    def test_bad_ratios_and_bench_refused(self):
+        m = sf.Model("glm53")
+        for kw in ({"decode_ratio": {8: 0.0}}, {"decode_ratio": {8: -1.0}}, {"decode_ratio": {0: 1.0}},
+                   {"decode_ratio": {8: float("nan")}}, {"decode_ratio": {8: 1.0}, "prefill_ratio": 0.0},
+                   {"decode_ratio": {8: 1.0}, "prefill_ratio": float("inf")}):
+            with self.assertRaises(sf.ServedfloorError, msg=kw):
+                tq.calibration(m, DEV, tp=8, ep=1, rows=6, **kw)
+        with self.assertRaises(sf.ServedfloorError):
+            tq.parse_bench("c=8,input=8192,output=1024,yield=3.5,tok_s=300,c=4")
+
     def test_yield_required_with_draft_rows(self):
         r = self.run_cli("--concurrency", "4")
         self.assertNotEqual(r.returncode, 0)

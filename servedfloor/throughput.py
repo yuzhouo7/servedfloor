@@ -18,12 +18,14 @@ benchmarks the measured rate was 0.57-0.97x of it.  docs/throughput.md.
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from pathlib import Path
 
 from .core import Model, ServedfloorError, _need_file, decode_step, kernel_estimate, load_device, prefill_run
 
-# Printed interval per calibration tier as (below, above) the point, from the held-out backtest in docs/throughput.md.
+# Printed interval per calibration tier as (below, above) the point: the envelope of the backtest in
+# docs/throughput.md (fitted to those cells, not a confidence interval).
 # Decode-only calibration prices prefill with the decode ratio; it ran high where prefill is relatively slower than
 # decode (GLM-5.3, up to +39%) and low where it is faster (DeepSeek-V4.1-Flash, -13%), hence the skewed interval.
 BANDS = {"calibrated": (0.15, 0.15), "bench-calibrated": (0.30, 0.30), "decode-calibrated": (0.30, 0.20)}
@@ -175,10 +177,14 @@ def calibration(model: Model, device: dict, *, tp: int, ep: int, rows: int, chun
             raise ServedfloorError(f"calibration case {name}: kind {case.get('kind')!r} cannot calibrate")
     kd = {b: statistics.mean(v) for b, v in k_dec.items()}
     for b, v in (decode_ratio or {}).items():
+        if b < 1 or not math.isfinite(v) or v <= 0:
+            raise ServedfloorError(f"--decode-ratio {b}:{v}: the batch must be >= 1 and the ratio finite and > 0")
         kd[b] = v
         sources.append({"case": "--decode-ratio", "kind": "decode", "batch": b, "ratio": v})
     kp = statistics.mean(k_pf) if k_pf else None
     if prefill_ratio is not None:
+        if not math.isfinite(prefill_ratio) or prefill_ratio <= 0:
+            raise ServedfloorError(f"--prefill-ratio {prefill_ratio}: must be finite and > 0")
         kp = prefill_ratio
         sources.append({"case": "--prefill-ratio", "kind": "prefill", "ratio": prefill_ratio})
     scalar = None
@@ -248,15 +254,17 @@ def predict(w: Workload, cal: dict, concurrency: list[int], yld: float, yield_ra
             if not 0.25 <= w.input / rc <= 4:
                 warns.append(f"prefill ratio measured at a {rc:.0f}-token context, this workload's is {w.input}: "
                              "expect the prediction to run high (+8-15% from 8K to 100K on the validated stack)")
-        if w.new < 2048 and tier == "calibrated" and any(s["kind"] == "prefill" for s in cal["sources"]):
+        if w.new < 2048 and tier == "calibrated" and any(s["kind"] == "prefill" and s["case"] != "--prefill-ratio"
+                                                          for s in cal["sources"]):
             warns.append("fewer than 2,048 new tokens: a TTFT-based prefill ratio includes per-request client and "
                          "scheduling time and overstates prefill")
-        if pt["verify_steps"] <= n * (c - 1):
+        prefill_bound = pt["verify_steps"] <= n * (c - 1)
+        if prefill_bound:
             warns.append(f"prefill-bound at concurrency {c}: the other requests' prefills cover a request's whole "
-                         "decode, so C requests never decode together; this regime is not validated")
+                         "decode, so C requests never decode together; this regime is not validated (no interval)")
         lo = hi = None
         tpot = dict(pt["tpot_ms"])
-        if band is not None:
+        if band is not None and not prefill_bound:
             ylo, yhi = yield_range or (yld, yld)
             lo = _closed_loop(t_dec * kd, t_mix * kp, n, c, w.output, ylo)["output_tok_s"] * (1 - band[0])
             hi = _closed_loop(t_dec * kd, t_mix * kp, n, c, w.output, yhi)["output_tok_s"] * (1 + band[1])
@@ -282,8 +290,8 @@ def print_prediction(w: Workload, cal: dict, res: list[dict]) -> None:
     for s in cal["sources"]:
         print(f"  {s['kind']:<22} {s['case']:<34} ratio {s['ratio']:.3f}" + (f" at B{s['batch']}" if "batch" in s else ""))
     if cal["tier"] == "uncalibrated":
-        print("  on the bundled benchmarks the measured rate was 0.57-0.97x this number; calibrate with --calibrate or "
-              "--bench before using it")
+        print("  on the bundled MI308X benchmarks the measured rate was 0.57-0.97x this number; calibrate with "
+              "--calibrate or --bench before using it")
     band = res[0]["band"]
     head = "output tok/s" + ((f" (±{band[0]:.0%})" if band[0] == band[1] else f" (-{band[0]:.0%}/+{band[1]:.0%})")
                              if band else " at estimate")
@@ -415,6 +423,8 @@ def parse_bench(spec: str) -> dict:
         k, _, v = part.partition("=")
         if k.strip() not in keys:
             raise ServedfloorError(f"--bench: unknown key {k!r} (use {', '.join(keys)})")
+        if keys[k.strip()] in cell:
+            raise ServedfloorError(f"--bench: {k.strip()} given twice in {spec!r}")
         try:
             cell[keys[k.strip()]] = float(v) if k.strip() in ("yield", "tok_s") else int(v)
         except ValueError:

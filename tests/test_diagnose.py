@@ -214,6 +214,11 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertIn("per-component ablation waterfall", buf.getvalue())
             self.assertFalse(diff["summary"]["profiler_dominated"])
             self.assertTrue(any(w["share_of_gain_pct"] is not None for w in diff["waterfall"]))
+            # a regression (candidate slower) still gets shares when the profiler did not dominate
+            rev = D.diff_traces([cand_dir], [base_dir], model=sf.Model("glm53"), device=sf.load_device("mi308x"),
+                                tp=8, batch=8, rows=6, ctx=8192)
+            self.assertLess(rev["summary"]["saved_ms"], 0)
+            self.assertTrue(any(w["share_of_gain_pct"] is not None for w in rev["waterfall"]))
 
     def test_diff_profiler_dominated_drops_shares(self):
         """When host gaps dominate the step (a stalled profiler), % gain and gap closed are withheld."""
@@ -236,7 +241,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 D.print_diff_report(diff)
-            self.assertIn("profiler stalled graph replay", buf.getvalue())
+            self.assertIn("profiler stalling graph replay", buf.getvalue())
 
     def test_diagnose_efficiency_and_bmm_scenario(self):
         dev = core.load_device("mi308x")

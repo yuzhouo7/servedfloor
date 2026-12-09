@@ -2,17 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-09
 
 ### Added
 
 - `servedfloor throughput`: closed-loop output tok/s, mean E2E and a TPOT interval for C requests of fixed input / cached / output length, from the kernel-level estimate and ratios measured on the user's stack (decode step per batch, prefill TTFT, or one benchmark cell). Calibration tiers print a ±15% / ±30% / −30…+20% interval; without calibration the number is labelled at-estimate, not a prediction. `--yield` is required with speculative decoding.
-- Throughput validation cases (`"kind": "throughput"`): nine closed-loop benchmark arms from seven sessions, 40 held-out cells (GLM-5.3 TP8 MTP5 and DeepSeek-V4.1-Flash TP4/EP4 on MI308X, 8K–107K input, C1–C10); `validate` scores them: median error 3.6%, max 14.9%.
+- Throughput validation cases (`"kind": "throughput"`): nine closed-loop benchmark arms from seven sessions, 40 scored cells (27 from sessions that supplied no calibration) (GLM-5.3 TP8 MTP5 and DeepSeek-V4.1-Flash TP4/EP4 on MI308X, 8K–107K input, C1–C10); `validate` scores them: median error 3.6%, max 14.9%. The ±15% interval is the envelope of these cells, not a confidence interval.
 - Validation case `glm53-cold8k-prefill` (C1 TTFT of a cold 8K prompt), the prefill calibration for the GLM-5.3 throughput cases.
 
 ### Fixed
 
-- `diff` no longer prints `% gain` and "gap closed" when host gaps and in-graph bubbles are more than half of either de-skewed step (a profiler that stalled graph replay); it says so instead. Shares of such a total had meaningless signs (−291% for a 5 ms MoE saving in the case study). JSON adds `summary.waiting_share` and `summary.profiler_dominated`.
+- `diff` no longer prints `% gain` and "gap closed" when host gaps and in-graph bubbles are more than half of either de-skewed step (usually a profiler that stalled graph replay); it prints a note instead. Shares of such a total had meaningless signs (−291% for a 5 ms MoE saving in the case study). JSON adds `summary.waiting_share` and `summary.profiler_dominated`.
+- `throughput` refuses a `--decode-ratio` or `--prefill-ratio` that is not finite and positive (or a batch below 1), and a `--bench` key given twice; prefill-bound rows print no interval.
 
 ## [0.1.4] - 2026-12-08
 

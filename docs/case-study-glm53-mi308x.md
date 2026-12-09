@@ -81,7 +81,7 @@ A clock lowered evenly for the whole window would pass the first check; the seco
 ```text
 servedfloor diff: base (8r, 14 steps) -> cand (8r, 13 steps)
   de-skewed step: 1928.88 -> 1930.67 ms (+1.79 ms, -0.09%)
-  note: host gaps and in-graph bubbles are 97% (base) and 97% (cand) of the de-skewed step: the profiler stalled graph replay. Compare kernel-class delta ms only; the step total, % gain and gap closed are not meaningful
+  note: host gaps and in-graph bubbles are 97% (base) and 97% (cand) of the de-skewed step, usually a profiler stalling graph replay. Then compare kernel-class delta ms only; the step total, its speedup, % gain and gap closed measure the stall
   model: GLM-5.3 on mi308x TP8/EP1 B=1 rows=6 ctx=8192
 
 per-component ablation waterfall (de-skewed ms/step):

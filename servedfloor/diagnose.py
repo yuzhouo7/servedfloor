@@ -867,7 +867,7 @@ def diff_traces(
     waiting_share = {side: (ss["min_rank_host_gap_ms"] + ss["in_graph_bubble_ms"]) / ss["deskewed_step_ms"]
                      if ss["deskewed_step_ms"] > 0 else 0.0 for side, ss in (("base", bs), ("cand", cs))}
     profiler_dominated = max(waiting_share.values()) > WAITING_DOMINATED
-    shares = saved_ms > 1e-6 and not profiler_dominated
+    shares = abs(saved_ms) > 1e-6 and not profiler_dominated
     gap_closed_pct = None
     if roof_plus_ar is not None and base_ms > roof_plus_ar and not profiler_dominated:
         gap_closed_pct = round(100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar), 1)
@@ -960,8 +960,8 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
     if s.get("profiler_dominated"):
         w = s["waiting_share"]
         print(f"  note: host gaps and in-graph bubbles are {w['base']:.0%} (base) and {w['cand']:.0%} (cand) of the "
-              "de-skewed step: the profiler stalled graph replay. Compare kernel-class delta ms only; the step total, "
-              "% gain and gap closed are not meaningful")
+              "de-skewed step, usually a profiler stalling graph replay. Then compare kernel-class delta ms only; the step "
+              "total, its speedup, % gain and gap closed measure the stall")
     if bref:
         print(f"  model: {bref['model']} on {bref['device']} {bref['layout']} B={bref['batch']} rows={bref['rows']} ctx={bref['ctx']}")
 

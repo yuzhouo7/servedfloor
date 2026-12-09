@@ -22,7 +22,7 @@ calibration: calibrated - decode ratio per batch + prefill ratio, measured on th
 closed loop, fixed lengths, every request decodes to the full output; no queueing, arrivals or variable lengths. TPOT: decode-only to fully interleaved with other requests' prefill.
 ```
 
-The bundled cells of this shape on that stack measured 100 tok/s at C1, 225–239 at C4 and 298–315 at C8.
+The bundled cells of this shape on that stack at a yield of about 3.5 measured 100 tok/s at C1, 225–239 at C4 and 298–315 at C8.
 
 ## Model
 
@@ -38,7 +38,7 @@ TPOT  from t_dec ÷ yield (no prefill lands in a request's decode) to every othe
       widened by the tier's interval
 ```
 
-- **`yield`** is output tokens per request per verify step: 1 + accepted ÷ drafts from the engine's speculative-decoding counters, or 1 without speculative decoding. It is required with `--rows` > 1; servedfloor does not guess acceptance. `--yield-range LO HI` widens the interval.
+- **`yield`** is output tokens per request per verify step: 1 + accepted ÷ drafts from the engine's speculative-decoding counters, or 1 without speculative decoding. It is required with `--rows` > 1; servedfloor does not guess acceptance. `--yield-range LO HI` widens the tok/s interval of a calibrated prediction (not TPOT).
 - **`k_dec(B)`** = measured decode step ÷ estimate at batch B, from decode cases (`--calibrate`, [format](validation-case.md)) or `--decode-ratio B:K`. Interpolated linearly between calibrated batches and held at the nearest one outside (with a warning). It is computed with uniform routing, as the prediction is.
 - **`k_pf`** = measured time to first token ÷ prefill estimate, from a C1 prefill case or `--prefill-ratio K`.
 - **`--bench c=8,input=8192,cached=0,output=1024,yield=3.5,tok_s=300`** uses one measured benchmark cell: with decode ratios it fits `k_pf` (refused when prefill is under 20% of that cell's engine time, where the fit is meaningless), without them one ratio for both phases.
@@ -55,11 +55,11 @@ Prefill matters even for decode-heavy shapes: at 8K in / 1K out it is 13–45% o
 | `decode-calibrated` | `k_dec` only; prefill priced with it | −30% / +20%, and a warning when prefill is over 10% of engine time |
 | `uncalibrated` | none | none: "at-estimate throughput, not a prediction"; the bundled benchmarks measured 0.57–0.97× of it |
 
-The bands come from the backtest below. Calibration cases must match the model, scenario and device (a mismatch is refused); measure them on the same engine version, kernels and node type as the workload.
+The bands are the envelope of the backtest below, fitted to those same cells (max error 14.9%): not a confidence interval, and only for a stack like the one measured. Calibration cases must match the model, scenario and device (a mismatch is refused); measure them on the same engine version, kernels and node type as the workload.
 
 ## Backtest
 
-`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
+`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). Calibration and scored cells can still share a session: the GLM-5.3 prefill ratio is the first cell of the `glm53-tput-8k1k-a` session, which with its `-b` arm supplies 11 scored cells, and the two DeepSeek-V4.1-Flash cells take their prefill ratio from their own session's cold 8K cell. The 27 GLM-5.3 cells from the other sessions give median 3.6% and max 14.9%; the 11 same-session cells 3.2% and 6.5%. The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
 
 | Cells (MI308X, closed loop, 1,024 out) | n | Median \|error\| | Max \|error\| | Uncalibrated error |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ The bands come from the backtest below. Calibration cases must match the model, 
 | hot 100K (93% cached), C7–C10 | 9 | 9.5% | 14.9% | +29% to +44% |
 | DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.8% | 5.4% | +57% to +75% |
 
-- All 40 cells fall inside the ±15% interval; 33 of the 38 GLM cells are within 10%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.7%.
+- All 40 cells fall inside the ±15% interval, which was set from them; 33 of the 38 GLM cells are within 10%. Errors lean high: 33 of 40 are positive, mean +3.6%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.7%.
 - Hot 100K runs about 10% high: its prefill ratio was measured on a cold 8K prompt. The command warns when the prefill context differs from the calibration's by more than 4×.
 - Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 3.6%.
 - The measured TPOT median is inside the model's raw interval for 31 of 40 cells and inside the printed (tier-widened) interval for all 40.

@@ -33,7 +33,7 @@ A worked case of the same reading, end to end: [one ROCm optimisation of this mo
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
-It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload (held-out GLM-5.3 benchmarks on MI308X: median error 3.6%, max 14.9%; [details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)); uncalibrated it is not a prediction. For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
+It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload (backtest on 40 benchmark cells on MI308X, 27 of them from sessions that supplied no calibration: median error 3.6%, max 14.9%; [details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)); uncalibrated it is not a prediction. For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
 
 ## Commands
 
@@ -60,4 +60,4 @@ It is not a serving simulator. Calibrated with a few measured decode steps and o
 
 ## Status
 
-0.1.4, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
+0.2.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
