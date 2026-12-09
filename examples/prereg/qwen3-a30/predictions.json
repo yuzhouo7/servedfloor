@@ -296,6 +296,7 @@
  "scoring": [
   "Each claim is PASS or MISS per cell; every result is published, misses included, and no band changes after this file is pushed.",
   "A cell whose measurement gate fails is INCONCLUSIVE, with the reason; it is not re-scored against looser bands.",
+  "A decode window shorter than 2 s only because the steps ran faster than predicted (every other gate passed) does not make the cell INCONCLUSIVE: its step is then the median over requests of (last token time - first token time) / (completion tokens - 1), from the same wave.",
   "If a decode window's midpoint context differs from the cell's by more than 10%, the `scored_with` commit is re-run at the measured context (deterministic; the bands do not move).",
   "Scored with `servedfloor check` at the `scored_with` commit; the measured cases go next to this file as validation cases."
  ]
