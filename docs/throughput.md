@@ -11,14 +11,14 @@ servedfloor throughput --model glm53 --device mi308x --tp 8 --rows 6 --yield 3.5
 ```text
 GLM-5.3 on mi308x  TP8/EP1  rows 6  closed loop: input 8192 (cached 0), output 1024, chunk 8192, yield 3.5
 calibration: calibrated - decode ratio per batch + prefill ratio, measured on this stack
-  decode                 glm53-hot8k-b1-stepfit             ratio 1.097 at B1
-  decode                 glm53-hot8k-b4-stepfit             ratio 0.965 at B4
-  decode                 glm53-hot8k-b8-stepfit             ratio 1.040 at B8
+  decode                 glm53-hot8k-b1-stepfit             ratio 1.174 at B1
+  decode                 glm53-hot8k-b4-stepfit             ratio 1.016 at B4
+  decode                 glm53-hot8k-b8-stepfit             ratio 1.084 at B8
   prefill                glm53-cold8k-prefill               ratio 1.615
    C |        output tok/s (±15%)  per req   E2E s       TPOT ms  prefill | k_dec  k_pf  dec ms  mix ms
-   1 |                79-106 (93)     92.6    11.1   8.1-11.0         13% |  1.10  1.61    29.8   919.7
-   4 |              203-275 (239)     59.8    17.1   9.6-18.0         35% |  0.97  1.61    40.0   923.7
-   8 |              262-355 (308)     38.6    26.6  12.7-28.8         45% |  1.04  1.61    49.2   926.5
+   1 |                79-106 (93)     92.6    11.1   8.1-11.0         13% |  1.17  1.61    27.9   919.7
+   4 |              203-275 (239)     59.8    17.1   9.6-18.0         35% |  1.02  1.61    38.0   923.7
+   8 |              262-355 (308)     38.6    26.6  12.7-28.8         45% |  1.08  1.61    47.2   926.5
 closed loop, fixed lengths, every request decodes to the full output; no queueing, arrivals or variable lengths. TPOT: decode-only to fully interleaved with other requests' prefill.
 interval: the envelope of this tier's errors on the bundled MI308X backtest (docs/throughput.md), not a confidence interval
 ```
@@ -54,28 +54,28 @@ Prefill matters even for decode-heavy shapes: at 8K in / 1K out it is 13–45% o
 | `calibrated` | `k_dec` per batch and `k_pf`, measured on this stack | ±15% |
 | `bench-calibrated` | one ratio from one benchmark cell | ±30% |
 | `decode-calibrated` | `k_dec` only; prefill priced with it | −30% / +20%, and a warning when prefill is over 10% of engine time |
-| `uncalibrated` | none | none: "at-estimate throughput, not a prediction"; the bundled benchmarks measured 0.57–0.97× of it |
+| `uncalibrated` | none | none: "at-estimate throughput, not a prediction"; the bundled benchmarks measured 0.57–0.92× of it |
 
 The bands are the envelope of the backtest below, fitted to those same cells (max error 14.9%): not a confidence interval, and only for a stack like the one measured. Calibration cases must match the model, scenario and device (a mismatch is refused); measure them on the same engine version, kernels and node type as the workload.
 
 ## Backtest
 
-`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). Calibration and scored cells can still share a session: the GLM-5.3 prefill ratio is the first cell of the `glm53-tput-8k1k-a` session, which with its `-b` arm supplies 11 scored cells, and the two DeepSeek-V4.1-Flash cells take their prefill ratio from their own session's cold 8K cell. The 27 GLM-5.3 cells from the other sessions give median 3.6% and max 14.9%; the 11 same-session cells 3.2% and 6.5%. The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
+`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). Calibration and scored cells can still share a session: the GLM-5.3 prefill ratio is the first cell of the `glm53-tput-8k1k-a` session, which with its `-b` arm supplies 11 scored cells, and the two DeepSeek-V4.1-Flash cells take their prefill ratio from their own session's cold 8K cell. The 27 GLM-5.3 cells from the other sessions give median 3.3% and max 14.9%; the 11 same-session cells 3.2% and 6.5%. The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
 
 | Cells (MI308X, closed loop, 1,024 out) | n | Median \|error\| | Max \|error\| | Uncalibrated error |
 |---|---|---|---|---|
-| GLM-5.3 TP8 MTP5, all | 38 | 3.6% | 14.9% | +3% to +44% |
-| cold 8K, C1–C10 | 14 | 2.2% | 11.7% | +11% to +39% |
-| hot 8K (93% cached), C1–C8 | 6 | 4.2% | 6.2% | +3% to +12% |
-| hot 50K (93% cached), C7–C10 | 9 | 2.6% | 13.9% | +17% to +34% |
-| hot 100K (93% cached), C7–C10 | 9 | 9.5% | 14.9% | +29% to +44% |
+| GLM-5.3 TP8 MTP5, all | 38 | 3.3% | 14.9% | +9% to +48% |
+| cold 8K, C1–C10 | 14 | 2.2% | 12.0% | +18% to +43% |
+| hot 8K (93% cached), C1–C8 | 6 | 4.2% | 6.2% | +9% to +17% |
+| hot 50K (93% cached), C7–C10 | 9 | 2.5% | 14.1% | +20% to +38% |
+| hot 100K (93% cached), C7–C10 | 9 | 9.2% | 14.9% | +32% to +48% |
 | DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.8% | 5.4% | +57% to +75% |
 
-- All 40 cells fall inside the ±15% interval, which was set from them; 33 of the 38 GLM cells are within 10%. Errors lean high: 33 of 40 are positive, mean +3.6%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.7%.
+- All 40 cells fall inside the ±15% interval, which was set from them; 33 of the 38 GLM cells are within 10%. Errors lean high: 32 of 40 are positive, mean +3.6%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.5%.
 - Hot 100K runs about 10% high: its prefill ratio was measured on a cold 8K prompt. The command warns when the prefill context differs from the calibration's by more than 4×.
-- Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 3.6%.
+- Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 3.4%.
 - The measured TPOT median is inside the model's raw interval for 31 of 40 cells and inside the printed (tier-widened) interval for all 40.
-- Other tiers on the same cells (`validate` prints the decode-only line): **decode-calibrated** median 20.6%, error −13.4% to +38.5% (high on GLM-5.3, whose prefill is relatively slower than its decode; low on DeepSeek-V4.1-Flash); **bench-calibrated**, one GLM cell predicting every other GLM cell (1,406 pairs), median 8.6%, p90 20.0%, max 39.2%, 98.7% within ±30% and every pair within one benchmark session within ±23%.
+- Other tiers on the same cells (`validate` prints the decode-only line): **decode-calibrated** median 19.0%, error −13.4% to +36.4% (high on GLM-5.3, whose prefill is relatively slower than its decode; low on DeepSeek-V4.1-Flash); **bench-calibrated**, one GLM cell predicting every other GLM cell (1,406 pairs), median 7.9%, p90 18.1%, max 36.0%, 99.3% within ±30% and every pair within one benchmark session within ±22%.
 - Ratios measured on one stack do not carry to another. In runs not bundled here, these GLM-5.3 ratios applied to a differently tuned GLM-5.3 stack were 21–29% low, and a DeepSeek-V4.1-Flash TP8 stack measured about a third of its at-estimate rate.
 
 ## Not modelled

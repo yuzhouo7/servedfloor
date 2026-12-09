@@ -59,32 +59,32 @@ The borrowing follows NVIDIA AIConfigurator's interpolation design. `servedfloor
 ```text
 mi308x: leave-one-out GEMM prediction error (predicted / measured - 1), by family and source
 family                     left out source            n median |err|  p90 |err| M<=128 med
-bf16                       point    extrapolated     22        29.4%     174.0%          -
+bf16                       point    extrapolated     22         8.4%     173.9%          -
 bf16                       point    measured        352         2.6%      60.1%       0.9%
 bf16                       shape    analytical       17         8.1%       9.1%       7.8%
 bf16                       shape    nearest-shape   357        21.8%     115.1%      14.8%
-blockscale_bpreshuffle     point    extrapolated     16         0.8%       2.1%          -
+blockscale_bpreshuffle     point    extrapolated     16         0.7%       2.1%          -
 blockscale_bpreshuffle     point    measured        271         0.5%      11.6%       0.5%
 blockscale_bpreshuffle     point    nearest-shape     1         8.1%       8.1%          -
 blockscale_bpreshuffle     shape    nearest-shape   288         8.1%      77.0%      20.5%
-blockscale_ck              point    extrapolated     15         1.4%       6.4%          -
+blockscale_ck              point    extrapolated     15         0.5%       6.1%          -
 blockscale_ck              point    measured        240         1.3%      21.7%       0.8%
 blockscale_ck              shape    analytical       34        37.3%      78.5%      20.8%
 blockscale_ck              shape    nearest-shape   221        11.4%      54.3%      12.8%
-fp8_pertensor_hipblaslt    point    extrapolated      6        87.8%     163.0%          -
+fp8_pertensor_hipblaslt    point    extrapolated      6        86.4%     162.7%          -
 fp8_pertensor_hipblaslt    point    measured         96         2.4%      59.0%       0.9%
 fp8_pertensor_hipblaslt    shape    nearest-shape   102        16.7%     132.2%       5.9%
-fp8_pertensor_aiter        point    extrapolated      6         1.0%       8.2%          -
+fp8_pertensor_aiter        point    extrapolated      6         1.0%       6.4%          -
 fp8_pertensor_aiter        point    measured         96         3.7%      20.3%       2.5%
 fp8_pertensor_aiter        shape    nearest-shape   102         6.1%      77.1%       7.3%
 moe:moe_aiter_bf16         point    extrapolated      3        44.5%      46.4%          -
 moe:moe_aiter_bf16         point    measured          5        16.5%      28.3%          -
 moe:moe_aiter_fp8          point    extrapolated      3         8.0%      30.7%          -
 moe:moe_aiter_fp8          point    measured          8         3.6%       8.9%          -
-attn:attn_aiter_mla_fp8    point    extrapolated      6        69.9%     191.2%          -
-attn:attn_aiter_mla_fp8    point    measured          3        23.2%      25.6%          -
-attn:attn_indexer_fp8      point    extrapolated     12        31.9%      84.9%          -
-attn:attn_indexer_fp8      point    measured          6        10.5%      15.5%          -
+attn:attn_aiter_mla_fp8    point    extrapolated      6         2.8%       8.2%          -
+attn:attn_aiter_mla_fp8    point    measured          3         4.1%       6.7%          -
+attn:attn_indexer_fp8      point    extrapolated     12        19.3%      66.4%          -
+attn:attn_indexer_fp8      point    measured          6        19.0%      23.5%          -
 
 regime cliffs detected in moe_table (4 transitions — check FMoE CSV / quant_type):
   moe_aiter_bf16 E=256 k=8 n=256x6144: T=1->2 (230.8->231.9 us, util 0.066->0.124, util-cliff, 1.87x)
@@ -95,8 +95,8 @@ regime cliffs detected in moe_table (4 transitions — check FMoE CSV / quant_ty
 
 - Within a measured shape, decode sizes are accurate: median error 0.5–2.5% at M ≤ 128.
 - Borrowing from another shape has median errors of 6–22% and p90 errors of 54–132%. It cannot see kernel-selection cliffs: one block-scale shape takes 111 µs at M ≤ 8 and 27 µs at M = 16, and borrowing from it overpredicts others by up to 6×. Measure the shapes you serve.
-- Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8.
-- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 23%, indexer 11% median within range, 8–70% when extrapolated.
+- Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8. Keeping a fixed per-call time (0.3.0) brought the BF16 median from 29% to 8%; the p90 is kernel-selection cliffs, which no fit sees.
+- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%.
 - A **regime cliff** is a jump in utilisation of more than 1.5× between adjacent points, usually a kernel-configuration switch. The lookup holds the conservative side and warns.
 
 ## MoE and attention lookup
@@ -106,7 +106,7 @@ A profile may carry `moe_table` and `attn_table` (from `servedfloor-collect --mo
 With a table the lookup works like GEMMs, in utilisation space (speed of light ÷ measured time, interpolated log-log):
 
 - **MoE**: speed of light = max(distinct experts × 3nk × bytes per weight ÷ read, token-expert pairs × 6nk ÷ peak), interpolated in pairs reaching the rank. Distinct experts come from the same routing as the bound. Fused shared experts are added at bytes ÷ read.
-- **Attention**: speed of light = max(batch × ctx × KV bytes ÷ read, batch × rows × ctx × q heads × FLOPs per head-token ÷ BF16 peak), interpolated in batch × ctx at the nearest rows-per-request. Sparse top-k groups are looked up at their span. A BF16-cache table is scaled for an FP8 cache.
+- **Attention**: speed of light = max(batch × ctx × KV bytes ÷ read, batch × rows × ctx × q heads × FLOPs per head-token ÷ BF16 peak). A fixed per-call time t0 is taken off first (per table: the median over batches of the intercept through each batch's two shortest contexts, at most 0.92× the fastest point), utilisation is interpolated on the rest in batch × ctx at the nearest rows-per-request, and t0 is added back. Sparse top-k groups are looked up at their span. A BF16-cache table is scaled for an FP8 cache.
 
 Sources are reported as `moe_ms_by_source` / `attn_ms_by_source`. Tables apply to decode only. Name the family of the kernel the engine actually runs; a table from a reference implementation (`moe_torch`, `attn_sdpa`) describes that implementation.
 
