@@ -1,6 +1,7 @@
 {
   "model": "glm53",
   "label": "GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: unprofiled engine step rate",
+  "stack": {"engine": "vLLM", "version": "0.33"},
   "measured_basis": "engine steps/s, unprofiled",
   "layout": {
     "tp": 8,

@@ -41,7 +41,7 @@ class CaseStudy(unittest.TestCase):
             # The fused W_UK / W_UV kernels are GEMMs and the new top-k is attention, so no class grows.
             for k in FOUR:
                 self.assertLess(tuned[k]["measured_to_model"], stock[k]["measured_to_model"], (batch, k))
-            self.assertFalse(tuned["other"]["flag"])
+            self.assertNotIn("BELOW_ESTIMATE", tuned["other"]["flag"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -368,6 +368,49 @@ class KernelEstimate(unittest.TestCase):
             self.assertLess(g["measured_to_model"], 0.9)
 
 
+class CountDriftAndStack(unittest.TestCase):
+    """COUNT_DRIFT on call counts, and the note for a case run on another stack than the model's counts."""
+
+    @staticmethod
+    def case(name):
+        return json.loads((ROOT / "examples" / name).read_text(encoding="utf-8"))
+
+    def by_class(self, r):
+        return {x["class"]: x for x in r["classes"]}
+
+    def test_census_flags_the_classes_whose_calls_miss(self):
+        r = core.check_case(self.case("validation/glm53-hot8k-b1-census.json"), core.load_device("mi308x"))
+        c = self.by_class(r)
+        self.assertEqual((c["attention"]["model_calls"], round(c["attention"]["measured_calls"])), (219, 265))
+        self.assertIn("COUNT_DRIFT", c["attention"]["flag"])
+        self.assertIn("COUNT_DRIFT", c["draft"]["flag"])  # 239 against 216: 10.6%
+        self.assertEqual(c["gemm"]["flag"], "BELOW_ESTIMATE")  # 514 against 514
+        self.assertEqual(c["comm"]["flag"], "")  # 158 against 156
+        self.assertEqual(r["notes"], [])  # vLLM 0.33 on mi308x, as calibrated
+
+    def test_no_drift_without_measured_calls(self):
+        r = core.check_case(self.case("validation/dsv41-8k-b8-bf16attn.json"), core.load_device("mi308x"))
+        self.assertFalse(any("COUNT_DRIFT" in x["flag"] for x in r["classes"]))
+
+    def test_note_for_another_engine_version_or_device(self):
+        case = self.case("validation/glm53-hot8k-b1-census.json")
+        case["stack"] = {"engine": "vLLM", "version": "0.34"}
+        notes = core.check_case(case, core.load_device("mi308x"))["notes"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("vLLM 0.33 on mi308x", notes[0])
+        self.assertIn("vLLM 0.34 on mi308x", notes[0])
+        qwen = self.case("validation/qwen3-4b-a30-decode-b1.json")
+        self.assertEqual(core.check_case(qwen, core.load_device("a30"))["notes"], [])
+        self.assertIn("on mi308x", core.check_case(qwen, core.load_device("mi308x"))["notes"][0])
+
+    def test_scenario_calibrated_on_replaces_the_models(self):
+        m = sf.Model("glm53", "rocm_tuned")
+        self.assertNotIn("version", m.spec["calibrated_on"])
+        self.assertEqual(sf.Model("glm53", "rocm_stock").spec["calibrated_on"]["version"], "0.33")
+        tuned = self.case("case-study/glm53-mi308x-tuned-b1.json")
+        self.assertEqual(core.check_case(tuned, core.load_device("mi308x"))["notes"], [])
+
+
 class Prefill(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

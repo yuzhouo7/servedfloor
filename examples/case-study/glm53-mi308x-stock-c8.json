@@ -3,6 +3,7 @@
  "scenario": "rocm_stock",
  "device": "mi308x",
  "label": "GLM-5.3 TP8 MTP5 on MI308X, 8K random prompts, B8, stock vLLM 0.34 ROCm (AITER defaults): kernel classes from a 103-step profiled window",
+ "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release, stock (AITER defaults)"},
  "measured_basis": "client chunk gap p50, unprofiled; classes: profiled kernel durations (comm and draft left out)",
  "layout": {
   "tp": 8,

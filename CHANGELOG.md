@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [Unreleased]
+
+No estimate moves: the throughput backtest (median 3.3%, max 14.9%) and every validation ratio are unchanged. What changes is what `check` and `validate` say about them.
+
+### Added
+
+- `COUNT_DRIFT` flag in `check` / `validate`: measured calls per step more than 10% from the model's. The output now explains each flag it uses. On the bundled cases it marks GLM-5.3 B1 attention (265 calls against 219: the census books 46 index-metadata kernels a step, 0.25 ms, as attention and the model has no kernel for them) and draft (239 against 216), A30 B8 / B16 small kernels (331 / 367 against 295) and A30 B16 attention (36 against 72), and every case-study case: on vLLM 0.34 the stock stack already launches two MoE kernels a layer where the 0.33 counts declare one (150 / 300 calls at B1 / B8 against 75) and 645 small kernels at B1 against 849, and the tuned stack moves GEMM counts as well. These rows were in the tables before, without a mark; the case study's conclusions rest on measured ÷ estimate per class moving between two runs and stand.
+- `[calibrated_on]` in the model TOML (`engine`, `version`, `device`, `trace`) and `stack` in a validation case (`engine`, `version`, `build`): `check` and `validate` note a case run on another engine version or device than the model's kernel counts came from. A scenario that re-declares counts can carry its own. Bundled: `glm53` vLLM 0.33 on `mi308x` (`rocm_tuned`: an earlier tuned build, version not recorded), `dsv41` vLLM 0.34 on `mi308x`, `qwen3-4b` vLLM 0.16 on `a30`. Of the bundled step cases only `glm53-cold8k-prefill` (vLLM 0.34) gets a note.
+- [validation.md](docs/validation.md): which inputs each group of rows is not independent of.
+
+### Changed
+
+- `check` / `validate` JSON: a class row's `flag` is now space-separated tags (`"BELOW_ESTIMATE COUNT_DRIFT"`); `BELOW_ESTIMATE` no longer carries its explanation inline. Results carry `notes`.
+- README: the throughput backtest line names what limits it (one device family, 38 of 40 cells one model, ratios from the same stack, the band set from these cells), the decode-calibrated (19%) and uncalibrated (9–75% high) errors, ratios carried to a differently tuned stack (21–29% low), and that no cell was predicted before it was measured. The case-study link said the tuned estimate was 33% high; it is 24% (B1) / 21% (B8) since 0.3.0.
+
+Considered and left out: adding the 46 index-metadata kernels to the GLM-5.3 spec (moves every GLM estimate and the backtest; a separate change with its own before/after); error bars on the estimate from `selfcheck` leave-one-out errors (those are per-kernel micro-benchmark errors; the step misses by class ratios of 0.77–2.56, so the bars would be narrower than the error they claim to bound); a `census` command that writes `[kernels]` counts from a trace (first see how far counts drift on a predicted case); splitting `core.py` (no user-facing gain, and `throughput.py` and the tests import its names).
+
 ## [0.3.0] - 2026-12-09
 
 Estimates move in this release; compare numbers with 0.2.x only after reading "Changed". The throughput backtest median goes from 3.6% to 3.3% (max 14.9% unchanged, 40/40 cells inside ±15%), and GLM-5.3 decode kernel estimates fall 4–7%.

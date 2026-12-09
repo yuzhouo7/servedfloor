@@ -2,6 +2,7 @@
   "model": "qwen3-4b",
   "device": "a30",
   "label": "Qwen3-4B BF16 TP1, vLLM 0.16 on one NVIDIA A30 (shared GPU, idle co-resident service), B4, shared 2,000-token prefix, ctx ~2441: unprofiled engine step rate",
+  "stack": {"engine": "vLLM", "version": "0.16"},
   "measured_basis": "engine steps/s, unprofiled",
   "layout": {
     "tp": 1,

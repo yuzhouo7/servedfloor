@@ -3,6 +3,7 @@
   "device": "a30",
   "kind": "prefill",
   "label": "Qwen3-4B BF16 TP1, vLLM 0.16 on one NVIDIA A30, cold 8192-token prompt: client time to first token",
+  "stack": {"engine": "vLLM", "version": "0.16"},
   "measured_basis": "client TTFT, unprofiled",
   "layout": {
     "tp": 1,

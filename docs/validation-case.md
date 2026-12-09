@@ -10,6 +10,7 @@ A validation case is one JSON file describing one measured decode step. [`exampl
 | `scenario` | Optional scenario of that model (served formats, GEMM families, and for a model whose measured path differs, kernel folding and the target all-reduce count: see [model-spec.md](model-spec.md#tables)). Pick the scenario that matches the engine path the measurement came from. |
 | `device` | Optional device profile (bundled name or path) for `servedfloor validate`; a case without it uses the command's `--device` (default `mi308x`). `check` always uses its own `--device`. |
 | `label` | Free text printed with the result. |
+| `stack` | Optional `engine`, `version` and free-text `build` the measurement ran on, e.g. `{"engine": "vLLM", "version": "0.34", "build": "pre-release"}`. `check` and `validate` print a note when the engine, version or device differs from the model's `[calibrated_on]` ([model-spec.md](model-spec.md)). |
 | `measured_basis` | Optional short text naming how the measurement was taken (for example `engine steps/s, unprofiled`); `servedfloor validate` prints it. |
 | `layout` | `tp`, `ep`, `batch`, `rows` (token rows verified per request in the target pass, 1 + drafts), `ctx`; optional `yield` (output tokens per request per step) and `kv_per` (`row` / `request`). |
 | `routing` | Optional measured routing: `touch_pairs` (distinct expert-layer pairs over the target pass), `draft_touch_pairs`, or `rank_touch` (busiest rank's distinct experts per layer). Without it routing is uniform, which overstates expert bytes for real, concentrated routing. |
@@ -17,10 +18,11 @@ A validation case is one JSON file describing one measured decode step. [`exampl
 | `class_map` | Your profiler's class name → servedfloor class (`gemm`, `moe`, `attention`, `comm`, `other`, `draft`). Unmapped names are used as given. |
 | `measured_classes` | List of parts (e.g. target graph, outside graphs, draft graphs), each with `ms` and optional `calls` per class for one step. Parts are summed. |
 
-Output per class: model calls, measured calls, estimated ms, measured ms, measured-to-model ratio, and a flag:
+Output per class: model calls, measured calls, estimated ms, measured ms, measured-to-model ratio, and flags (space-separated; the output explains each one it uses):
 
 - `BELOW_ESTIMATE`: measured below 90% of the kernel-level estimate. The byte count, the routing or the ceiling is overstated for that class; do not rely on the estimate for it until resolved.
 - `NOT_MODELLED`: measured time in a class the model has no kernels for (for example small kernels when the spec has no `[kernels]` counts).
+- `COUNT_DRIFT`: measured calls per step differ from the model's by more than 10%. The declared kernel structure (fusions, kernels per layer, or which class a kernel is counted in) does not match the measurement, so the class's estimate prices a different set of kernels. Typical causes: another engine version or build, a batch size that changes the kernel choice, a kernel the census books in another class. Not raised when the measurement has no call counts.
 
 Matching call counts check the model's kernel structure (fusions, kernels per tensor, per-layer counts) independently of timing. Classes whose counts or per-call times were calibrated from the same measurement are not independent evidence.
 

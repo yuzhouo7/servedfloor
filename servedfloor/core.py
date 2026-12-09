@@ -891,6 +891,8 @@ class Model:
                 for table in ("gemm", "gemm_overrides", "fold", "parallel", "kernels", "activations", "sampling"):
                     if table in sc:
                         self.spec[table] = dict(self.spec.get(table, {})) | sc[table]
+                if "calibrated_on" in sc:  # a scenario that re-declares counts names its own source, whole
+                    self.spec["calibrated_on"] = dict(sc["calibrated_on"])
                 if "kv_groups" in sc:
                     self.spec["kv_groups"] = list(sc["kv_groups"])
                 if "bmm_ops" in sc:
@@ -1700,6 +1702,46 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     }
 
 
+COUNT_DRIFT = 0.10  # measured calls per step this far from the model's: the declared kernel structure is off
+
+
+def _row_flags(est_ms: float, meas_ms: float, model_calls: float, meas_calls: float) -> str:
+    flags = []
+    if est_ms and meas_ms and meas_ms < 0.9 * est_ms:
+        flags.append("BELOW_ESTIMATE")
+    elif meas_ms and not est_ms:
+        flags.append("NOT_MODELLED")
+    if model_calls and meas_calls and abs(meas_calls / model_calls - 1) > COUNT_DRIFT:
+        flags.append("COUNT_DRIFT")
+    return " ".join(flags)
+
+
+FLAG_MEANING = {
+    "BELOW_ESTIMATE": "measured below 90% of the estimate: bytes, routing or ceiling overstated for that class",
+    "NOT_MODELLED": "measured time in a class the model has no kernels for",
+    "COUNT_DRIFT": f"measured calls per step differ from the model's by more than {COUNT_DRIFT:.0%}: the declared "
+                   "kernel structure (fusions, kernels per layer, which class a kernel lands in) does not match this "
+                   "measurement",
+}
+
+
+def stack_notes(m: "Model", case: dict, device: dict) -> list[str]:
+    """Where the case's engine or device differs from the stack the model's kernel counts were calibrated on."""
+    cal, stack = m.spec.get("calibrated_on") or {}, case.get("stack") or {}
+    if not cal:
+        return []
+    notes = []
+    ran = dict(stack, device=device.get("name"))
+    diff = [k for k in ("engine", "version", "device")
+            if cal.get(k) and ran.get(k) and str(cal[k]).lower() != str(ran[k]).lower()]
+    if diff:
+        def show(d):
+            return " ".join(str(d[k]) for k in ("engine", "version") if d.get(k)) + (f" on {d['device']}" if d.get("device") else "")
+        notes.append(f"kernel counts of {Path(m.path).stem}{' (' + m.scenario + ')' if m.scenario else ''} were calibrated "
+                     f"on {show(cal)}; this case ran {show(ran)}: read call counts and the small-kernel class with care")
+    return notes
+
+
 def check_case(case: dict, device: dict) -> dict:
     """Compare the roofline bound and kernel-level estimate with a measured case (per-class kernel time of one step;
     docs/validation-case.md)."""
@@ -1721,7 +1763,7 @@ def check_case(case: dict, device: dict) -> dict:
                 "classes": [{"class": k, "model_calls": 0.0, "measured_calls": 0.0, "kernel_est_ms": round(v, 2),
                              "measured_ms": 0.0, "measured_to_model": None, "flag": ""}
                             for k, v in sorted(cls.items())],
-                "kernel_est": run}
+                "notes": stack_notes(m, case, device), "kernel_est": run}
     route = case.get("routing", {})
     res = decode_step(m, device, tp=lay["tp"], ep=lay["ep"], batch=lay["batch"], ctx=lay["ctx"], rows=lay["rows"],
                       yield_=lay.get("yield"), touch_pairs=route.get("touch_pairs"),
@@ -1742,15 +1784,13 @@ def check_case(case: dict, device: dict) -> dict:
         rows_out.append({"class": c, "model_calls": f["calls"], "measured_calls": round(mm["calls"], 1),
                          "kernel_est_ms": f["ms"], "measured_ms": round(mm["ms"], 4),
                          "measured_to_model": round(mm["ms"] / f["ms"], 2) if f["ms"] else None,
-                         "flag": ("BELOW_ESTIMATE: bytes, routing or ceiling overstated" if f["ms"] and mm["ms"]
-                                  and mm["ms"] < 0.9 * f["ms"] else "NOT_MODELLED" if mm["ms"] and not f["ms"]
-                                  else "")})
+                         "flag": _row_flags(f["ms"], mm["ms"], f["calls"], mm["calls"])})
     step = case.get("measured_step_ms")
     return {"label": case.get("label"), "roofline_ms": res["roofline_ms"], "kernel_est_ms": st["kernel_est_ms"],
             "measured_step_ms": step, "measured_kernel_ms": round(sum(x["measured_ms"] for x in rows_out), 4),
             "measured_to_model": round(step / st["kernel_est_ms"], 2) if step else None,
             "roofline_gap": round(step / res["roofline_ms"], 2) if step else None,
-            "classes": rows_out, "kernel_est": st}
+            "classes": rows_out, "notes": stack_notes(m, case, device), "kernel_est": st}
 
 
 # ------------------------------------------------------------------------------------------------ validate
@@ -1803,7 +1843,7 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
             "batch": None if prefill else lay["batch"], "ctx": lay["cached"] + lay["new"] if prefill else lay["ctx"],
             "basis": case.get("measured_basis"), "roofline_ms": r["roofline_ms"], "kernel_est_ms": r["kernel_est_ms"],
             "measured_ms": meas, "measured_to_model": r["measured_to_model"],
-            "roofline_gap": r["roofline_gap"], "label": case.get("label")})
+            "roofline_gap": r["roofline_gap"], "label": case.get("label"), "notes": r["notes"]})
         if not prefill and case.get("measured_classes"):
             classes += [{"case": path.stem} | x for x in r["classes"]
                         if x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]]
@@ -1815,6 +1855,13 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
         out["throughput"] = tput
         out["throughput_summary"] = tp_mod.throughput_summary(tput)
     return out
+
+
+def _print_flag_legend(flags) -> None:
+    seen = {t for f in flags for t in f.split()}
+    for t in FLAG_MEANING:
+        if t in seen:
+            print(f"  {t}: {FLAG_MEANING[t]}")
 
 
 def _print_validate(res: dict) -> None:
@@ -1838,7 +1885,13 @@ def _print_validate(res: dict) -> None:
         for x in res["classes"]:
             ratio = "-" if x["measured_to_model"] is None else f"{x['measured_to_model']:.2f}"
             print(f"{x['case']:<26} {x['class']:<10} {x['model_calls']:>11.0f} {x['measured_calls']:>10.0f} "
-                  f"{x['kernel_est_ms']:>8.2f} {x['measured_ms']:>8.2f} {ratio:>10}  {x['flag'].split(':')[0]}")
+                  f"{x['kernel_est_ms']:>8.2f} {x['measured_ms']:>8.2f} {ratio:>10}  {x['flag']}")
+        _print_flag_legend(x["flag"] for x in res["classes"])
+    notes = [(r["case"], n) for r in res["cases"] for n in r.get("notes", [])]
+    if notes:
+        print("\nstack: cases run on another engine or device than the model's kernel counts were calibrated on")
+        for case, n in notes:
+            print(f"  {case}: {n}")
     if res.get("throughput"):
         from . import throughput as tp_mod
         tp_mod.print_throughput_validation(res["throughput"])
@@ -2219,6 +2272,9 @@ def _run(a: argparse.Namespace) -> int:
                     continue
                 print(f"  {x['class']:<10} {x['model_calls']:>11.0f} {x['measured_calls']:>10.0f} {x['kernel_est_ms']:>9.2f} "
                       f"{x['measured_ms']:>8.2f} {_f2(x['measured_to_model']):>10}  {x['flag']}")
+            _print_flag_legend(x["flag"] for x in r["classes"])
+            for n in r.get("notes", []):
+                print(f"  note: {n}")
         if a.json:
             a.json.write_text(json.dumps(allres, indent=2) + "\n", encoding="utf-8")
     elif a.cmd == "validate":

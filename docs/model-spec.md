@@ -50,6 +50,7 @@ Sources: `--hf REPO --revision SHA` (reads only each shard's header), `--weights
 | `[kernels]` | `moe_per_layer` (1), `moe_includes` (roles inside the MoE kernel, e.g. a fused shared expert), `small_per_layer`, `small_per_draft_layer`, `small_per_step` (quant, norm, TopK, copies; `kernel_min_us` each). Take counts from a kernel census of a real step, or leave them out. Host floor per decode step, in `other`: `graphs_per_step` × `graph_launch_us` + `host_bubble_ms` (not added to a step that carries a prefill chunk, which runs eagerly). |
 | `[activations]` | `bytes_per_token_layer` (and `draft_bytes_per_token_layer`): activation traffic of the small kernels, a floor at the read bandwidth; matters at large batch and in prefill. |
 | `[sampling]` | Sampling outside the decode graph: `vocab_size`, `kernels`, `dtype_bytes`, `per_draft_pass`; or a measured `us_each`. Charged to `other`. |
+| `[calibrated_on]` | Where the declared `[kernels]` counts come from: `engine`, `version`, `device` (a device profile `name`) and free-text `trace`. `check` and `validate` print a note for a case whose `stack` or device differs. A scenario that re-declares counts may carry its own `[scenarios.<name>.calibrated_on]`, which replaces the model's whole. |
 | `moe_family` in `[kernels]` | Family in the device's `moe_table` for the routed-expert layer (e.g. `moe_aiter_fp8`); ignored without a table. Rows are keyed by experts, top-k, n and k. |
 | `kernels` in `[[kv_groups]]` | Attention kernels per layer for that group (e.g. 2 for MLA main + reduce). |
 
