@@ -1664,11 +1664,24 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
 
     `device` is the default; a case that names its own `"device"` (bundled name or path) is run on that device.
     """
-    rows, classes, loaded, tput = [], [], {}, []
+    rows, classes, loaded, tput, skipped = [], [], {}, [], []
     cases = {}
     for path in sorted(paths):
         _need_file(path, "validation case")
-        cases[path] = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise ServedfloorError(f"{path.name}: not readable JSON ({e})") from None
+        # A cases directory can also hold other JSON (saved results, receipts): skip it, and say so.
+        if not isinstance(data, dict):
+            skipped.append({"file": path.name, "reason": f"a JSON {type(data).__name__}, not a case object"})
+        elif data.get("kind") != "throughput" and not (isinstance(data.get("model"), str)
+                                                       and isinstance(data.get("layout"), dict)):
+            skipped.append({"file": path.name, "reason": "no 'model' and 'layout'"})
+        else:
+            cases[path] = data
+    if not cases:
+        raise ServedfloorError(f"no validation cases among {len(paths)} JSON file(s)")
     siblings = {p.stem: c for p, c in cases.items()}
     for path, case in cases.items():
         dname = case.get("device")
@@ -1695,6 +1708,8 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
             classes += [{"case": path.stem} | x for x in r["classes"]
                         if x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]]
     out = {"device": device["name"], "devices": sorted({r["device"] for r in rows}), "cases": rows, "classes": classes}
+    if skipped:
+        out["skipped"] = skipped
     if tput:
         from . import throughput as tp_mod
         out["throughput"] = tput
@@ -1727,6 +1742,8 @@ def _print_validate(res: dict) -> None:
     if res.get("throughput"):
         from . import throughput as tp_mod
         tp_mod.print_throughput_validation(res["throughput"])
+    for x in res.get("skipped", []):
+        print(f"skipped {x['file']}: {x['reason']}")
 
 
 # ------------------------------------------------------------------------------------------------ kernel tag

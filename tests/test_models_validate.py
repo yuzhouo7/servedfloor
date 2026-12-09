@@ -102,6 +102,26 @@ class Validate(unittest.TestCase):
         self.assertEqual(len(self.res["throughput"]), 9)
         self.assertEqual(self.res["devices"], ["a30", "mi308x"])
 
+    def test_other_json_in_the_directory_is_skipped_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "case.json").write_text((CASES / "glm53-cold8k-prefill.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (d / "results.json").write_text("[1, 2]", encoding="utf-8")
+            (d / "receipt.json").write_text('{"ok": true}', encoding="utf-8")
+            res = sf.validate_cases(sorted(d.glob("*.json")), DEVICE)
+            self.assertEqual([r["case"] for r in res["cases"]], ["case"])
+            self.assertEqual([x["file"] for x in res["skipped"]], ["receipt.json", "results.json"])
+            rc, out = run_cli("validate", "--cases", str(d))
+            self.assertEqual(rc, 0)
+            self.assertIn("skipped results.json: a JSON list, not a case object", out)
+            (d / "broken.json").write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(sf.ServedfloorError, "broken.json: not readable JSON"):
+                sf.validate_cases(sorted(d.glob("*.json")), DEVICE)
+            for f in ("case.json", "broken.json"):
+                (d / f).unlink()
+            with self.assertRaisesRegex(sf.ServedfloorError, "no validation cases among 2"):
+                sf.validate_cases(sorted(d.glob("*.json")), DEVICE)
+
     def test_case_names_its_own_device(self):
         by = {r["case"]: r["device"] for r in self.res["cases"]}
         self.assertEqual(by["glm53-hot8k-b1-stepfit"], "mi308x")  # no "device" key: the default

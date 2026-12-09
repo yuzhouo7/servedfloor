@@ -55,4 +55,4 @@ Output: achieved GB/s and TFLOP/s, their share of the device's measured read ban
 
 ## Many cases at once (`servedfloor validate`)
 
-`servedfloor validate [--cases DIR] [--device D] [--json PATH]` runs every `*.json` validation case in a directory (default: [`examples/validation/`](../examples/validation/) of a clone) and prints one row per case (device, roofline, kernel est, measured, measured-to-model ratio, roofline gap) plus a per-class table for decode cases with `measured_classes`. See [validation.md](validation.md).
+`servedfloor validate [--cases DIR] [--device D] [--json PATH]` runs every `*.json` validation case in a directory (default: [`examples/validation/`](../examples/validation/) of a clone) and prints one row per case (device, roofline, kernel est, measured, measured-to-model ratio, roofline gap) plus a per-class table for decode cases with `measured_classes`. Other JSON in the directory (a saved result list, a receipt) is skipped and named at the end; a file that is not valid JSON is an error. See [validation.md](validation.md).
