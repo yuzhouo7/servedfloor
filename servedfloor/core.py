@@ -164,11 +164,14 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
         for r in extra_rows:
             if r.get("type") == "gemm" and r.get("us", 0) > 0:
                 extra_gemm[(r["family"], int(r["m"]), int(r["n"]), int(r["k"]))] = float(r["us"])
+    repeats: dict[tuple[str, int, int, int], list[float]] = defaultdict(list)
     for r in gemm:
         if r.get("us", 0) > 0:
             key = (r["family"], int(r["m"]), int(r["n"]), int(r["k"]))
             if key not in extra_gemm:
-                out["gemm_table"].setdefault(r["family"], []).append([r["m"], r["n"], r["k"], r["us"]])
+                repeats[key].append(float(r["us"]))
+    for (fam, m, n, k), us in repeats.items():  # a shape measured more than once: its median
+        out["gemm_table"].setdefault(fam, []).append([m, n, k, statistics.median(us)])
     for (fam, m, n, k), us in extra_gemm.items():
         out["gemm_table"].setdefault(fam, []).append([m, n, k, us])
     for fam in out["gemm_table"]:
@@ -351,8 +354,12 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
     tau = min(r[3] for r in table)
     sol = _gemm_sol_us(device, peak, family, m, n, k, wbytes)
 
-    def shape_points(nn, kk):
-        return sorted((r[0], r[3]) for r in table if r[1] == nn and r[2] == kk)
+    def shape_points(nn, kk):  # one point per M (median of repeats, e.g. in a profile built before 0.3.0)
+        by_m: dict[float, list[float]] = defaultdict(list)
+        for r in table:
+            if r[1] == nn and r[2] == kk:
+                by_m[r[0]].append(r[3])
+        return sorted((mm, statistics.median(v)) for mm, v in by_m.items())
 
     def util_at(nn, kk, mm):
         pts = shape_points(nn, kk)

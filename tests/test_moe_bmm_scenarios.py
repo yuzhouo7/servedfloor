@@ -240,6 +240,18 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
             pred, _ = core.attn_lookup(rows, dev, fam, b, 1, c, qh, kvh, hd, kb, fph)
             self.assertAlmostEqual(pred / want, 1.0, places=3)
 
+    def test_a_gemm_shape_measured_twice_is_one_point(self):
+        with tempfile.TemporaryDirectory() as d:
+            rec = Path(d) / "records.jsonl"
+            rows = [{"type": "hbm", "op": "read", "gib": 1, "gbps": 1000.0}] + [
+                {"type": "gemm", "family": "bf16", "m": m, "n": 1024, "k": 1024, "us": us, "tflops": 1.0}
+                for m, us in ((16, 10.0), (16, 12.0), (16, 14.0), (256, 30.0))]
+            rec.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            dev = core.build_device(rec, None, None, "x")
+            self.assertEqual(dev["gemm_table"]["bf16"], [[16, 1024, 1024, 12.0], [256, 1024, 1024, 30.0]])
+            old = dict(dev, gemm_table={"bf16": [[16, 1024, 1024, 10.0], [16, 1024, 1024, 14.0], [256, 1024, 1024, 30.0]]})
+            self.assertEqual(core.gemm_us(old, "bf16", 16, 1024, 1024, None), (12.0, "measured"))  # a pre-0.3.0 profile
+
     def test_build_device_extra_overrides_gemm_and_dedups_tables(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
