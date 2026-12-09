@@ -43,12 +43,14 @@ num_experts = 256
 top_k = 8
 moe_layers = 1
 
-# MTP: five sequential passes; the first sees the target's verified rows, later passes one row per request.
+# MTP: five sequential passes; the first sees the target's verified rows, later passes one row per request. Each pass
+# drafts one token per request, so its LM head runs over one row per request.
 [draft]
 passes = 5
 first_rows = "target"
 rows = 1
 reread = ["lm_head"]
+logits_rows = "request"
 
 [compute_format]
 expert = "fp8"

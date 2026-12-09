@@ -1116,6 +1116,9 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
 
     d = spec.get("draft")
     draft_rows, draft_pass_bytes = [], []
+    # logits_rows = "request": a draft pass needs logits for one row per request (sequential MTP drafts one token from
+    # the last row), not for every row it runs over (a pass that drafts several tokens at once).
+    draft_logits = batch if (d or {}).get("logits_rows") == "request" else None
     if d:
         passes = int(d["passes"])
         first = rows if d.get("first_rows") == "target" else int(d.get("first_rows", d.get("rows", 1)))
@@ -1136,7 +1139,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
                 x["pass"] = i
             parts["kv:draft"] += kv
             kv_detail += det
-            f, t = _compute_s(model, device, "draft", batch * r, tp, ep)
+            f, t = _compute_s(model, device, "draft", batch * r, tp, ep, logits_rows=draft_logits)
             flops, t_comp, t_attn = flops + f + af, t_comp + t + at, t_attn + at
     if draft_touch_pairs is not None:
         parts["draft:expert"] = model.per_expert_bytes("draft") * draft_touch_pairs / (ep if ep > 1 else tp)
@@ -1168,6 +1171,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
     return {
         "tp": tp, "ep": ep, "batch": batch, "rows": rows, "ctx": ctx, "scenario": model.scenario,
         "draft_rows": draft_rows, "draft_pass_bytes": draft_pass_bytes, "yield": yield_ if yield_ is not None else rows,
+        "logits_rows": [None] + [draft_logits] * len(draft_rows),
         "pass_tokens": [tok_t] + [batch * r for r in draft_rows], "out_tokens": out_tokens,
         "experts_touched_per_layer": None if touched in (None, -1) else round(touched, 2),
         "bytes_per_rank": {k: round(v) for k, v in sorted(parts.items())},
@@ -1275,6 +1279,8 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     if d:
         rest = int(d.get("rows", 1))
         draft_tokens = [m_t] + ([decode_batch * rest] * (int(d["passes"]) - 1) if decode_batch else [])
+        per_req = d.get("logits_rows") == "request"
+        d_logits = [decode_batch + 1 if per_req else logits] + [decode_batch if per_req else None] * (len(draft_tokens) - 1)
         for i, mt in enumerate(draft_tokens):
             pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=mt, touch=None, rank_touch=None, pairs=None,
                              reread=list(d.get("reread", [])))
@@ -1292,7 +1298,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
                 x["pass"] = i
             parts["kv:draft"] += kv
             kv_detail += det
-            f, t = _compute_s(model, device, "draft", mt, tp, ep, logits_rows=logits if i == 0 else None)
+            f, t = _compute_s(model, device, "draft", mt, tp, ep, logits_rows=d_logits[i])
             flops, t_comp, t_attn = flops + f + af, t_comp + t + at, t_attn + at
 
     total = sum(parts.values())
@@ -1314,7 +1320,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
         # Prefill passes are sized by pass_tokens; draft_rows only carries the number of draft passes. kernel_estimate
         # reads its length, and its values only for attention-table lookups, which prefill turns off (tables=False).
         "draft_rows": [1] * len(draft_tokens), "pass_tokens": [m_t] + draft_tokens,
-        "logits_rows": [logits] + ([logits] + [None] * (len(draft_tokens) - 1) if draft_tokens else []),
+        "logits_rows": [logits] + (d_logits if draft_tokens else []),
         "yield": decode_yield if decode_yield is not None else decode_rows,
         "out_tokens": chunk + dec_out, "prefill_tokens": chunk, "decode_out_tokens": dec_out,
         "experts_touched_per_layer": None if touched in (None, -1) else round(touched, 2),

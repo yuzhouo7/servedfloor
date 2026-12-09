@@ -223,6 +223,10 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
         self.assertAlmostEqual(sum(exp), res["bytes_per_rank"]["draft:expert"], delta=5)
         est = core.kernel_estimate(m, dev, res, tp=8, ep=1, batch=8, rows=6)
         self.assertEqual(set(est["moe_ms_by_source"]), {"measured"})  # no pass is averaged off the table
+        lm = [g for g in est["gemm_ops"] if g["section"] == "draft" and g["op"].startswith("lm_head")]
+        self.assertEqual({g["m"] for g in lm}, {8})  # one row per request in every draft pass, the 48-row pass too
+        self.assertEqual(core.decode_step(core.Model("dsv41"), dev, tp=4, ep=4, batch=8, ctx=8192)["logits_rows"],
+                         [None, None])  # DeepSeek's one-pass draft needs logits for all of its rows
 
     def test_attn_lookup_fits_a_fixed_per_call_time(self):
         # A table that is exactly T = 20 us + speed of light / 0.5 is reproduced off its measured range, where a
