@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-10
 
 No estimate moves: the throughput backtest (median 3.3%, max 14.9%) and every validation ratio are unchanged. What changes is what `check` and `validate` say about them.
 
