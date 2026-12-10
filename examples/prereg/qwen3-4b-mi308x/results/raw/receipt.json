@@ -1,0 +1,130 @@
+{
+ "complete": true,
+ "ended": "2026-12-09T15:09:25.740957+00:00",
+ "engine_argv_profiled": [
+  "vllm",
+  "serve",
+  "/app/models/Qwen3-4B",
+  "--served-model-name",
+  "q",
+  "--dtype",
+  "bfloat16",
+  "--tensor-parallel-size",
+  "1",
+  "--max-model-len",
+  "16384",
+  "--max-num-batched-tokens",
+  "8192",
+  "--enable-prefix-caching",
+  "--seed",
+  "17",
+  "--compilation-config",
+  "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\"}",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "8100",
+  "--profiler-config",
+  "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/evidence/traces\", \"torch_profiler_activities\": [\"CUDA\"], \"ignore_frontend\": true, \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"torch_profiler_with_flops\": false, \"torch_profiler_with_memory\": false, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
+ ],
+ "engine_argv_timed": [
+  "vllm",
+  "serve",
+  "/app/models/Qwen3-4B",
+  "--served-model-name",
+  "q",
+  "--dtype",
+  "bfloat16",
+  "--tensor-parallel-size",
+  "1",
+  "--max-model-len",
+  "16384",
+  "--max-num-batched-tokens",
+  "8192",
+  "--enable-prefix-caching",
+  "--seed",
+  "17",
+  "--compilation-config",
+  "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\"}",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "8100"
+ ],
+ "env": {
+  "AITER_ROCM_ARCH": "gfx942;gfx950",
+  "HIP_CLANG_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/lib/llvm/bin",
+  "HIP_DEVICE_LIB_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_core/lib/llvm/amdgcn/bitcode",
+  "HIP_FORCE_DEV_KERNARG": "1",
+  "HIP_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel",
+  "HIP_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7",
+  "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+  "HSA_NO_SCRATCH_RECLAIM": "1",
+  "VLLM_NO_USAGE_STATS": "1"
+ },
+ "idle_after": {
+  "free_frac": [
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976
+  ],
+  "gpus": 8,
+  "ok": true,
+  "t": "2026-12-09T15:09:25.388192+00:00",
+  "tag": "after"
+ },
+ "idle_before": {
+  "free_frac": [
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976
+  ],
+  "gpus": 8,
+  "ok": true,
+  "t": "2026-12-09T15:02:35.291620+00:00",
+  "tag": "before"
+ },
+ "model_gate": {
+  "ok": true,
+  "sha256": {
+   "config.json": "8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+   "model.safetensors.index.json": "6dc0981b8829fead746441f68f38f24c5ca4a3a66351f652c26c6df0efc43ab2"
+  }
+ },
+ "phases": [
+  {
+   "phase": "gate_before",
+   "t": "2026-12-09T15:02:35.647177+00:00"
+  },
+  {
+   "phase": "boot_timed",
+   "t": "2026-12-09T15:05:02.666307+00:00"
+  },
+  {
+   "phase": "decode",
+   "t": "2026-12-09T15:07:22.792059+00:00"
+  },
+  {
+   "phase": "prefill",
+   "t": "2026-12-09T15:07:26.460018+00:00"
+  },
+  {
+   "phase": "profile",
+   "t": "2026-12-09T15:09:22.471546+00:00"
+  }
+ ],
+ "schema": "sf-prereg-qwen3-4b-mi308x/v1",
+ "skipped": [],
+ "started": "2026-12-09T15:02:32.356262+00:00",
+ "verdict": "MEASURED"
+}

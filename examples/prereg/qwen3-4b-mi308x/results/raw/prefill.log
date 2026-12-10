@@ -1,0 +1,7 @@
+{"prompt_tokens": 2048, "wave": 0, "ttft_ms": 137.43901252746582, "usage_ok": true}
+{"prompt_tokens": 2048, "wave": 1, "ttft_ms": 137.37106323242188, "usage_ok": true}
+{"prompt_tokens": 2048, "wave": 2, "ttft_ms": 137.31908798217773, "usage_ok": true}
+{"prompt_tokens": 8192, "wave": 0, "ttft_ms": 1041.6958332061768, "usage_ok": true}
+{"prompt_tokens": 8192, "wave": 1, "ttft_ms": 1041.9890880584717, "usage_ok": true}
+{"prompt_tokens": 8192, "wave": 2, "ttft_ms": 1041.649341583252, "usage_ok": true}
+SUMMARY {"prefill-2048": {"ttft_ms": [137.43901252746582, 137.37106323242188, 137.31908798217773], "waves_failed_gate": 0, "median": 137.37106323242188}, "prefill-8192": {"ttft_ms": [1041.6958332061768, 1041.9890880584717, 1041.649341583252], "waves_failed_gate": 0, "median": 1041.6958332061768}}

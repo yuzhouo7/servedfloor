@@ -1,0 +1,3 @@
+start_profile 200
+stop_profile 200
+{"B": 16, "plen": 2000, "usage_ok": true, "profile_started_s_after_last_first_token": 1.0, "profile_s": 3.0}

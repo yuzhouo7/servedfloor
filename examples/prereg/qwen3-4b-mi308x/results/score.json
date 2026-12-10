@@ -1,0 +1,331 @@
+{
+ "results": {
+  "decode-b1": {
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 5,
+   "gate_fail": [],
+   "step_ms": 4.000829775155718,
+   "steps_ms_all": [
+    4.0006,
+    4.0062,
+    4.0133,
+    3.999,
+    4.0008
+   ],
+   "ctx_mid": 2450,
+   "roofline_ms": 1.707,
+   "kernel_est_ms": 5.282,
+   "ratio": 0.7574460005974475,
+   "above_roofline": true
+  },
+  "decode-b4": {
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 6.180026739463874,
+   "steps_ms_all": [
+    6.1789,
+    6.18,
+    6.1821,
+    6.1813,
+    6.1778
+   ],
+   "ctx_mid": 2435,
+   "roofline_ms": 1.927,
+   "kernel_est_ms": 5.43,
+   "ratio": 1.1381264713561463,
+   "above_roofline": true
+  },
+  "decode-b8": {
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 6.691498254041392,
+   "steps_ms_all": [
+    6.6906,
+    6.6909,
+    6.6915,
+    6.6924,
+    6.6917
+   ],
+   "ctx_mid": 2429,
+   "roofline_ms": 2.221,
+   "kernel_est_ms": 5.78,
+   "ratio": 1.1576986598687529,
+   "above_roofline": true
+  },
+  "decode-b16": {
+   "waves": 5,
+   "waves_ok": 5,
+   "short_window_waves": 0,
+   "gate_fail": [],
+   "step_ms": 7.753820261679405,
+   "steps_ms_all": [
+    7.7413,
+    7.7698,
+    7.7538,
+    7.78,
+    7.7531
+   ],
+   "ctx_mid": 2442,
+   "roofline_ms": 2.808,
+   "kernel_est_ms": 6.381,
+   "ratio": 1.2151418683089492,
+   "above_roofline": true
+  },
+  "prefill-2048": {
+   "waves": 3,
+   "waves_ok": 3,
+   "ttft_ms": 137.37106323242188,
+   "ttft_all": [
+    137.44,
+    137.37,
+    137.32
+   ],
+   "roofline_ms": 79.53,
+   "kernel_est_ms": 160.84,
+   "ratio": 0.8540851979135904,
+   "above_roofline": true
+  },
+  "prefill-8192": {
+   "waves": 3,
+   "waves_ok": 3,
+   "ttft_ms": 1041.6958332061768,
+   "ttft_all": [
+    1041.7,
+    1041.99,
+    1041.65
+   ],
+   "roofline_ms": 391.35,
+   "kernel_est_ms": 888.32,
+   "ratio": 1.1726583136777025,
+   "above_roofline": true
+  }
+ },
+ "profiles": {
+  "decode-b1": {
+   "trace": "rank0.1796828932483111157.pt.trace.json.gz",
+   "steps": 25,
+   "classes": {
+    "gemm": {
+     "calls": 0,
+     "ms": 0.0
+    },
+    "attention": {
+     "calls": 72,
+     "ms": 0.615
+    },
+    "other": {
+     "calls": 341,
+     "ms": 3.559
+    }
+   },
+   "classes_skinny_as_gemm": {
+    "gemm": {
+     "calls": 145,
+     "ms": 2.573
+    },
+    "attention": {
+     "calls": 72,
+     "ms": 0.615
+    },
+    "other": {
+     "calls": 196,
+     "ms": 0.986
+    }
+   },
+   "moved": [
+    {
+     "kernel": "void wvSplitK_hf_sml_<__hip_bfloat16, 64, 2, 16, 8, 2, 1>(int, int, i...",
+     "calls": 145,
+     "ms": 2.573
+    }
+   ]
+  },
+  "decode-b16": {
+   "trace": "rank0.1796828947785967079.pt.trace.json.gz",
+   "steps": 25,
+   "classes": {
+    "gemm": {
+     "calls": 145,
+     "ms": 4.398
+    },
+    "attention": {
+     "calls": 72,
+     "ms": 2.156
+    },
+    "other": {
+     "calls": 196,
+     "ms": 1.174
+    }
+   },
+   "classes_skinny_as_gemm": {
+    "gemm": {
+     "calls": 145,
+     "ms": 4.398
+    },
+    "attention": {
+     "calls": 72,
+     "ms": 2.156
+    },
+    "other": {
+     "calls": 196,
+     "ms": 1.174
+    }
+   },
+   "moved": []
+  }
+ },
+ "claims": [
+  {
+   "claim": "D1",
+   "cell": "decode-b1",
+   "pass_line": "measured_step_ms >= roofline_ms in every cell",
+   "value": "4.001 vs roofline 1.707",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D1",
+   "cell": "decode-b4",
+   "pass_line": "measured_step_ms >= roofline_ms in every cell",
+   "value": "6.180 vs roofline 1.927",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D1",
+   "cell": "decode-b8",
+   "pass_line": "measured_step_ms >= roofline_ms in every cell",
+   "value": "6.691 vs roofline 2.221",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D1",
+   "cell": "decode-b16",
+   "pass_line": "measured_step_ms >= roofline_ms in every cell",
+   "value": "7.754 vs roofline 2.808",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D2",
+   "cell": "decode-b1",
+   "pass_line": "0.90 <= ratio <= 2.40 in every cell",
+   "value": "0.757",
+   "verdict": "MISS"
+  },
+  {
+   "claim": "D2",
+   "cell": "decode-b4",
+   "pass_line": "0.90 <= ratio <= 2.40 in every cell",
+   "value": "1.138",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D2",
+   "cell": "decode-b8",
+   "pass_line": "0.90 <= ratio <= 2.40 in every cell",
+   "value": "1.158",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D2",
+   "cell": "decode-b16",
+   "pass_line": "0.90 <= ratio <= 2.40 in every cell",
+   "value": "1.215",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "D3",
+   "cell": "decode-b1",
+   "pass_line": "gemm measured_ms / kernel_est_ms <= 1.00",
+   "value": "0.000",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "0.581",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "D3",
+   "cell": "decode-b16",
+   "pass_line": "gemm measured_ms / kernel_est_ms <= 1.00",
+   "value": "0.973",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "0.973",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "D4",
+   "cell": "decode-b1",
+   "pass_line": "other measured_ms / kernel_est_ms >= 1.50",
+   "value": "5.196",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "1.439",
+   "verdict_skinny_as_gemm": "MISS"
+  },
+  {
+   "claim": "D4",
+   "cell": "decode-b16",
+   "pass_line": "other measured_ms / kernel_est_ms >= 1.50",
+   "value": "1.714",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "1.714",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "D5",
+   "cell": "decode-b1",
+   "pass_line": "gemm measured calls within 10% of 145 (no COUNT_DRIFT)",
+   "value": "0 calls",
+   "verdict": "MISS",
+   "value_skinny_as_gemm": "145 calls",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "D5",
+   "cell": "decode-b16",
+   "pass_line": "gemm measured calls within 10% of 145 (no COUNT_DRIFT)",
+   "value": "145 calls",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "145 calls",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "D6",
+   "cell": "decode-b1",
+   "pass_line": "COUNT_DRIFT on attention or other at B1",
+   "value": "COUNT_DRIFT on ['other'] (attention 72/72, other 341/294.8)",
+   "verdict": "PASS",
+   "value_skinny_as_gemm": "COUNT_DRIFT on ['other'] (attention 72/72, other 196/294.8)",
+   "verdict_skinny_as_gemm": "PASS"
+  },
+  {
+   "claim": "P1",
+   "cell": "prefill-2048",
+   "pass_line": "measured_ttft_ms >= roofline_ms",
+   "value": "137.371 vs roofline 79.530",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "P1",
+   "cell": "prefill-8192",
+   "pass_line": "measured_ttft_ms >= roofline_ms",
+   "value": "1041.696 vs roofline 391.350",
+   "verdict": "PASS"
+  },
+  {
+   "claim": "P2",
+   "cell": "prefill-2048",
+   "pass_line": "0.90 <= ratio <= 2.00",
+   "value": "0.854",
+   "verdict": "MISS"
+  },
+  {
+   "claim": "P2",
+   "cell": "prefill-8192",
+   "pass_line": "0.90 <= ratio <= 2.00",
+   "value": "1.173",
+   "verdict": "PASS"
+  }
+ ]
+}
