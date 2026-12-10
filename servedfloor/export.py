@@ -67,21 +67,48 @@ def extra_records(summary: dict, what: str, *, min_calls: int = 20, ranks: int |
     return out
 
 
+# Fewer steps than this in the profiled window and one partial step moves every per-step count by more than 5%.
+MIN_STEPS = 20
+
+
+def _no_reference(verdict: dict) -> list[str]:
+    """Verdict problems that leave no unprofiled reference (a SLOWDOWN of the window itself does not)."""
+    return [p for p in verdict.get("problems") or [] if not p.startswith("SLOWDOWN")]
+
+
 def validation_case(summary: dict, *, model: str, layout: dict, steps: float | None = None, verdict: dict | None = None,
                     step_ms: float | None = None, label: str = "", device: str | None = None,
-                    scenario: str | None = None) -> dict:
-    """A decode validation case for `servedfloor check`: kernel time per class per step, unprofiled step time."""
+                    scenario: str | None = None, stack: dict | None = None,
+                    warnings: list[str] | None = None) -> dict:
+    """A decode validation case for `servedfloor check`: kernel time per class per step, unprofiled step time.
+    Doubts about the step count are appended to ``warnings``."""
     rows = _ranks(summary)
+    warn = warnings if warnings is not None else []
     if steps is None and verdict is not None:
         during = (verdict.get("windows") or {}).get("during") or {}
         if during.get("steps_per_s") is not None:
-            steps = during["steps_per_s"] * (during["t1"] - during["t0"])
+            window_s = during["t1"] - during["t0"]
+            steps = during["steps_per_s"] * window_s
+            spans = [r["span_ms"] / 1000.0 for r in rows if r.get("span_ms")]
+            if spans:
+                span = statistics.median(spans)
+                if abs(span - window_s) > 0.2 * window_s:
+                    warn.append(f"the trace spans {span:.1f} s (median over ranks) but the judged window t0..t1 is "
+                                f"{window_s:.1f} s: steps = window step rate x t0..t1 only holds when t0..t1 is the "
+                                "collection period; pass --steps")
     if not steps or steps <= 0:
         raise core.ServedfloorError("number of steps in the profiled window unknown: pass --steps or a --window verdict with a step rate")
+    if steps < MIN_STEPS:
+        warn.append(f"{steps:.1f} steps in the profiled window: one partial step moves every per-step count by "
+                    f"{100 / steps:.0f}% (COUNT_DRIFT flags at 10%); profile longer or pass an exact --steps")
     basis = "caller-supplied step time"
     if step_ms is None:
         if verdict is None or verdict.get("unprofiled_step_ms") is None:
             raise core.ServedfloorError("unprofiled step time unknown: pass --step-ms or a --window verdict with both neighbour windows")
+        bad = _no_reference(verdict)
+        if bad:
+            raise core.ServedfloorError("the window verdict has no unprofiled reference (" + "; ".join(bad) +
+                                        "): its step time is not a measurement; re-measure, or pass --step-ms")
         step_ms = verdict["unprofiled_step_ms"]
         basis = "engine iterations/s in the unprofiled windows before and after the profiled one"
     classes = summary.get("classes") or list(rows[0]["class_ms"])
@@ -93,6 +120,8 @@ def validation_case(summary: dict, *, model: str, layout: dict, steps: float | N
         case["scenario"] = scenario
     if device:
         case["device"] = device
+    if stack:
+        case["stack"] = stack
     case.update({
         "label": label or f"servedfloor export from {summary.get('trace_dir') or 'trace'}",
         "measured_basis": f"step: {basis}; classes: profiled kernel durations, collective waits removed",
@@ -123,8 +152,17 @@ def run(a) -> int:
     else:
         verdict = _load(a.window, "window verdict") if a.window else None
         layout = {"tp": a.tp, "ep": a.ep, "batch": a.batch, "rows": a.rows, "ctx": a.ctx}
+        core.Model(a.model, a.scenario)  # refuse an unknown model or scenario here, not in `check`
+        stack = {k: v for k, v in (("engine", a.engine), ("version", a.engine_version), ("build", a.build)) if v}
+        warnings: list[str] = []
         case = validation_case(summary, model=a.model, layout=layout, steps=a.steps, verdict=verdict,
-                               step_ms=a.step_ms, label=a.label, device=a.device, scenario=a.scenario)
+                               step_ms=a.step_ms, label=a.label, device=a.device, scenario=a.scenario,
+                               stack=stack or None, warnings=warnings)
+        for w in warnings:
+            print(f"warning: {w}", file=sys.stderr)
+        if not stack:
+            print("note: no --engine / --engine-version: `check` cannot say whether the model's kernel counts "
+                  "were calibrated on this engine", file=sys.stderr)
         text = json.dumps(case, indent=1) + "\n"
     if a.out:
         a.out.write_text(text, encoding="utf-8")

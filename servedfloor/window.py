@@ -12,7 +12,7 @@ because with speculative decoding the tokens per step drift between adjacent win
 ``--t0/--t1`` bound the profiled window; ``--guard-t0`` is when the start-profile request was sent and
 ``--guard-t1`` when the stop-profile request returned, so that the profiler's own start-up and flush are never
 part of a neighbour window.  A window that is not usable still has valid kernel durations; its wall and step
-time are not.  Either way the verdict carries the unprofiled step time of the neighbours.
+time are not.  Whenever both neighbours have a step rate the verdict carries their unprofiled step time.
 
 The default metric names are vLLM's.  Stdlib only, so it runs wherever the engine does.
 """
@@ -80,10 +80,21 @@ def _rate(samples: list[dict], t0: float, t1: float, key: str) -> float | None:
     return (inside[-1][key] - inside[0][key]) / (inside[-1]["t"] - inside[0]["t"])
 
 
+def _covered_s(samples: list[dict], t0: float, t1: float, key: str = "steps") -> float:
+    inside = [s["t"] for s in samples if t0 <= s["t"] <= t1 and s.get(key) is not None]
+    return inside[-1] - inside[0] if len(inside) >= 2 else 0.0
+
+
+def _period(samples: list[dict]) -> float:
+    ts = sorted(s["t"] for s in samples)
+    gaps = sorted(b - a for a, b in zip(ts, ts[1:]) if b > a)
+    return gaps[len(gaps) // 2] if gaps else 0.0
+
+
 def window(samples: list[dict], t0: float, t1: float) -> dict:
     steps, toks = _rate(samples, t0, t1, "steps"), _rate(samples, t0, t1, "gen_tokens")
     running = [s["running"] for s in samples if t0 <= s["t"] <= t1 and s.get("running") is not None]
-    return {"t0": t0, "t1": t1, "steps_per_s": steps, "gen_tok_per_s": toks,
+    return {"t0": t0, "t1": t1, "covered_s": _covered_s(samples, t0, t1), "steps_per_s": steps, "gen_tok_per_s": toks,
             "tok_per_step": toks / steps if steps and toks is not None else None,
             "running_min": min(running) if running else None,
             "running_mean": sum(running) / len(running) if running else None}
@@ -105,7 +116,13 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
     ratio, neighbour_ratio, unprofiled_step_ms = None, None, None
     side_ratios = {"before": None, "after": None}
     problems = []
-    if any(v is None or not math.isfinite(v) or v <= 0 for v in (before, after)):
+    # a neighbour must be sampled over (nearly) its whole length: the first and last samples inside it may each be
+    # up to one sampling period from its ends, and never less than half the window
+    need_s = max(window_s - 2 * _period(samples), 0.5 * window_s)
+    short = [k for k in ("before", "after") if wins[k]["covered_s"] < need_s]
+    if short:
+        problems.append(f"NO_STEP_RATE ({' and '.join(short)} sampled over less than {need_s:.1f} of {window_s:g} s)")
+    elif any(v is None or not math.isfinite(v) or v <= 0 for v in (before, after)):
         problems.append("NO_STEP_RATE")
     else:
         unprofiled_step_ms = 2000.0 / (before + after)
@@ -120,8 +137,11 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
             slowest_relative = min(side_ratios.values())
             if slowest_relative < 1.0 - max_slowdown:
                 problems.append(f"SLOWDOWN {1 - slowest_relative:.1%} > {max_slowdown:.0%}")
-    if any(w["running_min"] is None or w["running_min"] < min_running for w in wins.values()):
-        problems.append("LOAD_NOT_STEADY (a window had fewer running requests than --min-running)")
+    if min_running > 0:
+        if all(w["running_min"] is None for w in wins.values()):
+            problems.append("LOAD_NOT_STEADY (no running-requests metric; pass --min-running 0 for an engine without one)")
+        elif any(w["running_min"] is None or w["running_min"] < min_running for w in wins.values()):
+            problems.append("LOAD_NOT_STEADY (a window had fewer running requests than --min-running)")
     return {"schema": SCHEMA, "windows": wins,
             "steps_ratio_during_over_neighbours": ratio, "steps_ratio_during_over_each": side_ratios,
             "steps_ratio_slower_over_faster_neighbour": neighbour_ratio,
@@ -152,7 +172,7 @@ def run(a) -> int:
         names = {k: getattr(a, f"{k}_metric", None) or v for k, v in VLLM_METRICS.items()}
         n = sample(a.url, a.seconds, a.out, a.period, metrics=names)
         print(f"{n} samples appended to {a.out}")
-        return 0
+        return 0 if n else 1
     verdict = judge(load_samples(a.samples), a.t0, a.t1, a.window_s, a.max_slowdown, a.min_running,
                     guard_t0=a.guard_t0, guard_t1=a.guard_t1)
     print_verdict(verdict)

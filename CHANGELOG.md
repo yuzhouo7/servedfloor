@@ -6,12 +6,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `servedfloor window sample` / `window judge`: sample an engine's `/metrics` and judge a profiled window by engine steps per second against equal-length unprofiled windows before and after the profiler's start and stop calls. The verdict (`servedfloor-window/v1`) names what failed (`SLOWDOWN`, `NEIGHBOURS_DIFFER`, `NO_STEP_RATE`, `LOAD_NOT_STEADY`) and always carries the neighbours' unprofiled step time; exit 1 when the window's wall and step time are not usable. Rule and reasons in [diagnose.md](docs/diagnose.md#5-what-the-profiled-window-cost-window-judge).
+- `servedfloor window sample` / `window judge`: sample an engine's `/metrics` and judge a profiled window by engine steps per second against equal-length unprofiled windows before and after the profiler's start and stop calls. The verdict (`servedfloor-window/v1`) names what failed (`SLOWDOWN`, `NEIGHBOURS_DIFFER`, `NO_STEP_RATE`, `LOAD_NOT_STEADY`) and, whenever both neighbours have a step rate, carries their unprofiled step time. A neighbour whose samples do not cover it has no step rate; an engine without a running-requests metric is judged with `--min-running 0`; exit 1 when the window's wall and step time are not usable. Rule and reasons in [diagnose.md](docs/diagnose.md#5-what-the-profiled-window-cost-window-judge).
 - `servedfloor rocprof`: kernel time and calls by class from rocprofv3 kernel-trace JSON, one file per process (`servedfloor-rocprof/v1`). Collective calls that are a rank waiting for another are counted as one median call and reported separately. `--rules FILE` classifies the kernels of your stack before the built-in classes.
-- `servedfloor export extra` / `export case`: `kernel_min` and `collective` records for `device --extra`, and a validation case for `check`, from a `rocprof` summary and a `window judge` verdict. The case's step time is the neighbours', never the profiled window's. Both were hand-assembled before.
+- `servedfloor export extra` / `export case`: `kernel_min` and `collective` records for `device --extra`, and a validation case for `check`, from a `rocprof` summary and a `window judge` verdict. The case's step time is the neighbours', never the profiled window's; a verdict with no unprofiled reference is refused, `--engine` / `--engine-version` record the stack for `check`'s calibration note, and a window under 20 steps or a trace longer or shorter than the judged window is warned about. Both were hand-assembled before.
 - [diagnose.md](docs/diagnose.md#7-what-was-observed-about-the-profilers): what rocprofv3 and the torch profiler did to a graph-mode engine on MI308X.
 
 Considered and left out: a second, TOML-defined default rule set for `rocprof` (it would disagree with the classes `diagnose` and `check` already use; a rule file adds to them instead); a capture command that starts the engine and the profiler (engine-specific, and nothing here needs it); splitting decode from prefill and target from draft passes in a rocprofv3 trace (`diagnose` does that for Kineto traces; the summary sums the whole trace, so draft-pass kernels land in their own classes, not `draft`).
+
+### Fixed
+
+- The DSV4.1 validation cases' routing note gave an internal run label where a route count would go; it now says only that the routes were recorded at TP8.
 
 ## [0.4.0] - 2026-12-10
 

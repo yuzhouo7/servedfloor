@@ -125,7 +125,7 @@ class Judge(unittest.TestCase):
     def test_no_samples_is_not_usable(self):
         v = window.judge([], 0, 10)
         self.assertFalse(v["usable"])
-        self.assertIn("NO_STEP_RATE", v["problems"])
+        self.assertTrue(any(p.startswith("NO_STEP_RATE") for p in v["problems"]))
         self.assertIsNone(v["unprofiled_step_ms"])
 
     def test_one_good_neighbour_cannot_stand_in_for_a_missing_one(self):
@@ -137,7 +137,7 @@ class Judge(unittest.TestCase):
                 filtered = [dict(row, steps=None) if outside(row) else row for row in samples]
                 v = window.judge(filtered, 30, 40)
                 self.assertFalse(v["usable"])
-                self.assertIn("NO_STEP_RATE", v["problems"])
+                self.assertTrue(any(p.startswith("NO_STEP_RATE") for p in v["problems"]))
 
     def test_mean_of_neighbours_cannot_hide_a_one_sided_slowdown(self):
         # before 19.8/s, window 19.2/s, after 20.6/s: neighbours agree within 5% and the window is within 5% of
@@ -148,6 +148,21 @@ class Judge(unittest.TestCase):
         self.assertGreater(v["steps_ratio_slower_over_faster_neighbour"], 0.95)
         self.assertLess(v["steps_ratio_during_over_each"]["after"], 0.95)
         self.assertFalse(v["usable"])
+
+    def test_a_neighbour_must_be_sampled_over_its_length(self):
+        # sampling started 3 s before the window: the "before" neighbour has 3 s of data, not 20
+        samples = [r for r in counter(lambda i: 20.0) if r["t"] >= 27]
+        v = window.judge(samples, 30, 40)
+        self.assertFalse(v["usable"])
+        self.assertTrue(any(p.startswith("NO_STEP_RATE (before") for p in v["problems"]), v["problems"])
+        self.assertIsNone(v["unprofiled_step_ms"])
+        self.assertTrue(window.judge(counter(lambda i: 20.0), 30, 40)["usable"])
+
+    def test_an_engine_without_a_running_metric(self):
+        samples = [dict(r, running=None) for r in counter(lambda i: 20.0)]
+        v = window.judge(samples, 30, 40)
+        self.assertTrue(any("no running-requests metric" in p for p in v["problems"]), v["problems"])
+        self.assertTrue(window.judge(samples, 30, 40, min_running=0)["usable"])
 
     def test_load_must_be_steady(self):
         samples = counter(lambda i: 20.0)
@@ -295,8 +310,33 @@ class Export(unittest.TestCase):
         self.assertEqual(case["class_map"]["gemm"], "gemm")
 
     def test_steps_default_to_the_window_step_count(self):
-        case = export.validation_case(self.summary, model="ergo", layout=LAYOUT, verdict=self.verdict)
+        warnings = []
+        case = export.validation_case(self.summary, model="ergo", layout=LAYOUT, verdict=self.verdict, warnings=warnings)
         self.assertIn("10 steps", case["measured_classes"][0]["part"])  # 1 step/s x 10 s in the profiled window
+        self.assertTrue(any("10.0 steps" in w for w in warnings), warnings)  # too few for per-step counts
+
+    def test_a_trace_longer_than_the_judged_window_is_warned_about(self):
+        summary = json.loads(json.dumps(self.summary))
+        for r in summary["ranks"]:
+            r["span_ms"] = 60_000.0
+        warnings = []
+        export.validation_case(summary, model="ergo", layout=LAYOUT, verdict=self.verdict, warnings=warnings)
+        self.assertTrue(any("collection period" in w for w in warnings), warnings)
+
+    def test_a_verdict_without_a_reference_gives_no_step_time(self):
+        for problem in ("NEIGHBOURS_DIFFER 15.0% > 5%", "LOAD_NOT_STEADY (x)"):
+            with self.subTest(problem=problem):
+                verdict = dict(self.verdict, problems=[problem])
+                with self.assertRaises(core.ServedfloorError):
+                    export.validation_case(self.summary, model="ergo", layout=LAYOUT, steps=12, verdict=verdict)
+                case = export.validation_case(self.summary, model="ergo", layout=LAYOUT, steps=12, verdict=verdict,
+                                              step_ms=50.0)
+                self.assertEqual(case["measured_step_ms"], 50.0)
+
+    def test_stack_is_recorded(self):
+        case = export.validation_case(self.summary, model="ergo", layout=LAYOUT, steps=12, step_ms=50.0,
+                                      stack={"engine": "vLLM", "version": "0.34"})
+        self.assertEqual(case["stack"], {"engine": "vLLM", "version": "0.34"})
 
     def test_missing_step_information_is_an_error(self):
         with self.assertRaises(core.ServedfloorError):
