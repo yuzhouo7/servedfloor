@@ -36,6 +36,13 @@ lm_head = "bf16"
 '\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
 '\.mlp\.(gate|up)_proj\.weight$' = "gate_up_proj"
 
+# Where the declared counts below come from; `servedfloor check` notes a case run on another engine or device.
+[calibrated_on]
+engine = "vLLM"
+version = "0.16"
+device = "a30"
+trace = "one torch.profiler window, TP1, CUDA graphs, batch 1"
+
 [kernels]
 small_per_layer = 7.94
 small_per_step = 9

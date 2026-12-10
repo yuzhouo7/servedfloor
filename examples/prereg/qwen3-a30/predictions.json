@@ -1,0 +1,303 @@
+{
+ "schema": "servedfloor-prereg/v1",
+ "id": "qwen3-a30",
+ "frozen": {
+  "estimates_from": "341fc9de35fc8daac61132162a7e25544d0600ca for qwen3-4b; the qwen3-1.7b spec added with this directory (commit 8f36228); the estimates are identical at every later commit up to the push",
+  "commands": [
+   "servedfloor decode --model qwen3-1.7b --device a30 --tp 1 --rows 1 --batch 1 4 8 16 --ctx 2450",
+   "servedfloor prefill --model qwen3-1.7b --device a30 --tp 1 --new 2048 8192 --chunk 8192",
+   "servedfloor decode --model qwen3-4b --device a30 --tp 1 --rows 1 --batch 1 --ctx 8450 15450",
+   "servedfloor decode --model qwen3-4b --device a30 --tp 1 --rows 1 --batch 2 --ctx 8450"
+  ],
+  "scored_with": "23b2808e8ad7432e9e021c93c77522ed5b1ee32a",
+  "note": "Estimates are identical at both commits; class times and calls are scored with diagnose at scored_with, which carries the fixes for CUDA kernel names and eager kernels counted in two steps."
+ },
+ "what_is_new": {
+  "A": "a model servedfloor has not seen (Qwen3-1.7B): spec written from its config, kernel counts carried over from qwen3-4b per layer, no GEMM measured at its shapes; distinct prompts, so every request reads its own KV",
+  "B": "Qwen3-4B at 8K and 15K context, never measured (the bundled cases are at 2.4K with one shared prompt)"
+ },
+ "estimates": {
+  "A-decode-b1-ctx2450": {
+   "model": "qwen3-1.7b",
+   "batch": 1,
+   "ctx": 2450,
+   "roofline_ms": 4.255,
+   "kernel_est_ms": 5.92,
+   "classes_ms": {
+    "attention": 0.321,
+    "comm": 0.0,
+    "gemm": 5.326,
+    "other": 0.273
+   },
+   "classes_calls": {
+    "attention": 56.0,
+    "comm": 56.0,
+    "gemm": 113.0,
+    "other": 231.3
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.7118,
+    "nearest-shape": 4.6138
+   }
+  },
+  "A-decode-b4-ctx2450": {
+   "model": "qwen3-1.7b",
+   "batch": 4,
+   "ctx": 2450,
+   "roofline_ms": 5.219,
+   "kernel_est_ms": 6.795,
+   "classes_ms": {
+    "attention": 1.285,
+    "comm": 0.0,
+    "gemm": 5.237,
+    "other": 0.273
+   },
+   "classes_calls": {
+    "attention": 56.0,
+    "comm": 56.0,
+    "gemm": 113.0,
+    "other": 231.3
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.7129,
+    "nearest-shape": 4.5248
+   }
+  },
+  "A-decode-b8-ctx2450": {
+   "model": "qwen3-1.7b",
+   "batch": 8,
+   "ctx": 2450,
+   "roofline_ms": 6.504,
+   "kernel_est_ms": 8.081,
+   "classes_ms": {
+    "attention": 2.57,
+    "comm": 0.0,
+    "gemm": 5.238,
+    "other": 0.273
+   },
+   "classes_calls": {
+    "attention": 56.0,
+    "comm": 56.0,
+    "gemm": 113.0,
+    "other": 231.3
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.7143,
+    "nearest-shape": 4.524
+   }
+  },
+  "A-decode-b16-ctx2450": {
+   "model": "qwen3-1.7b",
+   "batch": 16,
+   "ctx": 2450,
+   "roofline_ms": 9.074,
+   "kernel_est_ms": 10.711,
+   "classes_ms": {
+    "attention": 5.14,
+    "comm": 0.0,
+    "gemm": 5.299,
+    "other": 0.273
+   },
+   "classes_calls": {
+    "attention": 56.0,
+    "comm": 56.0,
+    "gemm": 113.0,
+    "other": 231.3
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.7171,
+    "nearest-shape": 4.5816
+   }
+  },
+  "A-prefill-2048": {
+   "model": "qwen3-1.7b",
+   "new": 2048,
+   "roofline_ms": 52.47,
+   "kernel_est_ms": 63.94,
+   "classes_ms": {
+    "attention": 4.04,
+    "comm": 0.0,
+    "gemm": 59.63,
+    "other": 0.27
+   }
+  },
+  "A-prefill-8192": {
+   "model": "qwen3-1.7b",
+   "new": 8192,
+   "roofline_ms": 258.31,
+   "kernel_est_ms": 272.75,
+   "classes_ms": {
+    "attention": 64.58,
+    "comm": 0.0,
+    "gemm": 207.89,
+    "other": 0.27
+   }
+  },
+  "B-decode-b1-ctx8450": {
+   "model": "qwen3-4b",
+   "batch": 1,
+   "ctx": 8450,
+   "roofline_ms": 10.622,
+   "kernel_est_ms": 14.376,
+   "classes_ms": {
+    "attention": 1.425,
+    "comm": 0.0,
+    "gemm": 12.604,
+    "other": 0.348
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.8897,
+    "nearest-shape": 11.714
+   }
+  },
+  "B-decode-b1-ctx15450": {
+   "model": "qwen3-4b",
+   "batch": 1,
+   "ctx": 15450,
+   "roofline_ms": 11.802,
+   "kernel_est_ms": 15.556,
+   "classes_ms": {
+    "attention": 2.604,
+    "comm": 0.0,
+    "gemm": 12.604,
+    "other": 0.348
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.8897,
+    "nearest-shape": 11.714
+   }
+  },
+  "B-decode-b2-ctx8450": {
+   "model": "qwen3-4b",
+   "batch": 2,
+   "ctx": 8450,
+   "roofline_ms": 12.046,
+   "kernel_est_ms": 15.559,
+   "classes_ms": {
+    "attention": 2.849,
+    "comm": 0.0,
+    "gemm": 12.363,
+    "other": 0.348
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.8901,
+    "nearest-shape": 11.4725
+   }
+  }
+ },
+ "claims": [
+  {
+   "id": "A1",
+   "what": "decode step >= roofline bound",
+   "cells": [
+    "A-decode-b1-ctx2450",
+    "A-decode-b4-ctx2450",
+    "A-decode-b8-ctx2450",
+    "A-decode-b16-ctx2450"
+   ],
+   "pass": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "id": "A2",
+   "what": "decode measured / kernel estimate",
+   "cells": [
+    "A-decode-b1-ctx2450",
+    "A-decode-b4-ctx2450",
+    "A-decode-b8-ctx2450",
+    "A-decode-b16-ctx2450"
+   ],
+   "pass": "0.85 <= ratio <= 1.20",
+   "expect": "0.90-1.05"
+  },
+  {
+   "id": "A3",
+   "what": "in-graph GEMMs no slower than the estimate",
+   "cells": [
+    "A-decode-b1-ctx2450",
+    "A-decode-b16-ctx2450"
+   ],
+   "pass": "gemm measured_ms / kernel_est_ms <= 1.00"
+  },
+  {
+   "id": "A4",
+   "what": "kernel counts carry over per layer",
+   "cells": [
+    "A-decode-b1-ctx2450"
+   ],
+   "pass": "gemm 113, attention 56 and other 231.3 calls, each within 10% (no COUNT_DRIFT)"
+  },
+  {
+   "id": "A5",
+   "what": "prefill TTFT >= roofline bound",
+   "cells": [
+    "A-prefill-2048",
+    "A-prefill-8192"
+   ],
+   "pass": "measured_ttft_ms >= roofline_ms"
+  },
+  {
+   "id": "A6",
+   "what": "prefill TTFT / kernel estimate",
+   "cells": [
+    "A-prefill-2048",
+    "A-prefill-8192"
+   ],
+   "pass": "0.95 <= ratio <= 1.60",
+   "expect": "1.10-1.40"
+  },
+  {
+   "id": "B1",
+   "what": "decode step >= roofline bound",
+   "cells": [
+    "B-decode-b1-ctx8450",
+    "B-decode-b1-ctx15450",
+    "B-decode-b2-ctx8450"
+   ],
+   "pass": "measured_step_ms >= roofline_ms"
+  },
+  {
+   "id": "B2",
+   "what": "decode measured / kernel estimate",
+   "cells": [
+    "B-decode-b1-ctx8450",
+    "B-decode-b1-ctx15450",
+    "B-decode-b2-ctx8450"
+   ],
+   "pass": "0.85 <= ratio <= 1.25",
+   "expect": "0.92-1.10"
+  },
+  {
+   "id": "B3",
+   "what": "long-context attention near its byte time",
+   "cells": [
+    "B-decode-b1-ctx15450"
+   ],
+   "pass": "attention measured_ms / kernel_est_ms between 0.90 and 2.00"
+  }
+ ],
+ "scoring": [
+  "Each claim is PASS or MISS per cell; every result is published, misses included, and no band changes after this file is pushed.",
+  "A cell whose measurement gate fails is INCONCLUSIVE, with the reason; it is not re-scored against looser bands.",
+  "A decode window shorter than 2 s only because the steps ran faster than predicted (every other gate passed) does not make the cell INCONCLUSIVE: its step is then the median over requests of (last token time - first token time) / (completion tokens - 1), from the same wave.",
+  "If a decode window's midpoint context differs from the cell's by more than 10%, the `scored_with` commit is re-run at the measured context (deterministic; the bands do not move).",
+  "Scored with `servedfloor check` at the `scored_with` commit; the measured cases go next to this file as validation cases."
+ ]
+}

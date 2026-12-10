@@ -1,6 +1,7 @@
 {
   "model": "glm53",
   "label": "GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round",
+  "stack": {"engine": "vLLM", "version": "0.33"},
   "measured_basis": "client chunk gap p50; classes: profiled kernels",
   "layout": {
     "tp": 8,

@@ -2,6 +2,7 @@
  "kind": "throughput",
  "model": "glm53",
  "label": "GLM-5.3 TP8 MTP5, vLLM 0.34 (pre-release) ROCm, stock path: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8, real MTP5 acceptance, node 2 of 3",
+ "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},
  "measured_basis": "client output tok/s, closed loop, unprofiled",
  "measured_note": "closed-loop client benchmark: synthetic token prompts of the stated input length, exactly `output` tokens per request, `requests` requests at `concurrency` in flight; output tok/s = total output tokens / wall time; yield = 1 + accepted / drafts from the engine's speculative-decoding counters over the same window; max-num-batched-tokens 8192; unprofiled; real acceptance (no synthetic setting); three nodes of the same type",
  "layout": {

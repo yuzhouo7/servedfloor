@@ -137,6 +137,13 @@ kernels = 4
 dtype_bytes = 4
 per_draft_pass = false
 
+# Where the declared counts below come from; `servedfloor check` notes a case run on another engine or device.
+[calibrated_on]
+engine = "vLLM"
+version = "0.33"
+device = "mi308x"
+trace = "one serving trace, TP8 MTP5, hot 8K prefix, batch 1"
+
 # Small kernels (quant, norm, rope, TopK, copies) per layer and per step, taken from the same census
 # (target 755 / 78 layers; draft 126 per pass; outside graphs 90 + 4 sampling = 94). Counts are calibrated, not predicted.
 [kernels]
@@ -289,6 +296,11 @@ extends = "rocm_stock"
 
 [scenarios.rocm_tuned.gemm_overrides]
 '^fused_qkv_a$' = "blockscale_bpreshuffle"
+
+[scenarios.rocm_tuned.calibrated_on]
+engine = "vLLM"
+device = "mi308x"
+trace = "an earlier tuned ROCm build (not the case study's); engine version not recorded"
 
 [scenarios.rocm_tuned.kernels]
 small_per_layer = 9.0

@@ -3,6 +3,7 @@
  "model": "dsv41",
  "scenario": "fp8_attention_mono",
  "label": "DeepSeek-V4.1-Flash TP4/EP4 DSpark5, FP8 attention, fused (mono) attention path, vLLM 0.34 (pre-release) ROCm: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8",
+ "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},
  "measured_basis": "client output tok/s, closed loop, unprofiled",
  "measured_note": "closed-loop client benchmark: synthetic token prompts of the stated input length, exactly `output` tokens per request, `requests` requests at `concurrency` in flight; output tok/s = total output tokens / wall time; yield = 1 + accepted / drafts from the engine's speculative-decoding counters over the same window; max-num-batched-tokens 8192; unprofiled; real acceptance; no prefill TTFT case exists for this stack, so the cold 8K cell fits the prefill ratio and is not scored; the decode calibration case is device-event step time, not the engine's wall step, so the fitted prefill ratio also absorbs the host gap between steps",
  "layout": {

@@ -2,6 +2,7 @@
  "kind": "prefill",
  "model": "glm53",
  "label": "GLM-5.3 TP8 cold 8,192-token prompt, C1, vLLM 0.34 (pre-release) ROCm: client time to first token",
+ "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},
  "measured_basis": "client TTFT, unprofiled",
  "measured_note": "median TTFT of 6 sequential requests with no prefix-cache hit (first cell of the 8K/1K throughput run glm53-tput-8k1k-a, which therefore omits that cell); max-num-batched-tokens 8192",
  "layout": {

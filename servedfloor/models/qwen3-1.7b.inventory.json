@@ -1,0 +1,150 @@
+{
+ "schema": "servedfloor-inventory/v1",
+ "source": {
+  "repo": "Qwen/Qwen3-1.7B",
+  "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+  "index_sha256": "0d660e94b165eb912669a5249dff44b83188c4777a07ddb9611fb78d91b0578d",
+  "config_sha256": "1ddb5b89ebc90dcb417a45c213d818577e65976454d29385c8f6140771d95197",
+  "shards": 2
+ },
+ "tensor_count": 311,
+ "weight_bytes": 4063479808,
+ "index_total_size": 4063479808,
+ "groups": [
+  {
+   "template": "lm_head.weight",
+   "dtype": "BF16",
+   "shape": [
+    151936,
+    2048
+   ],
+   "n": 1,
+   "bytes": 622329856
+  },
+  {
+   "template": "model.embed_tokens.weight",
+   "dtype": "BF16",
+   "shape": [
+    151936,
+    2048
+   ],
+   "n": 1,
+   "bytes": 622329856
+  },
+  {
+   "template": "model.layers.#.input_layernorm.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048
+   ],
+   "n": 28,
+   "bytes": 114688
+  },
+  {
+   "template": "model.layers.#.mlp.down_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048,
+    6144
+   ],
+   "n": 28,
+   "bytes": 704643072
+  },
+  {
+   "template": "model.layers.#.mlp.gate_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    6144,
+    2048
+   ],
+   "n": 28,
+   "bytes": 704643072
+  },
+  {
+   "template": "model.layers.#.mlp.up_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    6144,
+    2048
+   ],
+   "n": 28,
+   "bytes": 704643072
+  },
+  {
+   "template": "model.layers.#.post_attention_layernorm.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048
+   ],
+   "n": 28,
+   "bytes": 114688
+  },
+  {
+   "template": "model.layers.#.self_attn.k_norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    128
+   ],
+   "n": 28,
+   "bytes": 7168
+  },
+  {
+   "template": "model.layers.#.self_attn.k_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    1024,
+    2048
+   ],
+   "n": 28,
+   "bytes": 117440512
+  },
+  {
+   "template": "model.layers.#.self_attn.o_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048,
+    2048
+   ],
+   "n": 28,
+   "bytes": 234881024
+  },
+  {
+   "template": "model.layers.#.self_attn.q_norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    128
+   ],
+   "n": 28,
+   "bytes": 7168
+  },
+  {
+   "template": "model.layers.#.self_attn.q_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048,
+    2048
+   ],
+   "n": 28,
+   "bytes": 234881024
+  },
+  {
+   "template": "model.layers.#.self_attn.v_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    1024,
+    2048
+   ],
+   "n": 28,
+   "bytes": 117440512
+  },
+  {
+   "template": "model.norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    2048
+   ],
+   "n": 1,
+   "bytes": 4096
+  }
+ ]
+}

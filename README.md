@@ -15,25 +15,27 @@ servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json
 GLM-5.3 TP8 MTP5, hot 8K, B1, vLLM 0.33 ROCm: kernel-class census (profiled-window kernel durations) vs unprofiled verify round
   roofline 3.98 ms | kernel est 26.24 ms | measured kernels 35.32 ms | measured step 33.84 ms | measured/model 1.29 | roofline gap 8.51
   class      calls model calls meas    est ms  meas ms meas/model
-  attention          219        265      2.13     3.59       1.68
-  comm               156        158      1.46     2.16       1.47
-  draft              216        239      2.80     5.00       1.79
-  gemm               514        514     11.04     8.47       0.77  BELOW_ESTIMATE: bytes, routing or ceiling overstated
-  moe                 75         75      6.83    11.05       1.62
-  other              849        849      1.97     5.05       2.56
+  attention          219        265      2.13     3.59       1.68  COUNT_DRIFT
+  comm               156        158      1.46     2.16       1.47  
+  draft              216        239      2.80     5.00       1.79  COUNT_DRIFT
+  gemm               514        514     11.04     8.47       0.77  BELOW_ESTIMATE
+  moe                 75         75      6.83    11.05       1.62  
+  other              849        849      1.97     5.05       2.56  
+  BELOW_ESTIMATE: measured below 90% of the estimate: bytes, routing or ceiling overstated for that class
+  COUNT_DRIFT: measured calls per step differ from the model's by more than 10%: the declared kernel structure (fusions, kernels per layer, which class a kernel lands in) does not match this measurement
 ```
 
 The kernel classes come from a profiled window and the step from unprofiled client timing (median chunk gap), so the two totals are separate measurements: summed kernel time (35.3 ms) can exceed the step (33.8 ms). Each class ratio compares kernel time with kernel estimate.
 
 - **The total hides the story.** The step is 1.29× the estimate, but GEMMs run *faster* than their cold micro-benchmarks (0.77×, warm in a graph) while routed MoE (1.62×, +4.2 ms), small kernels (2.56×, +3.1 ms), the draft passes (1.79×, +2.2 ms) and attention (1.68×, +1.5 ms) run slower. Inside attention the MLA kernels are within 11% of their estimate; the sparse indexer is not: its logits and top-k take 71 µs a layer against 22 µs in the micro-benchmark (3.2×), most of it top-k (1.3 ms in 42 calls). Those four are where the next milliseconds are.
 - **And what not to chase.** All-reduce is 2.2 ms of a 33.8 ms step; a faster collective library cannot buy much here. The roofline bound (4.0 ms) is 8× away (8.5× at the fitted 4,924 GB/s read below, 5.4× at the 3,124 GB/s stream micro-benchmark, 9.2× at the 5,325 GB/s board figure): at B1 this step is bound by kernel count and per-kernel efficiency, not bandwidth.
-- **Not an independent test.** This model's kernel counts were calibrated from this same trace, and the MI308X MoE and attention tables were measured at its shapes; the read bandwidth (4,924 GB/s) is a marginal rate fitted to serving decode, not what every kernel reaches (the stream micro-benchmark reads 3,124 GB/s). [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) says which rows are independent.
+- **Not an independent test.** This model's kernel counts were calibrated from this same trace, and the MI308X MoE and attention tables were measured at its shapes. Even so two classes miss on calls (`COUNT_DRIFT`): attention measures 46 index-metadata kernels a step (0.25 ms) that the model has no kernel for, and the draft passes launch 23 more kernels than declared. The read bandwidth (4,924 GB/s) is a marginal rate fitted to serving decode, not what every kernel reaches (the stream micro-benchmark reads 3,124 GB/s). [Validation](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md) says which rows are independent.
 
 A worked case of the same reading, end to end: [one ROCm optimisation of this model](https://github.com/yuzhouo7/servedfloor/blob/main/docs/case-study-glm53-mi308x.md), what was left alone, what the kernel replacements saved per class (decode step 34.1 → 22.4 ms at concurrency 1, 48.5 → 39.1 ms at 8), and where servedfloor's own estimate for the tuned stack was 24% (B1) and 21% (B8) high.
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step, 15 validation cases](https://raw.githubusercontent.com/yuzhouo7/servedfloor/main/docs/img/validation.png)
 
-It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload (backtest on 40 benchmark cells on MI308X, 27 of them from sessions that supplied no calibration: median error 3.3%, max 14.9%; [details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)); uncalibrated it is not a prediction. For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
+It is not a serving simulator. Calibrated with a few measured decode steps and one time to first token on your stack, `servedfloor throughput` turns the estimate into closed-loop output tok/s for a fixed-shape workload. Backtest: 40 closed-loop cells on one MI308X node type, 38 of them GLM-5.3, with the ratios measured on that same stack: median error 3.3%, max 14.9% (27 cells from sessions that supplied no calibration; the ±15% band was set from these cells). Calibrated from decode steps alone the median error is 19%; uncalibrated the estimate runs 9–75% above the measured rate; in runs not bundled here, ratios carried to a differently tuned stack came out 21–29% low. No throughput cell has yet been predicted before it was measured ([details](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)). Step estimates have, twice. On an A30 with a model not measured before (Qwen3-1.7B), 21 of 22 pre-registered claims held; decode at B16 came out 22% above the estimate against a 20% line ([results](examples/prereg/qwen3-a30/results/)). On an MI308X stack nothing had been measured on (Qwen3-4B, vLLM 0.34 ROCm), 16 of 19 held. Decode at B1 came out 24% below the estimate because the engine switched GEMM kernels at small batch. Prefill at 2,048 tokens came out 15% below ([results](examples/prereg/qwen3-4b-mi308x/results/)). For open-loop arrivals, queueing or variable lengths use a simulator such as [Vidur](https://github.com/microsoft/vidur). Pure Python standard library (≥ 3.11), no GPU needed except for the collector.
 
 ## Commands
 
@@ -61,4 +63,4 @@ It is not a serving simulator. Calibrated with a few measured decode steps and o
 
 ## Status
 
-0.3.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
+0.4.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.

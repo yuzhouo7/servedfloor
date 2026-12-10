@@ -21,12 +21,14 @@ The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs you
 
 ![Kernel-level estimate and roofline bound as a fraction of the measured step](img/validation.png)
 
-| Group | Measured ÷ estimate | Measured ÷ roofline |
-|---|---|---|
-| GLM-5.3 decode, MI308X TP8 (4 cases) | 1.08–1.29 | 3.00–8.51 |
-| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.61 / 1.97 | 4.22 / 3.84 |
-| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.57–2.38 | 3.71–5.58 |
-| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 |
+| Group | Measured ÷ estimate | Measured ÷ roofline | Not independent of the cases |
+|---|---|---|---|
+| GLM-5.3 decode, MI308X TP8 (4 cases) | 1.08–1.29 | 3.00–8.51 | kernel counts (the B1 census trace); MoE, attention and BMM tables (measured at its shapes) |
+| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.61 / 1.97 | 4.22 / 3.84 | the same counts and tables |
+| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.57–2.38 | 3.71–5.58 | kernel counts (a trace of the FP8-attention path); read bandwidth for `hot50k` (possibly fitted on its run) |
+| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 | kernel counts (the same vLLM run); the device profile (the same GPU) |
+
+No row is a prediction written before its measurement.
 
 - **The estimate is below every MI308X step.** What is left (1.08–2.38×) is time the model does not explain: per-kernel efficiency, graph gaps, scheduling. It is not an error bar.
 - **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes (see above: not independent).
@@ -72,9 +74,9 @@ dsv41-8k-b8-bf16attn       comm                80          0     0.92     3.60  
 dsv41-8k-b8-bf16attn       draft              137          0     1.54     3.72       2.41  
 dsv41-8k-b8-bf16attn       moe                200          0     9.06     8.09       0.89  BELOW_ESTIMATE
 dsv41-8k-b8-bf16attn       other              370          0     3.36    10.93       3.25  
-glm53-hot8k-b1-census      attention          219        265     2.13     3.59       1.68  
+glm53-hot8k-b1-census      attention          219        265     2.13     3.59       1.68  COUNT_DRIFT
 glm53-hot8k-b1-census      comm               156        158     1.46     2.16       1.47  
-glm53-hot8k-b1-census      draft              216        239     2.80     5.00       1.79  
+glm53-hot8k-b1-census      draft              216        239     2.80     5.00       1.79  COUNT_DRIFT
 glm53-hot8k-b1-census      gemm               514        514    11.04     8.47       0.77  BELOW_ESTIMATE
 glm53-hot8k-b1-census      moe                 75         75     6.83    11.05       1.62  
 glm53-hot8k-b1-census      other              849        849     1.97     5.05       2.56  
@@ -82,14 +84,19 @@ qwen3-4b-a30-decode-b1     attention           72         72     0.41     0.98  
 qwen3-4b-a30-decode-b1     comm                72          0     0.00     0.00          -  
 qwen3-4b-a30-decode-b1     gemm               145        145    12.60    10.76       0.85  BELOW_ESTIMATE
 qwen3-4b-a30-decode-b1     other              295        295     0.35     0.79       2.28  
-qwen3-4b-a30-decode-b16    attention           72         36     6.64     4.97       0.75  BELOW_ESTIMATE
+qwen3-4b-a30-decode-b16    attention           72         36     6.64     4.97       0.75  BELOW_ESTIMATE COUNT_DRIFT
 qwen3-4b-a30-decode-b16    comm                72          0     0.00     0.00          -  
 qwen3-4b-a30-decode-b16    gemm               145        145    12.59    10.60       0.84  BELOW_ESTIMATE
-qwen3-4b-a30-decode-b16    other              295        367     0.35     1.17       3.38  
+qwen3-4b-a30-decode-b16    other              295        367     0.35     1.17       3.38  COUNT_DRIFT
 qwen3-4b-a30-decode-b8     attention           72         72     3.31     2.64       0.80  BELOW_ESTIMATE
 qwen3-4b-a30-decode-b8     comm                72          0     0.00     0.00          -  
 qwen3-4b-a30-decode-b8     gemm               145        145    12.45    10.53       0.85  BELOW_ESTIMATE
-qwen3-4b-a30-decode-b8     other              295        331     0.35     1.01       2.92  
+qwen3-4b-a30-decode-b8     other              295        331     0.35     1.01       2.92  COUNT_DRIFT
+  BELOW_ESTIMATE: measured below 90% of the estimate: bytes, routing or ceiling overstated for that class
+  COUNT_DRIFT: measured calls per step differ from the model's by more than 10%: the declared kernel structure (fusions, kernels per layer, which class a kernel lands in) does not match this measurement
+
+stack: cases run on another engine or device than the model's kernel counts were calibrated on
+  glm53-cold8k-prefill: kernel counts of glm53 were calibrated on vLLM 0.33 on mi308x; this case ran vLLM 0.34 on mi308x: read call counts and the small-kernel class with care
 
 throughput cases: closed-loop output tok/s predicted from calibration cases (named per case), error = predicted / measured - 1
 case                                     cell             C yield | measured predicted   error  at est | TPOT p50    interval  tier
@@ -150,8 +157,8 @@ Times are ms per verify step (decode) or per prompt (prefill). GLM-5.3 B1 appear
 The total hides errors of both signs. Read the classes.
 
 - **GEMM is below the estimate** (GLM-5.3 0.77, A30 0.84–0.85, flag `BELOW_ESTIMATE`). Cold-weight micro-benchmark GEMMs are slower than the same GEMMs in a warm graph.
-- **Small kernels are above it** (2.3–3.4×). Their count is declared in the spec, and larger batches add launches the spec does not know (A30: 295 at B1, 367 at B16).
-- **GLM-5.3 B1**: attention 1.68, communication 1.47, MoE 1.62, draft pass 1.79. Within attention the MLA kernels are 1.11× their estimate and the indexer's logits and top-k 3.2× their table (71 against 22 µs a layer); before 0.3.0 a utilisation-only lookup doubled the six-row MLA call and hid that. GEMM launches match the trace (514 vs 514) from the fusion rules alone; the other counts were calibrated on the same trace.
+- **Small kernels are above it** (2.3–3.4×). Their count is declared in the spec, and larger batches add launches the spec does not know (A30: 295 at B1, 331 at B8, 367 at B16; `COUNT_DRIFT` from B8). At B16 the A30 attention also runs half the declared calls (36 against 72): the split-KV combine kernel is gone.
+- **GLM-5.3 B1**: attention 1.68, communication 1.47, MoE 1.62, draft pass 1.79. Within attention the MLA kernels are 1.11× their estimate and the indexer's logits and top-k 3.2× their table (71 against 22 µs a layer); before 0.3.0 a utilisation-only lookup doubled the six-row MLA call and hid that. GEMM launches match the trace (514 vs 514) from the fusion rules alone; the other counts were calibrated on the same trace, and two classes still miss (`COUNT_DRIFT`). Attention measures 265 calls against 219: the census books 46 index-metadata kernels a step (0.25 ms) as attention, and the model has no kernel for them. The draft passes measure 239 calls against 216.
 - **DeepSeek-V4.1-Flash 8K cases** use piecewise-graph bucket times, whose sum is 1.2–2.2× the full-graph step. Read them as direction only. `calls meas` is 0 because buckets have no counts.
 - **A30 attention** is 2.4× the estimate at B1 (split-KV launch cost) and 0.75–0.80 at B8/B16. The low side is untested: all requests share one prompt, so pages may come partly from cache.
 

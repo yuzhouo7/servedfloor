@@ -160,6 +160,13 @@ kernels = 4
 dtype_bytes = 4
 per_draft_pass = false
 
+# Where the declared counts below come from; `servedfloor check` notes a case run on another engine or device.
+[calibrated_on]
+engine = "vLLM"
+version = "0.34"
+device = "mi308x"
+trace = "one serving trace, TP4/EP4 DSpark5, FP8 attention kernels, 8 requests x 6 rows, FULL graphs"
+
 [kernels]
 small_per_layer = 4
 small_per_draft_layer = 30

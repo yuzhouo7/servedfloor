@@ -1,0 +1,218 @@
+{
+ "schema": "servedfloor-prereg/v1",
+ "id": "qwen3-4b-mi308x",
+ "frozen": {
+  "commands": [
+   "servedfloor decode --model qwen3-4b --device mi308x --tp 1 --rows 1 --batch 1 4 8 16 --ctx 2450",
+   "servedfloor prefill --model qwen3-4b --device mi308x --tp 1 --new 2048 8192 --chunk 8192"
+  ],
+  "estimates_from": "341fc9de35fc8daac61132162a7e25544d0600ca (estimates identical to the v0.3.0 tag)",
+  "scored_with": "23b2808e8ad7432e9e021c93c77522ed5b1ee32a",
+  "note": "Estimates are identical at both commits; class times and calls are scored with diagnose at scored_with, which carries the fixes for CUDA kernel names and eager kernels counted in two steps."
+ },
+ "what_is_new": [
+  "device: the qwen3-4b spec was written for one NVIDIA A30; this is its first MI308X case",
+  "engine: kernel counts were calibrated on vLLM 0.16 (CUDA); this runs a vLLM 0.34 pre-release ROCm build",
+  "tables: no MI308X GEMM was measured at Qwen3-4B shapes (decode GEMMs are nearest-shape, the LM head and prefill GEMMs analytical); attention is analytical"
+ ],
+ "estimates": {
+  "decode-b1": {
+   "roofline_ms": 1.707,
+   "kernel_est_ms": 5.282,
+   "classes_ms": {
+    "attention": 0.167,
+    "comm": 0.0,
+    "gemm": 4.43,
+    "other": 0.685
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.158,
+    "nearest-shape": 4.2721
+   },
+   "attn_ms_by_source": {
+    "analytical": 0.1674
+   }
+  },
+  "decode-b4": {
+   "roofline_ms": 1.927,
+   "kernel_est_ms": 5.43,
+   "classes_ms": {
+    "attention": 0.293,
+    "comm": 0.0,
+    "gemm": 4.451,
+    "other": 0.685
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.1582,
+    "nearest-shape": 4.2926
+   },
+   "attn_ms_by_source": {
+    "analytical": 0.2934
+   }
+  },
+  "decode-b8": {
+   "roofline_ms": 2.221,
+   "kernel_est_ms": 5.78,
+   "classes_ms": {
+    "attention": 0.587,
+    "comm": 0.0,
+    "gemm": 4.508,
+    "other": 0.685
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.1585,
+    "nearest-shape": 4.3495
+   },
+   "attn_ms_by_source": {
+    "analytical": 0.5868
+   }
+  },
+  "decode-b16": {
+   "roofline_ms": 2.808,
+   "kernel_est_ms": 6.381,
+   "classes_ms": {
+    "attention": 1.174,
+    "comm": 0.0,
+    "gemm": 4.522,
+    "other": 0.685
+   },
+   "classes_calls": {
+    "attention": 72.0,
+    "comm": 72.0,
+    "gemm": 145.0,
+    "other": 294.8
+   },
+   "gemm_ms_by_source": {
+    "analytical": 0.159,
+    "nearest-shape": 4.3636
+   },
+   "attn_ms_by_source": {
+    "analytical": 1.174
+   }
+  },
+  "prefill-2048": {
+   "roofline_ms": 79.53,
+   "kernel_est_ms": 160.84,
+   "classes_ms": {
+    "attention": 6.11,
+    "comm": 0.0,
+    "gemm": 154.05,
+    "other": 0.68
+   }
+  },
+  "prefill-8192": {
+   "roofline_ms": 391.35,
+   "kernel_est_ms": 888.32,
+   "classes_ms": {
+    "attention": 97.65,
+    "comm": 0.0,
+    "gemm": 789.98,
+    "other": 0.68
+   }
+  }
+ },
+ "claims": [
+  {
+   "id": "D1",
+   "what": "decode step >= roofline bound",
+   "cells": [
+    "decode-b1",
+    "decode-b4",
+    "decode-b8",
+    "decode-b16"
+   ],
+   "pass": "measured_step_ms >= roofline_ms in every cell"
+  },
+  {
+   "id": "D2",
+   "what": "decode measured / kernel estimate",
+   "cells": [
+    "decode-b1",
+    "decode-b4",
+    "decode-b8",
+    "decode-b16"
+   ],
+   "pass": "0.90 <= ratio <= 2.40 in every cell",
+   "expect": "1.0-1.5"
+  },
+  {
+   "id": "D3",
+   "what": "in-graph GEMMs no slower than the estimate",
+   "cells": [
+    "decode-b1",
+    "decode-b16"
+   ],
+   "pass": "gemm measured_ms / kernel_est_ms <= 1.00"
+  },
+  {
+   "id": "D4",
+   "what": "small kernels slower than kernel_min each",
+   "cells": [
+    "decode-b1",
+    "decode-b16"
+   ],
+   "pass": "other measured_ms / kernel_est_ms >= 1.50"
+  },
+  {
+   "id": "D5",
+   "what": "GEMM count from the fusion rules alone",
+   "cells": [
+    "decode-b1",
+    "decode-b16"
+   ],
+   "pass": "gemm measured calls within 10% of 145 (no COUNT_DRIFT)"
+  },
+  {
+   "id": "D6",
+   "what": "counts calibrated on another engine and device drift",
+   "cells": [
+    "decode-b1"
+   ],
+   "pass": "COUNT_DRIFT on attention or other at B1"
+  },
+  {
+   "id": "P1",
+   "what": "prefill TTFT >= roofline bound",
+   "cells": [
+    "prefill-2048",
+    "prefill-8192"
+   ],
+   "pass": "measured_ttft_ms >= roofline_ms"
+  },
+  {
+   "id": "P2",
+   "what": "prefill TTFT / kernel estimate",
+   "cells": [
+    "prefill-2048",
+    "prefill-8192"
+   ],
+   "pass": "0.90 <= ratio <= 2.00",
+   "expect": "1.1-1.6"
+  }
+ ],
+ "scoring": [
+  "Each claim is PASS or MISS per cell; every result is published, misses included, and no band is changed after this file is pushed.",
+  "A cell whose measurement gate fails is INCONCLUSIVE, with the reason; it is not re-scored against looser bands.",
+  "A decode window shorter than 2 s only because the steps ran faster than predicted (every other gate passed) does not make the cell INCONCLUSIVE: its step is then the median over requests of (last token time - first token time) / (completion tokens - 1), from the same wave.",
+  "If a decode window's midpoint context differs from 2450 by more than 10%, the `scored_with` commit is re-run at the measured context (deterministic; the bands do not move).",
+  "Scored with `servedfloor check` at the `scored_with` commit; the measured cases go next to this file as validation cases."
+ ]
+}

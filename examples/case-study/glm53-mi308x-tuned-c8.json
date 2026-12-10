@@ -3,6 +3,7 @@
  "scenario": "rocm_tuned",
  "device": "mi308x",
  "label": "GLM-5.3 TP8 MTP5 on MI308X, 8K random prompts, B8, tuned (MoE, FP8 GEMM, MLA and top-k kernels replaced): kernel classes from a 101-step profiled window",
+ "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release, tuned (MoE, FP8 GEMM, MLA and top-k kernels replaced)"},
  "measured_basis": "client chunk gap p50, unprofiled; classes: profiled kernel durations (comm and draft left out)",
  "layout": {
   "tp": 8,

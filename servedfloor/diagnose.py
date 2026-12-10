@@ -40,13 +40,18 @@ _MOE_RE = re.compile(
     re.I,
 )
 _ATTN_RE = re.compile(
-    r"mla_|kn_mla|flash_attn|paged_attention|mqa_logits|topKPerRow|top_k_per_row|topk\w*decode|"
+    r"mla_|kn_mla|flash_attn|flash_fwd|paged_attention|mqa_logits|topKPerRow|top_k_per_row|topk\w*decode|"
     r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )
+# cuBLASLt's split-K reduce is a small kernel after the GEMM (the qwen3-4b spec counts it with the small kernels).
+_SMALL_RE = re.compile(r"splitKreduce", re.I)
 _GEMM_RE = re.compile(
     r"Cijk_|kernel_gemm|gemm_xdl|gemm_a8w8|cublas|hipblas|rocblas|cutlass|ck::.*gemm|bmm|"
-    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_",
+    r"(?:ampere|turing|volta|hopper|sm\d+)_\w*gemm|"
+    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_|"
+    # vLLM's ROCm skinny GEMMs for small M (wvSplitK*, and LLGemm1 behind ops.LLMM1)
+    r"wvSplitK|LLGemm1",
     re.I,
 )
 
@@ -60,6 +65,8 @@ def classify_kernel(name: str) -> str:
         return "moe"
     if _ATTN_RE.search(name):
         return "attention"
+    if _SMALL_RE.search(name):
+        return "other"
     if _GEMM_RE.search(name):
         return "gemm"
     return "other"
@@ -357,6 +364,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
         glue_eager.sort(key=lambda k: k["ts"])
         glue_ts = [k["ts"] for k in glue_eager]
 
+        prev_hi = float("-inf")  # glue up to here went to the previous step: each glue kernel counts once
         for ti, idx in enumerate(target_idxs):
             tgt = g_list[idx]
             next_idx = target_idxs[ti + 1] if ti + 1 < len(target_idxs) else len(g_list)
@@ -368,6 +376,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
             # Drop any step whose window overlaps a dropped prefill chunk.
             if any(pb["t0"] < win_t1 and pb["t1"] > win_t0 for pb in prefill_bursts):
                 contaminated += 1
+                prev_hi = min(next_t0 - 1.0, win_t1 + 2000.0)
                 continue
             # Also ignore draft graphs that sit *after* a prefill chunk before the next target graph.
             clean_subs = []
@@ -379,7 +388,9 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
             # Attach glue eager kernels strictly inside [tgt.t0 - 2ms, min(next_t0, step_end + 2ms)].
             lo_ts = win_t0 - 2000.0
             hi_ts = min(next_t0 - 1.0, step_end + 2000.0)
-            i0 = bisect.bisect_left(glue_ts, lo_ts)
+            i0 = (bisect.bisect_right(glue_ts, prev_hi) if prev_hi >= lo_ts  # taken by the previous step
+                  else bisect.bisect_left(glue_ts, lo_ts))
+            prev_hi = hi_ts
             i1 = bisect.bisect_right(glue_ts, hi_ts)
             step_glue = [
                 k for k in glue_eager[i0:i1]
