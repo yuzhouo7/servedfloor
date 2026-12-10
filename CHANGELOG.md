@@ -23,6 +23,7 @@ No estimate moves: the throughput backtest (median 3.3%, max 14.9%) and every va
 
 ### Fixed
 
+- `diagnose` books vLLM's ROCm skinny GEMMs (`wvSplitK*`, `LLGemm1`) as `gemm`; they were `other`. Found while scoring the MI308X pre-registration, where they are every GEMM at B1. The registered verdicts there were scored before this fix and are not re-scored. On the bundled GLM-5.3 case study they run only inside the draft graph, so its class tables, `diff` output and every `validate` ratio are unchanged.
 - `diagnose` / `diff` counted an eager kernel twice when it ran less than 2 ms before the next step's first graph: the windows that attach out-of-graph kernels to a step overlapped by up to 2 ms. On an unprofiled-speed CUDA trace (Qwen3-4B on the A30, B1; the trace is not bundled) that put the LM head into two steps: 146 GEMMs and 11.67 ms per step instead of 145 and 10.77 ms. Each eager kernel now belongs to one step, and `diagnose` on that trace reproduces the census numbers of the bundled A30 cases (B1 GEMM 145 / 10.77 ms, attention 72 / 0.98 ms, other 295 / 0.79 ms; B8 other 331; B16 attention 36, other 367). The case-study traces are unchanged to the last digit: their profiler-stalled steps are about 2 s apart, so the windows never met.
 - `diagnose` classes CUDA kernels: cuBLAS `ampere_*gemm` (and `turing`, `volta`, `hopper`, `sm*`) GEMMs as `gemm`, FlashAttention `flash_fwd*` split-KV and combine kernels as `attention`, and cuBLASLt's split-K reduce as `other`. Before, every A30 GEMM was `other` and attention had no calls.
 

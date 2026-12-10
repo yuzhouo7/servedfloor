@@ -88,6 +88,9 @@ class DiagnoseUnitTests(unittest.TestCase):
         self.assertEqual(D.classify_kernel("_ZN5aiter36mla_a8w8_qh16_qseqlen1_gqaratio16_psE.kd"), "attention")
         self.assertEqual(D.classify_kernel("_ZN5aiter34fused_attn_k2_s48_tp4_r2_tl0_i0_m0E.kd"), "attention")
         self.assertEqual(D.classify_kernel("fused_attn_fwd"), "attention")
+        self.assertEqual(D.classify_kernel("void wvSplitK_hf_sml_<__hip_bfloat16, 64, 2, 16, 8, 2, 1>(int, int, int)"), "gemm")
+        self.assertEqual(D.classify_kernel("void wvSplitKQ_hf_sml_<__hip_fp8_e4m3, 64, 2>(int)"), "gemm")
+        self.assertEqual(D.classify_kernel("void LLGemm1_kernel<__hip_bfloat16, 16>(...)"), "gemm")
         self.assertEqual(D.classify_kernel("Cijk_attn_proj_MT64x64x64"), "gemm")  # an attention projection GEMM stays a GEMM
         self.assertEqual(D.classify_kernel("Cijk_Ailk_Bljk_BBS_MT384x48x64_MI16x16x1"), "gemm")
         self.assertEqual(D.classify_kernel("_ZN5aiter37dynamic_per_group_scaled_quant_kernelEv"), "other")

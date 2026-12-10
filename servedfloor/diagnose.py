@@ -47,7 +47,9 @@ _SMALL_RE = re.compile(r"splitKreduce", re.I)
 _GEMM_RE = re.compile(
     r"Cijk_|kernel_gemm|gemm_xdl|gemm_a8w8|cublas|hipblas|rocblas|cutlass|ck::.*gemm|bmm|"
     r"(?:ampere|turing|volta|hopper|sm\d+)_\w*gemm|"
-    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_",
+    r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_|"
+    # vLLM's ROCm skinny GEMMs for small M (wvSplitK*, and LLGemm1 behind ops.LLMM1)
+    r"wvSplitK|LLGemm1",
     re.I,
 )
 
