@@ -43,6 +43,7 @@ It is not a serving simulator. Calibrated with a few measured decode steps and o
 | `servedfloor throughput` | Closed-loop output tok/s, E2E and TPOT interval for C requests of fixed input/output length, calibrated from measured steps on your stack ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)) |
 | `servedfloor check` / `validate` | Both numbers next to one measured step or every bundled case, class by class (`validate` reproduces the figure from a clone; the cases are not in the wheel) |
 | `servedfloor diagnose` / `diff` | Where a profiled serving step loses time against the roofline, and what an optimisation saved ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md)) |
+| `servedfloor window judge`, `rocprof`, `export` | Whether a profiled window ran like its unprofiled neighbours (steps/s), and a rocprofv3 kernel trace turned into a `check` case and `device --extra` records ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#5-what-the-profiled-window-cost-window-judge)) |
 | `servedfloor-collect` | Measure a GPU node: read bandwidth, GEMMs, MoE, attention, minimum kernel time, all-reduce ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md)) |
 | `servedfloor selfcheck`, `kernel`, `device`, `inventory` | Interpolation error, per-kernel binding, profile building, safetensors byte inventory |
 

@@ -24,7 +24,7 @@ Output per class: model calls, measured calls, estimated ms, measured ms, measur
 
 Matching call counts check the model's kernel structure (fusions, kernels per tensor, per-layer counts) independently of timing. Classes whose counts or per-call times were calibrated from the same measurement are not independent evidence.
 
-Kernel durations from a profiled window are fine for per-class time; the profiled window's wall or step time is not (profilers can slow a graph-mode engine by an order of magnitude).
+Kernel durations from a profiled window are fine for per-class time; the profiled window's wall or step time is not (profilers can slow a graph-mode engine by an order of magnitude). `servedfloor export case` writes a case of this form from a rocprofv3 kernel trace and the unprofiled windows around it ([diagnose.md](diagnose.md#6-rocprofv3-kernel-traces-rocprof-and-export)).
 
 ## Prefill cases
 

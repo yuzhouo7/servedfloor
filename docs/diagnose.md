@@ -1,4 +1,4 @@
-# Reading a serving trace: `diagnose` and `diff`
+# Reading a serving trace: `diagnose`, `diff` and the profiled window
 
 `servedfloor diagnose` reads torch-profiler (Kineto) traces of a running engine, one file per GPU rank, and compares what the kernels took with the roofline and the minimum kernel duration of a device profile. `servedfloor diff` does the same for a baseline and a candidate trace. Both are stdlib only and run anywhere the trace files are.
 
@@ -6,7 +6,7 @@
 
 Profile a short window of steady decode (all requests decoding, none arriving), on every rank, with the engine's own torch profiler. In vLLM that is the built-in profiler: enable it at startup and call the `start_profile` / `stop_profile` endpoints around the window; the option names differ between vLLM releases, so follow the profiling page of your version. A few dozen steps are enough.
 
-Use only the kernel durations of a profiled window, never its wall or step time: with the profiler attached, a graph-mode TP8 engine on MI308X ran at about 3% of its normal steps per second. Take the unprofiled step time from the engine's iteration counter instead (see [validation.md](validation.md#how-each-number-was-measured)).
+Use only the kernel durations of a profiled window, never its wall or step time: with the profiler attached, a graph-mode TP8 engine on MI308X ran at about 3% of its normal steps per second. Take the unprofiled step time from the engine's iteration counter instead: `servedfloor window judge` ([section 5](#5-what-the-profiled-window-cost-window-judge)) reads it from the windows either side of the profiled one (see also [validation.md](validation.md#how-each-number-was-measured)).
 
 ## 2. Layout
 
@@ -35,3 +35,57 @@ What it does:
 
 - **Kernel counts.** The `calls` per class per step in `report.json` are what `[kernels]` `small_per_layer`, `small_per_draft_layer` and `small_per_step` and the kv-group `kernels` should reproduce. Divide the per-step small-kernel count by the layer count; then run `servedfloor check` on a validation case built from the same run and compare `calls model` with `calls meas`. Counts calibrated this way are not independent evidence for that run.
 - **Marginal read rate.** Over many steps of one run with measured routing, regress the unprofiled step time on the bytes the busiest rank reads (for MoE: distinct experts touched times bytes per expert). The slope is a read rate the serving kernels achieve; add it as an `hbm` extra record ([measurement-records.md](measurement-records.md#extra-records-from-serving---extra)). Say in its `what` which run it came from, and do not then use that run as an independent validation case.
+
+## 5. What the profiled window cost: `window judge`
+
+A profiler can change how an engine executes. When an engine replays captured GPU graphs, attaching a kernel tracer can make the graph replay node by node, and time attribution that divides such a window's wall time by its steps is wrong by more than an order of magnitude. So a profiled window gives two kinds of number:
+
+- **kernel durations and call counts**: usable even from a perturbed window;
+- **wall time, step time, steps per second**: usable only if the window ran like its unprofiled neighbours.
+
+`window judge` decides the second, and always reports the unprofiled step time of the neighbours (`unprofiled_step_ms`), which is the one to put next to the kernel durations.
+
+```bash
+servedfloor window sample --url http://127.0.0.1:8000/metrics --seconds 320 --out samples.jsonl &   # start before the load settles
+# ... start the profiler, wait, stop it; note the four epoch times ...
+servedfloor window judge samples.jsonl --t0 <start> --t1 <stop> --guard-t0 <start sent> --guard-t1 <stop returned> --json window.json
+```
+
+`window sample` appends one row per second: the engine's iteration counter, generated tokens, running and waiting requests. The metric names default to vLLM's; `--steps-metric` and the others name another engine's. `window judge` exits 0 when the window is usable and 1 when it is not.
+
+The rule:
+
+- The *before* neighbour is the `--window-s` seconds (default 20) ending at the start guard, the *after* neighbour the same length starting at the stop guard. The guards are when the start-profile request was *sent* and when the stop-profile request *returned*. A profiler can stall the engine for seconds while it starts or flushes its traces; without the guards that stall lands in a neighbour and the neighbours stop being a reference.
+- `NO_STEP_RATE`: a neighbour or the window has no step rate. One good neighbour does not stand in for a missing one.
+- `NEIGHBOURS_DIFFER`: the slower neighbour is more than `--max-slowdown` (default 5%) below the faster one. The load was not steady, so there is no reference.
+- `SLOWDOWN`: the window is more than `--max-slowdown` below *either* neighbour. The mean of the two is reported but not used for the verdict: a window can be within the bound of the mean and outside it against one side.
+- `LOAD_NOT_STEADY`: some window had fewer running requests than `--min-running`.
+
+The yardstick is steps per second, not tokens per second. With speculative decoding the tokens accepted per step drift between adjacent windows of the same run while the step rate holds, so a token rate would flag windows that ran normally and pass ones that did not.
+
+## 6. rocprofv3 kernel traces: `rocprof` and `export`
+
+`diagnose` reads Kineto traces. When what you have is `rocprofv3 --kernel-trace --output-format json` output (one file per process), `servedfloor rocprof` sums kernel time and calls by class and `servedfloor export` turns that summary into the two inputs that otherwise have to be assembled by hand:
+
+```bash
+servedfloor rocprof traces/ --expect-ranks 8 --json summary.json
+servedfloor export extra summary.json --what "node1, engine X, 8K decode" --ranks 8 --collective-bytes 65536 --out extra.jsonl
+servedfloor device --records node1/records.jsonl --name node1 --extra extra.jsonl --out node1.json
+servedfloor export case summary.json --window window.json --model glm53 --tp 8 --batch 8 --rows 6 --ctx 8192 --out case.json
+servedfloor check --device node1.json case.json
+```
+
+- **Classes.** Kernels are classified as `diagnose` classifies them, plus `memcpy` for runtime copies and fills. `--rules FILE` (TOML, `[[rule]]` tables with `class` and `pattern`) names the kernels of your stack; its rules are tried first and may add classes. Profilers often report C++-mangled names (`_ZN...`): write patterns on identifiers, never on `name<`.
+- **Collective waits.** Ranks of one engine do not open their trace windows at the same instant, and a traced rank runs slower than one that is not traced yet. The faster rank then spins inside a collective waiting for the slower one, and its trace shows collective calls orders of magnitude longer than the work they do. `rocprof` counts a collective call longer than max(1 ms, 20 × the rank's median un-waited call) as one median call and reports the rest as `comm_wait_ms`. The median is taken over calls under 1 ms, because on most ranks most calls in a short window are waits.
+- **`export extra`** writes [extra records](measurement-records.md#extra-records-from-serving---extra). `kernel_min` is the smallest per-class mean kernel duration (median over ranks; classes with fewer than `--min-calls` calls on a rank, and `comm` / `memcpy`, are skipped). `collective` is the median un-waited collective call. The message size is not in a kernel trace: give it with `--collective-bytes` (for a tensor-parallel all-reduce of hidden states: batch rows × hidden size × bytes per element), or no collective record is written.
+- **`export case`** writes a [validation case](validation-case.md). It divides per-rank class totals by the number of engine steps inside the profiled window. That count comes from the window's own step rate (or `--steps`); the *step time* comes from the neighbours (or `--step-ms`). Classes outside `check`'s own are mapped to `other`. Classes whose model counts you then calibrate from this case are not independent evidence for it.
+- A kernel-trace summary sums a whole trace file. It does not split decode from prefill or target from draft passes as `diagnose` does, so draft-pass kernels are booked under their own classes, not `draft`; profile a window of steady decode.
+
+## 7. What was observed about the profilers
+
+Observed with vLLM 0.33 and 0.34 ROCm builds on AMD Instinct MI308X, tensor-parallel over eight GPUs; check them on your stack rather than taking them as general.
+
+- Inside both a rocprofv3 kernel-trace window and a torch-profiler window the engine ran at about 3% of its normal steps per second. The kernel durations recorded in those windows were still usable ([case study](case-study-glm53-mi308x.md#the-profiler-lesson)).
+- `rocprofv3 --attach` could not attach to the running engine: PyTorch loads the rocprofiler SDK at start-up, and attachment is only enabled when no SDK tool is already active.
+- rocprofv3 loaded at launch with `--collection-period` had no measurable cost outside the collection window. Pass `--disable-signal-handlers true` and give the engine's workers time to shut down, or the trace files are not written.
+- The torch profiler (GPU activity only) perturbed the window about as much, and stopping it stalled the engine for several seconds; hence the guard bounds.

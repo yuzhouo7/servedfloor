@@ -21,7 +21,7 @@ One line per collective and message size: `cfg` (`tp<N>` for one group of N rank
 
 ## Extra records from serving (`--extra`)
 
-JSON lines taken from a profiled serving window (kernel durations, step times):
+JSON lines taken from a profiled serving window (kernel durations, step times). `servedfloor export extra` writes the first two from a rocprofv3 kernel trace ([diagnose.md](diagnose.md#6-rocprofv3-kernel-traces-rocprof-and-export)):
 
 | `type` | Fields | Used as |
 |---|---|---|
