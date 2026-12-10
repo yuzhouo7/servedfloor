@@ -12,6 +12,9 @@ serves (online FP8, BF16 fallbacks, MXFP4) is declared per tensor role in a mode
     servedfloor selfcheck --device mygpu.json                      # leave-one-out error of the GEMM interpolation
     servedfloor check     case.json --device mygpu.json            # kernel-level estimate vs a measured step, by class
     servedfloor kernel    --in kernels.jsonl --device mygpu.json   # {"kernel","us","bytes","flops","dtype"} per line
+    servedfloor window judge samples.jsonl --t0 T0 --t1 T1         # did a profiled window run like its neighbours
+    servedfloor rocprof   traces/ --json summary.json              # rocprofv3 kernel trace -> kernel time by class
+    servedfloor export    case summary.json --window window.json --model ergo --tp 8 --batch 1 --ctx 8192   # -> check
 
 Two numbers per decode step and rank.  (1) The roofline bound is max(bytes the step must move / measured sustained read
 bandwidth, FLOPs / measured GEMM peak); bytes are the target pass plus draft passes: weights touched plus KV and index
@@ -47,6 +50,10 @@ __version__ = "0.3.0"
 # "a16w4" (BF16 activations x MXFP4 weights) runs at the BF16 peak and "a8w4" at the FP8 peak.
 COMPUTE_FAMILY = {"bf16": "bf16", "fp8": "fp8", "a16w4": "bf16", "a8w4": "fp8"}
 TEMPLATE_RE = re.compile(r"\.\d+(?=\.|$)")
+
+
+# fields of a `collective` extra record kept in a device profile (docs/measurement-records.md); `export extra` writes these
+COLLECTIVE_KEYS = ("impl", "backend", "op", "ranks", "bytes", "us", "what")
 
 
 class ServedfloorError(ValueError):
@@ -193,7 +200,7 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
                 out["kernel_min_us"] = r["us"]
                 out["kernel_min_note"] = r.get("what", "")
             elif r.get("type") == "collective":
-                out["collectives"].append({k: r.get(k) for k in ("impl", "backend", "op", "ranks", "bytes", "us", "what")
+                out["collectives"].append({k: r.get(k) for k in COLLECTIVE_KEYS
                                            if k != "backend" or r.get(k)})
     if rccl:
         out["sources"][_rel(rccl, base)] = _sha256(rccl)
@@ -2079,6 +2086,59 @@ def main(argv: list[str] | None = None) -> int:
     df.add_argument("--max-steps", type=int)
     df.add_argument("--json", type=Path, metavar="PATH", help="write full diff report as JSON")
 
+    w = sub.add_parser("window", help="sample an engine's /metrics; judge a profiled window by steps/s against its unprofiled neighbours")
+    wsub = w.add_subparsers(dest="window_cmd", required=True)
+    ws = wsub.add_parser("sample", help="append one /metrics sample per period to a JSONL file")
+    ws.add_argument("--url", required=True, help="the engine's Prometheus endpoint, e.g. http://127.0.0.1:8000/metrics")
+    ws.add_argument("--seconds", type=float, required=True)
+    ws.add_argument("--out", required=True, type=Path)
+    ws.add_argument("--period", type=float, default=1.0)
+    from .window import VLLM_METRICS
+    for key, name in VLLM_METRICS.items():
+        ws.add_argument(f"--{key.replace('_', '-')}-metric", dest=f"{key}_metric", metavar="NAME", help=f"default {name}")
+    wj = wsub.add_parser("judge", help="verdict on a profiled window; exit 1 when its wall and step time are not usable")
+    wj.add_argument("samples", type=Path, help="JSONL from `window sample`")
+    wj.add_argument("--t0", type=float, required=True, help="window start, epoch seconds")
+    wj.add_argument("--t1", type=float, required=True, help="window end, epoch seconds")
+    wj.add_argument("--guard-t0", type=float, help="when the start-profile request was sent")
+    wj.add_argument("--guard-t1", type=float, help="when the stop-profile request returned")
+    wj.add_argument("--window-s", type=float, default=20.0, help="length of each neighbour window (default 20)")
+    wj.add_argument("--max-slowdown", type=float, default=0.05, help="allowed steps/s shortfall (default 0.05)")
+    wj.add_argument("--min-running", type=float, default=1.0, help="fewest running requests in every window (default 1)")
+    wj.add_argument("--json", type=Path, metavar="PATH", help="write the verdict as JSON (read by `export case --window`)")
+
+    rp = sub.add_parser("rocprof", help="rocprofv3 kernel-trace JSON (one file per process) -> kernel time and calls by class")
+    rp.add_argument("trace_dir", type=Path, help="directory of rocprofv3 --kernel-trace --output-format json files")
+    rp.add_argument("--expect-ranks", type=int, default=0, help="processes that must have kernel records (exit 1 otherwise)")
+    rp.add_argument("--rules", type=Path, help="kernel-class rule file (TOML), tried before the built-in classes")
+    rp.add_argument("--json", type=Path, metavar="PATH", help="write the full summary as JSON (read by `export`)")
+
+    ex = sub.add_parser("export", help="`device --extra` records or a `check` validation case from a `rocprof` summary")
+    xsub = ex.add_subparsers(dest="export_cmd", required=True)
+    xe = xsub.add_parser("extra", help="extra records (kernel_min, collective) as JSON lines")
+    xe.add_argument("summary", type=Path)
+    xe.add_argument("--what", required=True, help="where the numbers come from (node, engine, workload)")
+    xe.add_argument("--min-calls", type=int, default=20, help="ignore a class with fewer calls on a rank (default 20)")
+    xe.add_argument("--ranks", type=int, help="ranks of the collective (default: processes in the summary)")
+    xe.add_argument("--collective-bytes", type=int, help="all-reduce message size; without it no collective record")
+    xe.add_argument("--impl", default="engine", help="name of the collective implementation")
+    xe.add_argument("--out", type=Path)
+    xc = xsub.add_parser("case", help="validation case JSON for `servedfloor check`")
+    xc.add_argument("summary", type=Path)
+    xc.add_argument("--window", type=Path, help="verdict JSON from `window judge --json`")
+    xc.add_argument("--steps", type=float, help="engine steps inside the profiled window (default: from --window)")
+    xc.add_argument("--step-ms", type=float, help="unprofiled step time (default: from the --window neighbours)")
+    xc.add_argument("--model", required=True, help="model TOML path or bundled name")
+    xc.add_argument("--scenario", help="model scenario name")
+    xc.add_argument("--device", help="device JSON path or name to record in the case")
+    xc.add_argument("--label", default="")
+    xc.add_argument("--tp", type=int, required=True)
+    xc.add_argument("--ep", type=int, default=1)
+    xc.add_argument("--batch", type=int, required=True)
+    xc.add_argument("--rows", type=int, default=1, help="token rows verified per request (1 + drafts)")
+    xc.add_argument("--ctx", type=int, required=True)
+    xc.add_argument("--out", type=Path)
+
     a = ap.parse_args(argv)
     try:
         return _run(a)
@@ -2279,6 +2339,15 @@ def _run(a: argparse.Namespace) -> int:
         diag_mod.print_diff_report(diff, top_n=a.top)
         if a.json:
             a.json.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
+    elif a.cmd == "window":
+        from . import window as window_mod
+        return window_mod.run(a)
+    elif a.cmd == "rocprof":
+        from . import rocprof as rocprof_mod
+        return rocprof_mod.run(a)
+    elif a.cmd == "export":
+        from . import export as export_mod
+        return export_mod.run(a)
     return 0
 
 

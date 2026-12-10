@@ -1,0 +1,133 @@
+"""Turn a kernel-trace summary into the inputs `servedfloor device --extra` and `servedfloor check` read.
+
+The micro-benchmark collector cannot see two things that only a serving trace shows; `export extra` writes them
+from a `servedfloor rocprof` summary as extra records (docs/measurement-records.md):
+
+    servedfloor export extra summary.json --what "node1, engine X, 8K decode" \\
+        [--ranks 8 --collective-bytes 65536 --impl my-allreduce] --out extra.jsonl
+    servedfloor device --records records.jsonl --name node1 --extra extra.jsonl --out node1.json
+
+`kernel_min` is the smallest per-class mean kernel duration, the device-side time charged per small kernel;
+`collective`, written when the message size is given, is the engine's own all-reduce time per call with rank
+waits removed.
+
+    servedfloor export case summary.json --window window.json --model m.toml --tp 8 --batch 8 --rows 1 --ctx 8192 \\
+        --out case.json
+    servedfloor check --device node1.json case.json
+
+`export case` writes a validation case (docs/validation-case.md): per-class kernel milliseconds and calls per
+step (medians over ranks, divided by the steps of the profiled window) next to the *unprofiled* step time from
+the neighbour windows of `servedfloor window judge`.  The step time never comes from the profiled window.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+import sys
+
+from . import core
+from .diagnose import KERNEL_CLASSES
+
+# classes `check` compares: the kernel classes plus the draft passes
+CASE_CLASSES = (*KERNEL_CLASSES, "draft")
+
+
+def _ranks(summary: dict) -> list[dict]:
+    ranks = [r for r in summary.get("ranks", []) if r.get("kernels")] if isinstance(summary, dict) else []
+    if not ranks:
+        raise core.ServedfloorError("summary has no rank with kernel records (is it the --json of `servedfloor rocprof`?)")
+    return ranks
+
+
+def extra_records(summary: dict, what: str, *, min_calls: int = 20, ranks: int | None = None,
+                  collective_bytes: int | None = None, impl: str = "engine", op: str = "allreduce") -> list[dict]:
+    """`kernel_min` and, with a message size, `collective` extra records for `servedfloor device --extra`."""
+    rows = _ranks(summary)
+    per_class = {}
+    for cls in summary.get("classes") or rows[0]["class_ms"]:
+        if cls in ("comm", "memcpy"):
+            continue
+        means = [1000.0 * r["class_ms"][cls] / r["class_calls"][cls] for r in rows if r["class_calls"].get(cls, 0) >= min_calls]
+        if means:
+            per_class[cls] = statistics.median(means)
+    if not per_class:
+        raise core.ServedfloorError(f"no kernel class has {min_calls} calls on any rank")
+    cls, us = min(per_class.items(), key=lambda kv: kv[1])
+    out = [{"type": "kernel_min", "us": round(us, 3),
+            "what": f"{what}: smallest per-class mean kernel duration (class {cls}, median over {len(rows)} ranks)"}]
+    if collective_bytes:
+        medians = [r["comm_median_ms"] * 1000.0 for r in rows if r.get("comm_median_ms")]
+        if not medians:
+            raise core.ServedfloorError("no collective calls in the summary")
+        rec = {"impl": impl, "op": op, "ranks": ranks or len(rows), "bytes": collective_bytes,
+               "us": round(statistics.median(medians), 3),
+               "what": f"{what}: median un-waited collective call, median over {len(rows)} ranks"}
+        out.append({"type": "collective"} | {k: rec[k] for k in core.COLLECTIVE_KEYS if k in rec})
+    return out
+
+
+def validation_case(summary: dict, *, model: str, layout: dict, steps: float | None = None, verdict: dict | None = None,
+                    step_ms: float | None = None, label: str = "", device: str | None = None,
+                    scenario: str | None = None) -> dict:
+    """A decode validation case for `servedfloor check`: kernel time per class per step, unprofiled step time."""
+    rows = _ranks(summary)
+    if steps is None and verdict is not None:
+        during = (verdict.get("windows") or {}).get("during") or {}
+        if during.get("steps_per_s") is not None:
+            steps = during["steps_per_s"] * (during["t1"] - during["t0"])
+    if not steps or steps <= 0:
+        raise core.ServedfloorError("number of steps in the profiled window unknown: pass --steps or a --window verdict with a step rate")
+    basis = "caller-supplied step time"
+    if step_ms is None:
+        if verdict is None or verdict.get("unprofiled_step_ms") is None:
+            raise core.ServedfloorError("unprofiled step time unknown: pass --step-ms or a --window verdict with both neighbour windows")
+        step_ms = verdict["unprofiled_step_ms"]
+        basis = "engine iterations/s in the unprofiled windows before and after the profiled one"
+    classes = summary.get("classes") or list(rows[0]["class_ms"])
+    ms = {c: round(statistics.median(r["class_ms"][c] for r in rows) / steps, 4) for c in classes}
+    calls = {c: round(statistics.median(r["class_calls"][c] for r in rows) / steps, 2) for c in classes}
+    ms = {c: v for c, v in ms.items() if calls[c] > 0}
+    case = {"model": model}
+    if scenario:
+        case["scenario"] = scenario
+    if device:
+        case["device"] = device
+    case.update({
+        "label": label or f"servedfloor export from {summary.get('trace_dir') or 'trace'}",
+        "measured_basis": f"step: {basis}; classes: profiled kernel durations, collective waits removed",
+        "layout": layout,
+        "measured_step_ms": round(step_ms, 3),
+        "class_map": {c: (c if c in CASE_CLASSES else "other") for c in ms},
+        "measured_classes": [{"part": f"median over {len(rows)} ranks, {steps:.0f} steps",
+                              "ms": ms, "calls": {c: calls[c] for c in ms}}],
+    })
+    return case
+
+
+def _load(path, what: str) -> dict:
+    core._need_file(path, what)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise core.ServedfloorError(f"{path}: not readable JSON: {exc}") from exc
+
+
+def run(a) -> int:
+    """`servedfloor export extra|case`: to --out, else stdout."""
+    summary = _load(a.summary, "summary")
+    if a.export_cmd == "extra":
+        records = extra_records(summary, a.what, min_calls=a.min_calls, ranks=a.ranks,
+                                collective_bytes=a.collective_bytes, impl=a.impl)
+        text = "".join(json.dumps(r) + "\n" for r in records)
+    else:
+        verdict = _load(a.window, "window verdict") if a.window else None
+        layout = {"tp": a.tp, "ep": a.ep, "batch": a.batch, "rows": a.rows, "ctx": a.ctx}
+        case = validation_case(summary, model=a.model, layout=layout, steps=a.steps, verdict=verdict,
+                               step_ms=a.step_ms, label=a.label, device=a.device, scenario=a.scenario)
+        text = json.dumps(case, indent=1) + "\n"
+    if a.out:
+        a.out.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0

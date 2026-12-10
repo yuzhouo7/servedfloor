@@ -1,0 +1,161 @@
+"""Sample an engine's Prometheus /metrics and judge what a profiling window cost.
+
+A profile is only usable for wall-time attribution if the profiled window ran like its unprofiled neighbours.
+``judge`` compares engine steps per second inside the window with equal-length windows before and after the
+profiler control calls.  The two neighbours must agree with each other, and the window must meet the slowdown
+bound against each of them (a mean of the two can hide a one-sided failure).  Steps per second is the yardstick
+because with speculative decoding the tokens per step drift between adjacent windows while the step rate holds.
+
+    servedfloor window sample --url http://127.0.0.1:8000/metrics --seconds 320 --out samples.jsonl
+    servedfloor window judge samples.jsonl --t0 <epoch> --t1 <epoch> [--guard-t0 <epoch> --guard-t1 <epoch>]
+
+``--t0/--t1`` bound the profiled window; ``--guard-t0`` is when the start-profile request was sent and
+``--guard-t1`` when the stop-profile request returned, so that the profiler's own start-up and flush are never
+part of a neighbour window.  A window that is not usable still has valid kernel durations; its wall and step
+time are not.  Either way the verdict carries the unprofiled step time of the neighbours.
+
+The default metric names are vLLM's.  Stdlib only, so it runs wherever the engine does.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+from . import core
+
+SCHEMA = "servedfloor-window/v1"
+VLLM_METRICS = {
+    "steps": "vllm:iteration_tokens_total_count",
+    "gen_tokens": "vllm:generation_tokens_total",
+    "running": "vllm:num_requests_running",
+    "waiting": "vllm:num_requests_waiting",
+}
+
+
+def parse_metrics(text: str, metrics: dict[str, str] | None = None) -> dict:
+    """Sum each metric over its label sets; None when the metric is absent."""
+    out = {}
+    for key, name in (metrics or VLLM_METRICS).items():
+        vals = [float(m.group(1)) for m in re.finditer(rf"^{re.escape(name)}(?:{{[^}}]*}})? ([0-9.e+-]+)$", text, re.M)]
+        out[key] = sum(vals) if vals else None
+    return out
+
+
+def sample(url: str, seconds: float, out: Path, period: float = 1.0, stop=None, metrics: dict[str, str] | None = None) -> int:
+    """Append one /metrics sample per period until ``seconds`` pass or ``stop`` (threading.Event) is set; rows written."""
+    end, n = time.time() + seconds, 0
+    with open(out, "a", encoding="utf-8") as fh:
+        while time.time() < end and not (stop is not None and stop.is_set()):
+            t = time.time()
+            try:
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    row = {"t": t, **parse_metrics(resp.read().decode("utf-8", "replace"), metrics)}
+            except OSError as exc:
+                row = {"t": t, "error": str(exc)}
+            fh.write(json.dumps(row) + "\n")
+            fh.flush()
+            n += 1
+            time.sleep(max(0.0, period - (time.time() - t)))
+    return n
+
+
+def load_samples(path: Path) -> list[dict]:
+    """Samples of a JSONL file written by ``sample``; rows of a failed scrape are dropped."""
+    core._need_file(path, "samples")
+    rows = [r for r in core._read_jsonl(path, "samples file") if "error" not in r]
+    if any(not isinstance(r.get("t"), (int, float)) for r in rows):
+        raise core.ServedfloorError(f"{path}: every sample needs a numeric 't' (epoch seconds)")
+    return rows
+
+
+def _rate(samples: list[dict], t0: float, t1: float, key: str) -> float | None:
+    inside = [s for s in samples if t0 <= s["t"] <= t1 and s.get(key) is not None]
+    if len(inside) < 2 or inside[-1]["t"] <= inside[0]["t"]:
+        return None
+    return (inside[-1][key] - inside[0][key]) / (inside[-1]["t"] - inside[0]["t"])
+
+
+def window(samples: list[dict], t0: float, t1: float) -> dict:
+    steps, toks = _rate(samples, t0, t1, "steps"), _rate(samples, t0, t1, "gen_tokens")
+    running = [s["running"] for s in samples if t0 <= s["t"] <= t1 and s.get("running") is not None]
+    return {"t0": t0, "t1": t1, "steps_per_s": steps, "gen_tok_per_s": toks,
+            "tok_per_step": toks / steps if steps and toks is not None else None,
+            "running_min": min(running) if running else None,
+            "running_mean": sum(running) / len(running) if running else None}
+
+
+def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max_slowdown: float = 0.05,
+          min_running: float = 1.0, *, guard_t0: float | None = None, guard_t1: float | None = None) -> dict:
+    """Verdict on the profiled window t0..t1 against the unprofiled windows before and after it."""
+    before_end = t0 if guard_t0 is None else guard_t0
+    after_start = t1 if guard_t1 is None else guard_t1
+    if not before_end <= t0 < t1 <= after_start:
+        raise core.ServedfloorError("window bounds must satisfy guard-t0 <= t0 < t1 <= guard-t1")
+    if window_s <= 0 or not 0 <= max_slowdown <= 1:
+        raise core.ServedfloorError("--window-s must be positive and --max-slowdown between 0 and 1")
+    wins = {"before": window(samples, before_end - window_s, before_end),
+            "during": window(samples, t0, t1),
+            "after": window(samples, after_start, after_start + window_s)}
+    before, during, after = (wins[k]["steps_per_s"] for k in ("before", "during", "after"))
+    ratio, neighbour_ratio, unprofiled_step_ms = None, None, None
+    side_ratios = {"before": None, "after": None}
+    problems = []
+    if any(v is None or not math.isfinite(v) or v <= 0 for v in (before, after)):
+        problems.append("NO_STEP_RATE")
+    else:
+        unprofiled_step_ms = 2000.0 / (before + after)
+        neighbour_ratio = min(before, after) / max(before, after)
+        if neighbour_ratio < 1.0 - max_slowdown:
+            problems.append(f"NEIGHBOURS_DIFFER {1 - neighbour_ratio:.1%} > {max_slowdown:.0%}")
+        if during is None or not math.isfinite(during) or during < 0:
+            problems.append("NO_STEP_RATE")
+        else:
+            ratio = during / ((before + after) / 2)
+            side_ratios = {"before": during / before, "after": during / after}
+            slowest_relative = min(side_ratios.values())
+            if slowest_relative < 1.0 - max_slowdown:
+                problems.append(f"SLOWDOWN {1 - slowest_relative:.1%} > {max_slowdown:.0%}")
+    if any(w["running_min"] is None or w["running_min"] < min_running for w in wins.values()):
+        problems.append("LOAD_NOT_STEADY (a window had fewer running requests than --min-running)")
+    return {"schema": SCHEMA, "windows": wins,
+            "steps_ratio_during_over_neighbours": ratio, "steps_ratio_during_over_each": side_ratios,
+            "steps_ratio_slower_over_faster_neighbour": neighbour_ratio,
+            "unprofiled_step_ms": unprofiled_step_ms,
+            "usable": not problems, "problems": problems, "max_slowdown": max_slowdown}
+
+
+def print_verdict(verdict: dict) -> None:
+    def f(v, spec):
+        return "n/a" if v is None else format(v, spec)
+
+    print(f"  {'window':<8} {'steps/s':>9} {'tok/step':>9} {'running min':>12}")
+    for name, w in verdict["windows"].items():
+        print(f"  {name:<8} {f(w['steps_per_s'], '9.2f'):>9} {f(w['tok_per_step'], '9.2f'):>9} {f(w['running_min'], '12.0f'):>12}")
+    each = verdict["steps_ratio_during_over_each"]
+    print(f"  steps/s during ÷ before {f(each['before'], '.3f')}, ÷ after {f(each['after'], '.3f')}; "
+          f"slower ÷ faster neighbour {f(verdict['steps_ratio_slower_over_faster_neighbour'], '.3f')}")
+    print(f"  unprofiled step {f(verdict['unprofiled_step_ms'], '.2f')} ms (from the neighbours; use this next to kernel durations)")
+    if verdict["usable"]:
+        print("  USABLE: the window's wall and step time are representative")
+    else:
+        print("  NOT USABLE for wall or step time (kernel durations still are): " + "; ".join(verdict["problems"]))
+
+
+def run(a) -> int:
+    """`servedfloor window sample|judge`: exit 1 when the judged window is not usable."""
+    if a.window_cmd == "sample":
+        names = {k: getattr(a, f"{k}_metric", None) or v for k, v in VLLM_METRICS.items()}
+        n = sample(a.url, a.seconds, a.out, a.period, metrics=names)
+        print(f"{n} samples appended to {a.out}")
+        return 0
+    verdict = judge(load_samples(a.samples), a.t0, a.t1, a.window_s, a.max_slowdown, a.min_running,
+                    guard_t0=a.guard_t0, guard_t1=a.guard_t1)
+    print_verdict(verdict)
+    if a.json:
+        a.json.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
+    return 0 if verdict["usable"] else 1

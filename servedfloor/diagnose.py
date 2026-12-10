@@ -26,7 +26,9 @@ TP_RE = re.compile(r"(?:^|[/_.-])tp(\d+)(?:$|[/_.-])", re.I)
 # diff: above this share of host gaps + in-graph bubbles in the de-skewed step, the total is the profiler, not the kernels.
 WAITING_DOMINATED = 0.5
 
-# Kernel classification rules (first match wins).
+# Kernel classes, in the order the rules are tried (first match wins; no match is "other").
+KERNEL_CLASSES = ("comm", "moe", "attention", "gemm", "other")
+
 _COMM_RE = re.compile(
     r"allreduce|all_reduce|allgather|all_gather|reducescatter|reduce_scatter|alltoall|all_to_all|"
     r"rccl|nccl|lamport|cross_device_reduce|quick_allreduce|custom_ar|fly_ar|p2p|sendrecv",
