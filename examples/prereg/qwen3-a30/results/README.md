@@ -50,8 +50,8 @@ At the after-snapshot the GPU showed 52% utilisation, against 0% before, with th
 - `raw/`: client logs (one JSON line per wave, with its gate), state before and after (container names and GPU UUID replaced), and `PREREG.txt`, written by the run script before serving.
 - `score.json`: per-cell measurements, estimates and profiled class breakdowns, plus every claim verdict.
 - `sfbench2.py`, `run.sh`: the measurement client and server script as run. `run.sh` takes the image and the co-resident container names from the environment.
-- `score.py`: run as `python3 score.py RUNDIR SFDIR ../predictions.json`, with SFDIR a checkout at `23b2808`.
-- Kineto traces are not bundled (43 MB). Their sha256:
+- `score.py`: run as `python3 score.py RUNDIR SFDIR ../predictions.json`, with SFDIR a checkout at `23b2808`. Both paths must be absolute (`"$PWD/raw"`): the scorer runs servedfloor from inside SFDIR. It reads the profiled windows from `prof-*` directories inside RUNDIR and writes `RUNDIR/score.json`.
+- Kineto traces are not in the repository (43 MB). Sanitized copies are attached to the [v0.5.0 release](https://github.com/yuzhouo7/servedfloor/releases/tag/v0.5.0) as `servedfloor-prereg-traces-sanitized.tar` (sha256 `7ad1beaf3c55fe512d3fe504b421cde8bcbb7c92af92f8027b972422a4a44269`), with the sanitizer, what it removed (Python call stacks, the engine build string, host and trace ids, host pointers) and the replay commands. From them the registered scorer writes a `score.json` byte-equal to this one, the trace-dependent rows A3, A4 and B3 included. The originals' sha256:
   - B1: `220d6215d50b410c7fa9e9671cf407e29e2743ec85092f8eb7269cae27d9d761`
   - B16: `bfdf292dc88fb02b7c6364fe62f3690adea44187927686bb29806f32020fe7e2`
   - Qwen3-4B, ctx 15450: `3f6402238164779a75afa409ab6ce2d577120ee1f2e740235847a05588bb8800`
