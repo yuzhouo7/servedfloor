@@ -169,7 +169,7 @@ class Judge(unittest.TestCase):
             out = Path(tmp) / "s.jsonl"
             n = window.sample("http://127.0.0.1:9/metrics", 0.05, out, period=0.01)  # nothing listens on port 9
             self.assertEqual(n, 0)
-            self.assertTrue(out.read_text().strip())  # the failed scrapes are still recorded
+            self.assertTrue(out.read_text(encoding="utf-8").strip())  # the failed scrapes are still recorded
 
     def test_load_must_be_steady(self):
         samples = counter(lambda i: 20.0)
