@@ -14,7 +14,7 @@
   },
   "routing": {
     "rank_touch": 8.333323669673609,
-    "note": "busiest-rank distinct experts per layer from 7118 recorded TP8 routes mapped to EP4 (not routes of this run)"
+    "note": "busiest-rank distinct experts per layer from recorded TP8 routes mapped to EP4 (not routes of this run)"
   },
   "measured_step_ms": 20.3275,
   "measured_step_note": "full-graph rank-0 device step; the class buckets are piecewise-graph rank means, whose sum exceeds the full-graph step. Stock (non-mono) attention path: the engine configuration logged by both the full-graph run and the piecewise run records monokernel=False (vLLM 0.34 pre-release, TP4, DSpark5), so the attention projections ran as separate GEMMs and each target layer kept 2 all-reduces, as in the bf16_attention scenario. The per-layer all-reduce count itself is not counted in the run's records; it follows from the stock path",
