@@ -164,6 +164,13 @@ class Judge(unittest.TestCase):
         self.assertTrue(any("no running-requests metric" in p for p in v["problems"]), v["problems"])
         self.assertTrue(window.judge(samples, 30, 40, min_running=0)["usable"])
 
+    def test_sample_counts_only_successful_scrapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "s.jsonl"
+            n = window.sample("http://127.0.0.1:9/metrics", 0.05, out, period=0.01)  # nothing listens on port 9
+            self.assertEqual(n, 0)
+            self.assertTrue(out.read_text().strip())  # the failed scrapes are still recorded
+
     def test_load_must_be_steady(self):
         samples = counter(lambda i: 20.0)
         samples[50]["running"] = 0.0

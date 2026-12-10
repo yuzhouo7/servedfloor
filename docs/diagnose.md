@@ -56,7 +56,7 @@ servedfloor window judge samples.jsonl --t0 <start> --t1 <stop> --guard-t0 <star
 The rule:
 
 - The *before* neighbour is the `--window-s` seconds (default 20) ending at the start guard, the *after* neighbour the same length starting at the stop guard. The guards are when the start-profile request was *sent* and when the stop-profile request *returned*. A profiler can stall the engine for seconds while it starts or flushes its traces; without the guards that stall lands in a neighbour and the neighbours stop being a reference.
-- `NO_STEP_RATE`: a neighbour or the window has no step rate, or a neighbour's samples do not cover it (less than `--window-s` minus two sampling periods, or less than half of it). One good neighbour does not stand in for a missing one.
+- `NO_STEP_RATE`: a neighbour or the window has no step rate, or a neighbour's samples do not cover it (they span less than 90% of `--window-s` minus one sampling period, and never less than half of it). One good neighbour does not stand in for a missing one.
 - `NEIGHBOURS_DIFFER`: the slower neighbour is more than `--max-slowdown` (default 5%) below the faster one. The load was not steady, so there is no reference.
 - `SLOWDOWN`: the window is more than `--max-slowdown` below *either* neighbour. The mean of the two is reported but not used for the verdict: a window can be within the bound of the mean and outside it against one side.
 - `LOAD_NOT_STEADY`: some window had fewer running requests than `--min-running`, or the engine exports no running-requests metric. For such an engine pass `--min-running 0`, which skips this check.
@@ -71,8 +71,8 @@ The yardstick is steps per second, not tokens per second. With speculative decod
 servedfloor rocprof traces/ --expect-ranks 8 --json summary.json
 servedfloor export extra summary.json --what "node1, engine X, 8K decode" --ranks 8 --collective-bytes 65536 --out extra.jsonl
 servedfloor device --records node1/records.jsonl --name node1 --extra extra.jsonl --out node1.json
-servedfloor export case summary.json --window window.json --model qwen3-4b --tp 1 --batch 8 --ctx 8192 \\
-    --engine vLLM --engine-version 0.16 --out case.json
+servedfloor export case summary.json --window window.json --model my-model.toml --tp 8 --batch 8 --ctx 8192 \
+    --engine vLLM --engine-version 0.34 --out case.json
 servedfloor check --device node1.json case.json
 ```
 

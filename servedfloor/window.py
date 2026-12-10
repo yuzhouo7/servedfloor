@@ -47,7 +47,7 @@ def parse_metrics(text: str, metrics: dict[str, str] | None = None) -> dict:
 
 
 def sample(url: str, seconds: float, out: Path, period: float = 1.0, stop=None, metrics: dict[str, str] | None = None) -> int:
-    """Append one /metrics sample per period until ``seconds`` pass or ``stop`` (threading.Event) is set; rows written."""
+    """Append one /metrics sample per period until ``seconds`` pass or ``stop`` (threading.Event) is set; successful scrapes."""
     end, n = time.time() + seconds, 0
     with open(out, "a", encoding="utf-8") as fh:
         while time.time() < end and not (stop is not None and stop.is_set()):
@@ -59,7 +59,7 @@ def sample(url: str, seconds: float, out: Path, period: float = 1.0, stop=None, 
                 row = {"t": t, "error": str(exc)}
             fh.write(json.dumps(row) + "\n")
             fh.flush()
-            n += 1
+            n += "error" not in row
             time.sleep(max(0.0, period - (time.time() - t)))
     return n
 
@@ -116,9 +116,9 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
     ratio, neighbour_ratio, unprofiled_step_ms = None, None, None
     side_ratios = {"before": None, "after": None}
     problems = []
-    # a neighbour must be sampled over (nearly) its whole length: the first and last samples inside it may each be
-    # up to one sampling period from its ends, and never less than half the window
-    need_s = max(window_s - 2 * _period(samples), 0.5 * window_s)
+    # a neighbour must be sampled over nearly its whole length: 90% of it, less one sampling period for a slow scrape
+    # at an edge, and never less than half of it
+    need_s = max(0.9 * window_s - _period(samples), 0.5 * window_s)
     short = [k for k in ("before", "after") if wins[k]["covered_s"] < need_s]
     if short:
         problems.append(f"NO_STEP_RATE ({' and '.join(short)} sampled over less than {need_s:.1f} of {window_s:g} s)")
@@ -171,7 +171,7 @@ def run(a) -> int:
     if a.window_cmd == "sample":
         names = {k: getattr(a, f"{k}_metric", None) or v for k, v in VLLM_METRICS.items()}
         n = sample(a.url, a.seconds, a.out, a.period, metrics=names)
-        print(f"{n} samples appended to {a.out}")
+        print(f"{n} successful samples appended to {a.out}")
         return 0 if n else 1
     verdict = judge(load_samples(a.samples), a.t0, a.t1, a.window_s, a.max_slowdown, a.min_running,
                     guard_t0=a.guard_t0, guard_t1=a.guard_t1)
