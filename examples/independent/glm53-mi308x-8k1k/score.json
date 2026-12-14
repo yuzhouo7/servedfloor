@@ -1,0 +1,373 @@
+{
+ "summary": {
+  "registered": {
+   "cells": 20,
+   "inside_interval": 20,
+   "median_abs_error": 0.05160265929496699,
+   "max_abs_error": 0.17406319261893732,
+   "predicted_above_measured": 20
+  },
+  "mtp_at_measured_yield": {
+   "cells": 10,
+   "inside_interval": 10,
+   "median_abs_error": 0.05886688334980006,
+   "max_abs_error": 0.11301002401693383
+  }
+ },
+ "scores": {
+  "mtp": {
+   "cold8k-c1": {
+    "measured_tok_s": 131.88,
+    "measured_yield": 3.4059,
+    "predicted_tok_s": 132.64,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.005762814680012163,
+    "interval_tok_s": [
+     112.74,
+     152.53
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 132.7825025,
+     "error": 0.006843361389141656,
+     "interval_tok_s": [
+      112.8630025,
+      152.69715
+     ],
+     "inside_interval": true
+    }
+   },
+   "hot8k-c1": {
+    "measured_tok_s": 147.69,
+    "measured_yield": 3.3684,
+    "predicted_tok_s": 152.05,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.029521294603561676,
+    "interval_tok_s": [
+     129.24,
+     174.86
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 150.6496,
+     "error": 0.020039271446949725,
+     "interval_tok_s": [
+      128.05816,
+      173.25104
+     ],
+     "inside_interval": true
+    }
+   },
+   "cold8k-c2": {
+    "measured_tok_s": 187.67,
+    "measured_yield": 3.1533,
+    "predicted_tok_s": 205.97,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.09751158949219385,
+    "interval_tok_s": [
+     175.08,
+     236.87
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 194.04967,
+     "error": 0.03399408536260462,
+     "interval_tok_s": [
+      164.93992,
+      223.15942
+     ],
+     "inside_interval": true
+    }
+   },
+   "hot8k-c2": {
+    "measured_tok_s": 240.15,
+    "measured_yield": 3.3487,
+    "predicted_tok_s": 256.9,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.06974807412034134,
+    "interval_tok_s": [
+     218.36,
+     295.43
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 253.09547249999997,
+     "error": 0.05390577763897553,
+     "interval_tok_s": [
+      215.13233749999998,
+      291.0586075
+     ],
+     "inside_interval": true
+    }
+   },
+   "cold8k-c4": {
+    "measured_tok_s": 274.31,
+    "measured_yield": 3.5434,
+    "predicted_tok_s": 294.74,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.0744777806131749,
+    "interval_tok_s": [
+     250.53,
+     338.95
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 303.10107500000004,
+     "error": 0.10495816776639577,
+     "interval_tok_s": [
+      257.63906,
+      348.57309000000004
+     ],
+     "inside_interval": true
+    }
+   },
+   "hot8k-c4": {
+    "measured_tok_s": 382.78,
+    "measured_yield": 3.3969,
+    "predicted_tok_s": 411.33,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.07458592402946862,
+    "interval_tok_s": [
+     349.63,
+     473.03
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 410.92361750000003,
+     "error": 0.07352426328439332,
+     "interval_tok_s": [
+      349.28279,
+      472.5593675
+     ],
+     "inside_interval": true
+    }
+   },
+   "cold8k-c6": {
+    "measured_tok_s": 340.11,
+    "measured_yield": 3.6497,
+    "predicted_tok_s": 356.28,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.04754344182764392,
+    "interval_tok_s": [
+     302.84,
+     409.72
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 372.14063749999997,
+     "error": 0.09417728823027827,
+     "interval_tok_s": [
+      316.3208525,
+      427.96918
+     ],
+     "inside_interval": true
+    }
+   },
+   "hot8k-c6": {
+    "measured_tok_s": 491.32,
+    "measured_yield": 3.4337,
+    "predicted_tok_s": 541.8,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.10274362940649673,
+    "interval_tok_s": [
+     460.53,
+     623.07
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 546.844085,
+     "error": 0.11301002401693383,
+     "interval_tok_s": [
+      464.8198825,
+      628.872445
+     ],
+     "inside_interval": true
+    }
+   },
+   "cold8k-c8": {
+    "measured_tok_s": 383.16,
+    "measured_yield": 3.4988,
+    "predicted_tok_s": 399.1,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.041601419772418824,
+    "interval_tok_s": [
+     339.23,
+     458.96
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 405.54021,
+     "error": 0.058409567804572404,
+     "interval_tok_s": [
+      344.70257000000004,
+      466.36785000000003
+     ],
+     "inside_interval": true
+    }
+   },
+   "hot8k-c8": {
+    "measured_tok_s": 588.25,
+    "measured_yield": 3.2673,
+    "predicted_tok_s": 647.17,
+    "assumed_yield": 3.4,
+    "tier": "calibrated",
+    "error": 0.10016149596260093,
+    "interval_tok_s": [
+     550.1,
+     744.25
+    ],
+    "inside_interval": true,
+    "at_measured_yield": {
+     "predicted_tok_s": 623.14746,
+     "error": 0.05932419889502771,
+     "interval_tok_s": [
+      529.67036,
+      716.617925
+     ],
+     "inside_interval": true
+    }
+   }
+  },
+  "nospec": {
+   "cold8k-c1": {
+    "measured_tok_s": 57.25,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 61.82,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.07982532751091709,
+    "interval_tok_s": [
+     52.55,
+     71.1
+    ],
+    "inside_interval": true
+   },
+   "hot8k-c1": {
+    "measured_tok_s": 62.53,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 65.7,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.05069566608028153,
+    "interval_tok_s": [
+     55.85,
+     75.56
+    ],
+    "inside_interval": true
+   },
+   "cold8k-c2": {
+    "measured_tok_s": 105.84,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 109.81,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.03750944822373392,
+    "interval_tok_s": [
+     93.34,
+     126.28
+    ],
+    "inside_interval": true
+   },
+   "hot8k-c2": {
+    "measured_tok_s": 116.55,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 122.67,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.05250965250965245,
+    "interval_tok_s": [
+     104.27,
+     141.07
+    ],
+    "inside_interval": true
+   },
+   "cold8k-c4": {
+    "measured_tok_s": 172.11,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 177.6,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.03189820463656945,
+    "interval_tok_s": [
+     150.96,
+     204.24
+    ],
+    "inside_interval": true
+   },
+   "hot8k-c4": {
+    "measured_tok_s": 208.33,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 213.85,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.026496423942782954,
+    "interval_tok_s": [
+     181.77,
+     245.93
+    ],
+    "inside_interval": true
+   },
+   "cold8k-c6": {
+    "measured_tok_s": 194.01,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 227.78,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.17406319261893732,
+    "interval_tok_s": [
+     193.61,
+     261.95
+    ],
+    "inside_interval": true
+   },
+   "hot8k-c6": {
+    "measured_tok_s": 269.98,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 291.06,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.07807985776724191,
+    "interval_tok_s": [
+     247.4,
+     334.72
+    ],
+    "inside_interval": true
+   },
+   "cold8k-c8": {
+    "measured_tok_s": 261.9,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 268.14,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.023825887743413654,
+    "interval_tok_s": [
+     227.92,
+     308.36
+    ],
+    "inside_interval": true
+   },
+   "hot8k-c8": {
+    "measured_tok_s": 354.85,
+    "measured_yield": 1.0,
+    "predicted_tok_s": 360.36,
+    "assumed_yield": 1.0,
+    "tier": "calibrated",
+    "error": 0.015527687755389596,
+    "interval_tok_s": [
+     306.31,
+     414.42
+    ],
+    "inside_interval": true
+   }
+  }
+ }
+}

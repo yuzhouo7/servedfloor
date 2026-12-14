@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [Unreleased]
+
+### Added
+
+- [`examples/independent/glm53-mi308x-8k1k/`](examples/independent/glm53-mi308x-8k1k/): 20 throughput cells (GLM-5.3 TP8 on MI308X, 8K in / 1K out, cold and hot, C1–C8, MTP and no speculation) predicted with 0.5.0 from 8 calibration cases measured on another node, and registered before the run in a private repository, with an MTP yield assumed from earlier runs of this workload. They are published after the fact, not pushed before the run as `examples/prereg/` is. All 20 land inside the calibrated band; the median error is 5.2% and the maximum 17.4% (no-spec cold C6, inside by 0.2%). Every prediction is above its measurement. `predict.py` rebuilds every registered number from the calibration cases, and `score.py` reproduces the scores.
+
+### Changed
+
+- README: the throughput line no longer says that no cell has been predicted before it was measured.
+- `validate` / `throughput` summary line: the interval is "the envelope of the bundled MI308X backtest"; it said "an envelope set from these cells", which is wrong for any other set of cases.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added

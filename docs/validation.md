@@ -146,7 +146,7 @@ warning (1 case): concurrency 10 is outside the calibrated batches [1, 4, 8]: de
 warning (1 case): concurrency 9 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (2 cases): fewer than 2,048 new tokens: a TTFT-based prefill ratio includes per-request client and scheduling time and overstates prefill
 warning (2 cases): prefill ratio measured at 8192 new tokens, this workload prefills 576
-40 cells: median |error| 3.3%, max 14.9%, 40/40 inside the tier's interval (an envelope set from these cells, not an independent test); uncalibrated (at estimate) median |error| 29.0%
+40 cells: median |error| 3.3%, max 14.9%, 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 29.0%
 decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 19.0%, error -13.4% to +36.4%
 ```
 

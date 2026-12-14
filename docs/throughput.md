@@ -72,6 +72,7 @@ The bands are the envelope of the backtest below, fitted to those same cells (ma
 | DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.8% | 5.4% | +57% to +75% |
 
 - All 40 cells fall inside the ±15% interval, which was set from them; 33 of the 38 GLM cells are within 10%. Errors lean high: 32 of 40 are positive, mean +3.6%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.5%.
+- Independent cells, predicted before they were measured on another node from 8 calibration cases ([examples/independent/glm53-mi308x-8k1k](../examples/independent/glm53-mi308x-8k1k/)): 20 GLM-5.3 8K / 1K cells, C1–C8, with and without MTP, all inside the band, median error 5.2%, max 17.4%, every prediction high. The workload shape is one the backtest already has (11 cells); node, day, engine path, calibration set, C2 / C6 and the no-speculation boot are new.
 - Hot 100K runs about 10% high: its prefill ratio was measured on a cold 8K prompt. The command warns when the prefill context differs from the calibration's by more than 4×.
 - Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 3.4%.
 - The measured TPOT median is inside the model's raw interval for 31 of 40 cells and inside the printed (tier-widened) interval for all 40.

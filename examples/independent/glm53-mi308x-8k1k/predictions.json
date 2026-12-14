@@ -1,0 +1,589 @@
+{
+ "schema": "servedfloor-indep-predictions/v1",
+ "registered_utc": "2026-12-11T03:08:35+00:00",
+ "servedfloor": {
+  "version": "0.5.0",
+  "commit": "e458204a88ecce4bb37b0bf8dfbdf24593613d32",
+  "command": "servedfloor throughput --model glm53 --device mi308x --tp 8 --rows {6|1} --concurrency 1 2 4 6 8 --input 8192 --cached {0|7680} --output 1024 --chunk 8192 --yield Y --calibrate <the boot's 4 cases>; mtp assumed yield 3.4, by_yield grid [2.4, 2.8, 3.2, 3.6, 4.0, 4.4]"
+ },
+ "calibration": {
+  "host": "node1",
+  "cases": [
+   "glm53-indep-hot8k-b1-stepfit-mtp",
+   "glm53-indep-hot8k-b4-stepfit-mtp",
+   "glm53-indep-hot8k-b8-stepfit-mtp",
+   "glm53-indep-cold8k-prefill-mtp",
+   "glm53-indep-hot8k-b1-stepfit-nospec",
+   "glm53-indep-hot8k-b4-stepfit-nospec",
+   "glm53-indep-hot8k-b8-stepfit-nospec",
+   "glm53-indep-cold8k-prefill-nospec"
+  ]
+ },
+ "boots": {
+  "mtp": {
+   "cold8k-c1": {
+    "predicted_tok_s": 132.64,
+    "interval_tok_s": [
+     112.74,
+     152.53
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      97.7,
+      83.05,
+      112.36
+     ],
+     [
+      2.8,
+      112.03,
+      95.23,
+      128.84
+     ],
+     [
+      3.2,
+      125.89,
+      107.0,
+      144.77
+     ],
+     [
+      3.6,
+      139.28,
+      118.39,
+      160.17
+     ],
+     [
+      4.0,
+      152.24,
+      129.4,
+      175.07
+     ],
+     [
+      4.4,
+      164.78,
+      140.06,
+      189.49
+     ]
+    ]
+   },
+   "cold8k-c2": {
+    "predicted_tok_s": 205.97,
+    "interval_tok_s": [
+     175.08,
+     236.87
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      155.36,
+      132.06,
+      178.67
+     ],
+     [
+      2.8,
+      176.42,
+      149.96,
+      202.88
+     ],
+     [
+      3.2,
+      196.38,
+      166.92,
+      225.84
+     ],
+     [
+      3.6,
+      215.33,
+      183.03,
+      247.63
+     ],
+     [
+      4.0,
+      233.34,
+      198.34,
+      268.34
+     ],
+     [
+      4.4,
+      250.48,
+      212.91,
+      288.05
+     ]
+    ]
+   },
+   "cold8k-c4": {
+    "predicted_tok_s": 294.74,
+    "interval_tok_s": [
+     250.53,
+     338.95
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      228.89,
+      194.55,
+      263.22
+     ],
+     [
+      2.8,
+      256.75,
+      218.24,
+      295.26
+     ],
+     [
+      3.2,
+      282.54,
+      240.16,
+      324.93
+     ],
+     [
+      3.6,
+      306.49,
+      260.52,
+      352.47
+     ],
+     [
+      4.0,
+      328.79,
+      279.47,
+      378.11
+     ],
+     [
+      4.4,
+      349.6,
+      297.16,
+      402.04
+     ]
+    ]
+   },
+   "cold8k-c6": {
+    "predicted_tok_s": 356.28,
+    "interval_tok_s": [
+     302.84,
+     409.72
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      282.45,
+      240.08,
+      324.81
+     ],
+     [
+      2.8,
+      314.06,
+      266.95,
+      361.17
+     ],
+     [
+      3.2,
+      342.84,
+      291.41,
+      394.26
+     ],
+     [
+      3.6,
+      369.14,
+      313.77,
+      424.52
+     ],
+     [
+      4.0,
+      393.29,
+      334.3,
+      452.28
+     ],
+     [
+      4.4,
+      415.53,
+      353.2,
+      477.85
+     ]
+    ]
+   },
+   "cold8k-c8": {
+    "predicted_tok_s": 399.1,
+    "interval_tok_s": [
+     339.23,
+     458.96
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      321.01,
+      272.86,
+      369.16
+     ],
+     [
+      2.8,
+      354.72,
+      301.51,
+      407.93
+     ],
+     [
+      3.2,
+      385.05,
+      327.29,
+      442.8
+     ],
+     [
+      3.6,
+      412.48,
+      350.6,
+      474.35
+     ],
+     [
+      4.0,
+      437.4,
+      371.79,
+      503.01
+     ],
+     [
+      4.4,
+      460.16,
+      391.13,
+      529.18
+     ]
+    ]
+   },
+   "hot8k-c1": {
+    "predicted_tok_s": 152.05,
+    "interval_tok_s": [
+     129.24,
+     174.86
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      107.84,
+      91.67,
+      124.02
+     ],
+     [
+      2.8,
+      125.58,
+      106.74,
+      144.41
+     ],
+     [
+      3.2,
+      143.24,
+      121.76,
+      164.73
+     ],
+     [
+      3.6,
+      160.84,
+      136.72,
+      184.97
+     ],
+     [
+      4.0,
+      178.38,
+      151.62,
+      205.13
+     ],
+     [
+      4.4,
+      195.84,
+      166.47,
+      225.22
+     ]
+    ]
+   },
+   "hot8k-c2": {
+    "predicted_tok_s": 256.9,
+    "interval_tok_s": [
+     218.36,
+     295.43
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      182.68,
+      155.28,
+      210.08
+     ],
+     [
+      2.8,
+      212.5,
+      180.62,
+      244.37
+     ],
+     [
+      3.2,
+      242.14,
+      205.82,
+      278.46
+     ],
+     [
+      3.6,
+      271.61,
+      230.87,
+      312.35
+     ],
+     [
+      4.0,
+      300.91,
+      255.77,
+      346.04
+     ],
+     [
+      4.4,
+      330.03,
+      280.53,
+      379.54
+     ]
+    ]
+   },
+   "hot8k-c4": {
+    "predicted_tok_s": 411.33,
+    "interval_tok_s": [
+     349.63,
+     473.03
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      293.49,
+      249.47,
+      337.52
+     ],
+     [
+      2.8,
+      340.93,
+      289.79,
+      392.07
+     ],
+     [
+      3.2,
+      387.97,
+      329.77,
+      446.16
+     ],
+     [
+      3.6,
+      434.6,
+      369.41,
+      499.79
+     ],
+     [
+      4.0,
+      480.83,
+      408.71,
+      552.95
+     ],
+     [
+      4.4,
+      526.67,
+      447.67,
+      605.67
+     ]
+    ]
+   },
+   "hot8k-c6": {
+    "predicted_tok_s": 541.8,
+    "interval_tok_s": [
+     460.53,
+     623.07
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      387.69,
+      329.54,
+      445.84
+     ],
+     [
+      2.8,
+      449.84,
+      382.36,
+      517.31
+     ],
+     [
+      3.2,
+      511.31,
+      434.62,
+      588.01
+     ],
+     [
+      3.6,
+      572.13,
+      486.31,
+      657.95
+     ],
+     [
+      4.0,
+      632.29,
+      537.44,
+      727.13
+     ],
+     [
+      4.4,
+      691.8,
+      588.03,
+      795.58
+     ]
+    ]
+   },
+   "hot8k-c8": {
+    "predicted_tok_s": 647.17,
+    "interval_tok_s": [
+     550.1,
+     744.25
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 3.4,
+    "by_yield": [
+     [
+      2.4,
+      464.09,
+      394.48,
+      533.71
+     ],
+     [
+      2.8,
+      538.02,
+      457.32,
+      618.72
+     ],
+     [
+      3.2,
+      611.02,
+      519.36,
+      702.67
+     ],
+     [
+      3.6,
+      683.1,
+      580.64,
+      785.57
+     ],
+     [
+      4.0,
+      754.29,
+      641.15,
+      867.43
+     ],
+     [
+      4.4,
+      824.6,
+      700.91,
+      948.29
+     ]
+    ]
+   }
+  },
+  "nospec": {
+   "cold8k-c1": {
+    "predicted_tok_s": 61.82,
+    "interval_tok_s": [
+     52.55,
+     71.1
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "cold8k-c2": {
+    "predicted_tok_s": 109.81,
+    "interval_tok_s": [
+     93.34,
+     126.28
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "cold8k-c4": {
+    "predicted_tok_s": 177.6,
+    "interval_tok_s": [
+     150.96,
+     204.24
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "cold8k-c6": {
+    "predicted_tok_s": 227.78,
+    "interval_tok_s": [
+     193.61,
+     261.95
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "cold8k-c8": {
+    "predicted_tok_s": 268.14,
+    "interval_tok_s": [
+     227.92,
+     308.36
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "hot8k-c1": {
+    "predicted_tok_s": 65.7,
+    "interval_tok_s": [
+     55.85,
+     75.56
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "hot8k-c2": {
+    "predicted_tok_s": 122.67,
+    "interval_tok_s": [
+     104.27,
+     141.07
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "hot8k-c4": {
+    "predicted_tok_s": 213.85,
+    "interval_tok_s": [
+     181.77,
+     245.93
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "hot8k-c6": {
+    "predicted_tok_s": 291.06,
+    "interval_tok_s": [
+     247.4,
+     334.72
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   },
+   "hot8k-c8": {
+    "predicted_tok_s": 360.36,
+    "interval_tok_s": [
+     306.31,
+     414.42
+    ],
+    "tier": "calibrated",
+    "assumed_yield": 1.0
+   }
+  }
+ },
+ "published_copy": "The registered file (sha256 151f44a9a6ac3ae0d42cb073419ba09e4f66108a312c1bdebb21384beae0608d) differs from this copy in two fields only: calibration.host named the calibration machine and is replaced by its public label node1, and calibration.run_id, an internal job id, is removed. Every prediction is unchanged."
+}

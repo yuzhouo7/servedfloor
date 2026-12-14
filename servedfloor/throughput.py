@@ -408,8 +408,8 @@ def print_throughput_validation(res: list[dict]) -> None:
     s = throughput_summary(res)
     if s:
         print(f"{s['cells']} cells: median |error| {s['median_abs_error']:.1%}, max {s['max_abs_error']:.1%}, "
-              f"{s['within_band']}/{s['cells']} inside the tier's interval (an envelope set from these cells, not an "
-              f"independent test); uncalibrated (at estimate) median |error| "
+              f"{s['within_band']}/{s['cells']} inside the tier's interval (the envelope of the bundled MI308X backtest, "
+              f"docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| "
               f"{s['at_estimate_median_abs_error']:.1%}")
         d = s["decode_only"]
         if d["cells"]:

@@ -1,0 +1,15 @@
+{
+ "kind": "prefill",
+ "model": "glm53",
+ "label": "GLM-5.3 TP8 MTP5 cold 8,192-token prompt, C1, vLLM 0.34 (pre-release) ROCm, tuned path, node1: client time to first token",
+ "measured_basis": "client TTFT, unprofiled",
+ "measured_note": "median TTFT of 6 sequential requests with no prefix-cache hit; max-num-batched-tokens 8192",
+ "layout": {
+  "tp": 8,
+  "ep": 1,
+  "new": 8192,
+  "cached": 0,
+  "chunk": 8192
+ },
+ "measured_ttft_s": 1.0945
+}
