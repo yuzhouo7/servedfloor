@@ -1,4 +1,4 @@
-"""Prefill and validate output stays at 0.5.1's when a spec declares none of the opt-in prefill fields."""
+"""Prefill and validate output moves only in a commit that regenerates the snapshot and says why."""
 
 import importlib.util
 import json
@@ -34,8 +34,8 @@ def _diff(a, b, path="", out=None, rel=1e-9):
 
 
 class PrefillSnapshot(unittest.TestCase):
-    def test_unchanged_without_opt_in_fields(self):
-        want = json.loads((HERE / "prefill-0.5.1.json").read_text(encoding="utf-8"))
+    def test_matches_snapshot(self):
+        want = json.loads((HERE / "prefill.json").read_text(encoding="utf-8"))
         diffs = _diff(want, make_snapshot.snapshot())
         self.assertEqual(diffs, [], "\n".join(diffs[:40]))
 

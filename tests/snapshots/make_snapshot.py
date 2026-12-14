@@ -1,5 +1,7 @@
-"""Write tests/snapshots/prefill-0.5.1.json: the prefill and validate output that 0.6.0's opt-in prefill fields must
-leave unchanged when a spec does not declare them. Rerun only on purpose, and say in the commit why the numbers moved.
+"""Write tests/snapshots/prefill.json: the prefill and validate output of every bundled model and case set.
+
+A change that moves any of it regenerates this file in the same commit, and the commit says what moved and why
+(0.5.1's output until the bundled index groups declared logits_bytes). Rerun only on purpose.
 
     python3 -B tests/snapshots/make_snapshot.py
 """
@@ -17,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from servedfloor import core  # noqa: E402
 
-OUT = Path(__file__).with_name("prefill-0.5.1.json")
+OUT = Path(__file__).with_name("prefill.json")
 # model, scenario, device, tp, ep, chunk, new tokens, cached
 PREFILL = [
     ("glm53", None, "mi308x", 8, 1, 8192, [8192, 131072], [0, 7680]),

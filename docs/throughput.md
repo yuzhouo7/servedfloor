@@ -56,27 +56,27 @@ Prefill matters even for decode-heavy shapes: at 8K in / 1K out it is 13–45% o
 | `decode-calibrated` | `k_dec` only; prefill priced with it | −30% / +20%, and a warning when prefill is over 10% of engine time |
 | `uncalibrated` | none | none: "at-estimate throughput, not a prediction"; the bundled benchmarks measured 0.57–0.92× of it |
 
-The bands are the envelope of the backtest below, fitted to those same cells (max error 14.9%): not a confidence interval, and only for a stack like the one measured. Calibration cases must match the model, scenario and device (a mismatch is refused); measure them on the same engine version, kernels and node type as the workload.
+The bands are the envelope of the backtest below, fitted to those same cells (max error 14.9% when it was set in 0.4.0, 14.3% since 0.6.0): not a confidence interval, and only for a stack like the one measured. Calibration cases must match the model, scenario and device (a mismatch is refused); measure them on the same engine version, kernels and node type as the workload.
 
 ## Backtest
 
-`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). Calibration and scored cells can still share a session: the GLM-5.3 prefill ratio is the first cell of the `glm53-tput-8k1k-a` session, which with its `-b` arm supplies 11 scored cells, and the two DeepSeek-V4.1-Flash cells take their prefill ratio from their own session's cold 8K cell. The 27 GLM-5.3 cells from the other sessions give median 3.3% and max 14.9%; the 11 same-session cells 3.2% and 6.5%. The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
+`servedfloor validate` scores every `"kind": "throughput"` case in [`examples/validation/`](../examples/validation/): each names the decode and prefill cases it is calibrated from, and a case never calibrates from its own cells (cells listed in `calibrate_cells` fit a ratio and are not scored). Calibration and scored cells can still share a session: the GLM-5.3 prefill ratio is the first cell of the `glm53-tput-8k1k-a` session, which with its `-b` arm supplies 11 scored cells, and the two DeepSeek-V4.1-Flash cells take their prefill ratio from their own session's cold 8K cell. The 27 GLM-5.3 cells from the other sessions give median 2.8% and max 14.3%; the 11 same-session cells 3.2% and 6.5%. The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release), the prefill ratio from one C1 TTFT; the throughput cells are client benchmarks of a later release on several nodes of the same type: nine arms from seven benchmark sessions (`-a` / `-b` pairs are two arms of one session).
 
 | Cells (MI308X, closed loop, 1,024 out) | n | Median \|error\| | Max \|error\| | Uncalibrated error |
 |---|---|---|---|---|
-| GLM-5.3 TP8 MTP5, all | 38 | 3.3% | 14.9% | +9% to +48% |
+| GLM-5.3 TP8 MTP5, all | 38 | 3.0% | 14.3% | +9% to +47% |
 | cold 8K, C1–C10 | 14 | 2.2% | 12.0% | +18% to +43% |
 | hot 8K (93% cached), C1–C8 | 6 | 4.2% | 6.2% | +9% to +17% |
-| hot 50K (93% cached), C7–C10 | 9 | 2.5% | 14.1% | +20% to +38% |
-| hot 100K (93% cached), C7–C10 | 9 | 9.2% | 14.9% | +32% to +48% |
-| DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.8% | 5.4% | +57% to +75% |
+| hot 50K (93% cached), C7–C10 | 9 | 2.2% | 13.9% | +20% to +38% |
+| hot 100K (93% cached), C7–C10 | 9 | 8.7% | 14.3% | +31% to +47% |
+| DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.9% | 5.7% | +56% to +75% |
 
-- All 40 cells fall inside the ±15% interval, which was set from them; 33 of the 38 GLM cells are within 10%. Errors lean high: 32 of 40 are positive, mean +3.6%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 10.5%.
+- All 40 cells fall inside the ±15% interval, which was set from them; 35 of the 38 GLM cells are within 10%. Errors lean high: 32 of 40 are positive, mean +3.4%. Without the three C9 cells (flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found) the GLM maximum is 9.8%.
 - Independent cells, predicted before they were measured on another node from 8 calibration cases ([examples/independent/glm53-mi308x-8k1k](../examples/independent/glm53-mi308x-8k1k/)): 20 GLM-5.3 8K / 1K cells, C1–C8, with and without MTP, all inside the band, median error 5.2%, max 17.4%, every prediction high. The workload shape is one the backtest already has (11 cells); node, day, engine path, calibration set, C2 / C6 and the no-speculation boot are new.
 - Hot 100K runs about 10% high: its prefill ratio was measured on a cold 8K prompt. The command warns when the prefill context differs from the calibration's by more than 4×.
-- Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 3.4%.
+- Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.2% and 2.9%.
 - The measured TPOT median is inside the model's raw interval for 31 of 40 cells and inside the printed (tier-widened) interval for all 40.
-- Other tiers on the same cells (`validate` prints the decode-only line): **decode-calibrated** median 19.0%, error −13.4% to +36.4% (high on GLM-5.3, whose prefill is relatively slower than its decode; low on DeepSeek-V4.1-Flash); **bench-calibrated**, one GLM cell predicting every other GLM cell (1,406 pairs), median 7.9%, p90 18.1%, max 36.0%, 99.3% within ±30% and every pair within one benchmark session within ±22%.
+- Other tiers on the same cells (`validate` prints the decode-only line): **decode-calibrated** median 18.9%, error −13.7% to +35.8% (high on GLM-5.3, whose prefill is relatively slower than its decode; low on DeepSeek-V4.1-Flash); **bench-calibrated**, one GLM cell predicting every other GLM cell (1,406 pairs), median 7.8%, p90 17.7%, max 35.4%, 99.4% within ±30% and every pair within one benchmark session within ±22%.
 - Ratios measured on one stack do not carry to another. In runs not bundled here, these GLM-5.3 ratios applied to a differently tuned GLM-5.3 stack were 21–29% low, and a DeepSeek-V4.1-Flash TP8 stack measured about a third of its at-estimate rate.
 
 ## Not modelled

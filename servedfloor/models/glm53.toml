@@ -180,6 +180,8 @@ per = "row"
 
 [[kv_groups]]
 name = "indexer-scan"
+logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
+logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
 attn_kind = "indexer"
 attn_head_dim = 128
@@ -210,6 +212,8 @@ per = "row"
 
 [[kv_groups]]
 name = "mtp-indexer-scan"
+logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
+logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
 attn_kind = "indexer"
 attn_head_dim = 128
@@ -248,6 +252,8 @@ per = "row"
 
 [[scenarios.rocm_stock.kv_groups]]
 name = "indexer-scan"
+logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
+logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
 attn_kind = "indexer"
 attn_head_dim = 128
@@ -278,6 +284,8 @@ per = "row"
 
 [[scenarios.rocm_stock.kv_groups]]
 name = "mtp-indexer-scan"
+logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
+logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
 attn_kind = "indexer"
 attn_head_dim = 128

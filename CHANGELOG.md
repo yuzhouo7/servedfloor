@@ -4,8 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Index groups may declare `logits_bytes` and `logits_budget_mb` ([model-spec.md](docs/model-spec.md)). A sparse-attention indexer writes one score per query and visible key, and its top-k kernel reads them back; with `logits_bytes` both passes count in the group's traffic, and the kernel estimate books the top-k read after the scoring kernel instead of inside its max. `logits_budget_mb` follows vLLM's `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` split of a prefill chunk on the query axis, each extra sub-chunk reading the keys again.
+- `tests/test_prefill_snapshot.py`: every bundled model's `prefill` output and both `validate` sets, held to a snapshot that a change regenerates in the commit that moves it.
+
 ### Changed
 
+- The bundled GLM-5.3 and DeepSeek-V4.1-Flash index groups declare fp32 scores (`logits_bytes = 4`) and vLLM's default 512 MB budget. Every roofline bound is unchanged except decode ones that move by under 0.3%. Kernel estimates: GLM-5.3 cold 128K prefill 18.61 → 18.77 s (measured ÷ estimate 1.97 → 1.95), cold 8K +0.1%, a cold 971K prompt 329.7 → 338.8 s; decode under 0.1%. Throughput backtest: median error 3.3% → 3.0%, maximum 14.9% → 14.3% (the hot 50K / 100K cells, priced at a ratio measured on cold 8K, come down slightly); the ±15% band is not refitted. Independent GLM-5.3 cells unchanged (median 5.1%, maximum 17.4%).
 - Kernel classes: the sparse-attention top-k kernels of prefill chunks (`top_k_per_row_prefill`, `topk_per_row_*`, `radix_topk_*_prefill`) are `attention`, as their decode forms already were; they fell to `other`. MoE gating top-k stays `moe`, and KV-cache writes stay with the small kernels in `other`, as `check` books them. No bundled case or snapshot moves.
 
 ## [0.5.1] - 2026-12-14
