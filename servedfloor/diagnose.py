@@ -40,7 +40,7 @@ _MOE_RE = re.compile(
     re.I,
 )
 _ATTN_RE = re.compile(
-    r"mla_|kn_mla|flash_attn|flash_fwd|paged_attention|mqa_logits|topKPerRow|top_k_per_row|topk\w*decode|"
+    r"mla_|kn_mla|flash_attn|flash_fwd|paged_attention|mqa_logits|topKPerRow|top_?k_?per_?row|topk\w*(?:decode|prefill)|"
     r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )

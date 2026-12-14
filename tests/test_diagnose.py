@@ -88,6 +88,14 @@ class DiagnoseUnitTests(unittest.TestCase):
         self.assertEqual(D.classify_kernel("_ZN5aiter36mla_a8w8_qh16_qseqlen1_gqaratio16_psE.kd"), "attention")
         self.assertEqual(D.classify_kernel("_ZN5aiter34fused_attn_k2_s48_tp4_r2_tl0_i0_m0E.kd"), "attention")
         self.assertEqual(D.classify_kernel("fused_attn_fwd"), "attention")
+        # Sparse-attention top-k for prefill chunks is attention, like its decode form; MoE gating top-k stays MoE.
+        for n in ("vllm::top_k_per_row_prefill", "topk_per_row_prefill_kernel", "radix_topk_one_block_prefill_kernel",
+                  "radix_topk_one_block_decode_kernel", "vllm::topKPerRowDecode"):
+            self.assertEqual(D.classify_kernel(n), "attention", n)
+        self.assertEqual(D.classify_kernel("topkGatingSoftmax"), "moe")
+        # KV-cache writes stay with the small kernels ("other"), as core books them; not a prefill-only class.
+        self.assertEqual(D.classify_kernel("reshape_and_cache_flash_kernel"), "other")
+        self.assertEqual(D.classify_kernel("swap_blocks"), "other")
         self.assertEqual(D.classify_kernel("void wvSplitK_hf_sml_<__hip_bfloat16, 64, 2, 16, 8, 2, 1>(int, int, int)"), "gemm")
         self.assertEqual(D.classify_kernel("void wvSplitKQ_hf_sml_<__hip_fp8_e4m3, 64, 2>(int)"), "gemm")
         self.assertEqual(D.classify_kernel("void LLGemm1_kernel<__hip_bfloat16, 16>(...)"), "gemm")

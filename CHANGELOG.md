@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [Unreleased]
+
+### Changed
+
+- Kernel classes: the sparse-attention top-k kernels of prefill chunks (`top_k_per_row_prefill`, `topk_per_row_*`, `radix_topk_*_prefill`) are `attention`, as their decode forms already were; they fell to `other`. MoE gating top-k stays `moe`, and KV-cache writes stay with the small kernels in `other`, as `check` books them. No bundled case or snapshot moves.
+
 ## [0.5.1] - 2026-12-14
 
 ### Added
