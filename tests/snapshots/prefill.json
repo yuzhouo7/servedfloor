@@ -218,9 +218,9 @@
      "chunks": 16,
      "decode_batch": 0,
      "ep": 4,
-     "input_tok_per_s_kernel_est": 13969.588200890757,
+     "input_tok_per_s_kernel_est": 13970.221524915125,
      "input_tok_per_s_roofline": 25503.85676525569,
-     "kernel_est_ms": 9382.667414036036,
+     "kernel_est_ms": 9382.242061533547,
      "new": 131072,
      "roofline_ms": 5139.301134194005,
      "steps": [
@@ -299,7 +299,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 194.2952
+         "ms": 194.2936
         },
         "comm": {
          "calls": 80.0,
@@ -320,11 +320,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 533.2215521952089,
+       "kernel_est_ms": 533.2199052443732,
        "roofline_ms": 269.9849159100249,
        "t_attention_compute_ms": 56.36360155388283,
        "t_compute_ms": 269.9849159100249,
-       "t_mem_ms": 31.103694174603497
+       "t_mem_ms": 31.103328140852508
       },
       {
        "binding": "compute",
@@ -333,7 +333,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 203.9729
+         "ms": 203.9707
         },
         "comm": {
          "calls": 80.0,
@@ -354,11 +354,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 542.8991889217319,
+       "kernel_est_ms": 542.8969929872844,
        "roofline_ms": 279.30767299395916,
        "t_attention_compute_ms": 65.6863586378171,
        "t_compute_ms": 279.30767299395916,
-       "t_mem_ms": 31.814880817171986
+       "t_mem_ms": 31.814331833560097
       },
       {
        "binding": "compute",
@@ -367,7 +367,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 213.6541
+         "ms": 213.6478
         },
         "comm": {
          "calls": 80.0,
@@ -388,11 +388,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 552.5803940417323,
+       "kernel_est_ms": 552.5740807301956,
        "roofline_ms": 288.6304300778934,
        "t_attention_compute_ms": 75.00911572175134,
        "t_compute_ms": 288.6304300778934,
-       "t_mem_ms": 32.53320424669496
+       "t_mem_ms": 32.53225968929594
       },
       {
        "binding": "compute",
@@ -401,7 +401,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 223.3357
+         "ms": 223.3249
         },
         "comm": {
          "calls": 80.0,
@@ -422,11 +422,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 562.262038348622,
+       "kernel_est_ms": 562.2511684731066,
        "roofline_ms": 297.95318716182766,
        "t_attention_compute_ms": 84.3318728056856,
        "t_compute_ms": 297.95318716182766,
-       "t_mem_ms": 33.25240604999696
+       "t_mem_ms": 33.25119777673984
       },
       {
        "binding": "compute",
@@ -435,7 +435,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 233.0146
+         "ms": 233.002
         },
         "comm": {
          "calls": 80.0,
@@ -456,11 +456,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 571.9409377374525,
+       "kernel_est_ms": 571.9282562160179,
        "roofline_ms": 307.2759442457619,
        "t_attention_compute_ms": 93.65462988961986,
        "t_compute_ms": 307.2759442457619,
-       "t_mem_ms": 33.96611801718011
+       "t_mem_ms": 33.964564752756736
       },
       {
        "binding": "compute",
@@ -469,7 +469,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 242.6935
+         "ms": 242.679
         },
         "comm": {
          "calls": 80.0,
@@ -490,11 +490,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 581.6198371262828,
+       "kernel_est_ms": 581.6053439589291,
        "roofline_ms": 316.59870132969615,
        "t_attention_compute_ms": 102.9773869735541,
        "t_compute_ms": 316.59870132969615,
-       "t_mem_ms": 34.67982998436326
+       "t_mem_ms": 34.67801833844404
       },
       {
        "binding": "compute",
@@ -503,7 +503,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 252.3789
+         "ms": 252.3561
         },
         "comm": {
          "calls": 80.0,
@@ -524,11 +524,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 591.3051596233722,
+       "kernel_est_ms": 591.2824317018402,
        "roofline_ms": 325.92145841363043,
        "t_attention_compute_ms": 112.30014405748837,
        "t_compute_ms": 325.92145841363043,
-       "t_mem_ms": 35.406388168064495
+       "t_mem_ms": 35.40421592997989
       },
       {
        "binding": "compute",
@@ -537,7 +537,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 262.064
+         "ms": 262.0332
         },
         "comm": {
          "calls": 80.0,
@@ -558,11 +558,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 600.990262527017,
+       "kernel_est_ms": 600.9595194447514,
        "roofline_ms": 335.24421549756465,
        "t_attention_compute_ms": 121.62290114142262,
        "t_compute_ms": 335.24421549756465,
-       "t_mem_ms": 36.13250716487622
+       "t_mem_ms": 36.13004681761875
       },
       {
        "binding": "compute",
@@ -571,7 +571,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 271.7441
+         "ms": 271.7103
         },
         "comm": {
          "calls": 80.0,
@@ -592,11 +592,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 610.6704245781546,
+       "kernel_est_ms": 610.6366071876625,
        "roofline_ms": 344.5669725814989,
        "t_attention_compute_ms": 130.94565822535685,
        "t_compute_ms": 344.5669725814989,
-       "t_mem_ms": 36.84874445667404
+       "t_mem_ms": 36.84594860751782
       },
       {
        "binding": "compute",
@@ -605,7 +605,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 281.4328
+         "ms": 281.3874
         },
         "comm": {
          "calls": 80.0,
@@ -626,11 +626,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 620.3591507736377,
+       "kernel_est_ms": 620.3136949305737,
        "roofline_ms": 353.88972966543315,
        "t_attention_compute_ms": 140.26841530929113,
        "t_compute_ms": 353.88972966543315,
-       "t_mem_ms": 37.58211003716264
+       "t_mem_ms": 37.57903462989663
       },
       {
        "binding": "compute",
@@ -639,7 +639,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 291.1137
+         "ms": 291.0645
         },
         "comm": {
          "calls": 80.0,
@@ -660,11 +660,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 630.0400265034708,
+       "kernel_est_ms": 629.9907826734849,
        "roofline_ms": 363.21248674936743,
        "t_attention_compute_ms": 149.59117239322538,
        "t_compute_ms": 363.21248674936743,
-       "t_mem_ms": 38.29977468635136
+       "t_mem_ms": 38.29635308165628
       },
       {
        "binding": "compute",
@@ -673,7 +673,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 300.8023
+         "ms": 300.7416
         },
         "comm": {
          "calls": 80.0,
@@ -694,11 +694,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 639.7285880038704,
+       "kernel_est_ms": 639.6678704163961,
        "roofline_ms": 372.53524383330165,
        "t_attention_compute_ms": 158.91392947715966,
        "t_compute_ms": 372.53524383330165,
-       "t_mem_ms": 39.032810876672826
+       "t_mem_ms": 39.029092263265845
       },
       {
        "binding": "compute",
@@ -707,7 +707,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 310.4837
+         "ms": 310.4187
         },
         "comm": {
          "calls": 80.0,
@@ -728,11 +728,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 649.4100127173155,
+       "kernel_est_ms": 649.3449581593072,
        "roofline_ms": 381.8580009172359,
        "t_attention_compute_ms": 168.23668656109388,
        "t_compute_ms": 381.8580009172359,
-       "t_mem_ms": 39.75157349308532
+       "t_mem_ms": 39.74752452450094
       },
       {
        "binding": "compute",
@@ -741,7 +741,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 320.1651
+         "ms": 320.0957
         },
         "comm": {
          "calls": 80.0,
@@ -762,15 +762,15 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 659.0914374307606,
+       "kernel_est_ms": 659.0220459022185,
        "roofline_ms": 391.1807580011702,
        "t_attention_compute_ms": 177.55944364502815,
        "t_compute_ms": 391.1807580011702,
-       "t_mem_ms": 40.470336109497794
+       "t_mem_ms": 40.46599913896391
       }
      ],
      "tp": 4,
-     "ttft_kernel_est_s": 9.382667414036035
+     "ttft_kernel_est_s": 9.382242061533546
     },
     {
      "cached": 50000,
@@ -778,9 +778,9 @@
      "chunks": 1,
      "decode_batch": 0,
      "ep": 4,
-     "input_tok_per_s_kernel_est": 14298.110060531284,
+     "input_tok_per_s_kernel_est": 14298.431222227491,
      "input_tok_per_s_roofline": 26576.607672741273,
-     "kernel_est_ms": 572.9428550569994,
+     "kernel_est_ms": 572.9299860019051,
      "new": 8192,
      "roofline_ms": 308.24099527202856,
      "steps": [
@@ -791,7 +791,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 234.0166
+         "ms": 234.0037
         },
         "comm": {
          "calls": 80.0,
@@ -812,15 +812,15 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 572.9428550569994,
+       "kernel_est_ms": 572.9299860019051,
        "roofline_ms": 308.24099527202856,
        "t_attention_compute_ms": 94.61968091588649,
        "t_compute_ms": 308.24099527202856,
-       "t_mem_ms": 34.03999835753305
+       "t_mem_ms": 34.038414936539205
       }
      ],
      "tp": 4,
-     "ttft_kernel_est_s": 0.5729428550569994
+     "ttft_kernel_est_s": 0.5729299860019051
     },
     {
      "cached": 50000,
@@ -828,9 +828,9 @@
      "chunks": 16,
      "decode_batch": 0,
      "ep": 4,
-     "input_tok_per_s_kernel_est": 12689.386868801274,
+     "input_tok_per_s_kernel_est": 12690.777142331754,
      "input_tok_per_s_roofline": 21662.69237787527,
-     "kernel_est_ms": 10329.261874918466,
+     "kernel_est_ms": 10328.130305179824,
      "new": 131072,
      "roofline_ms": 6050.586774424567,
      "steps": [
@@ -841,7 +841,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 234.0166
+         "ms": 234.0037
         },
         "comm": {
          "calls": 80.0,
@@ -862,11 +862,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 572.9428550569994,
+       "kernel_est_ms": 572.9299860019051,
        "roofline_ms": 308.24099527202856,
        "t_attention_compute_ms": 94.61968091588649,
        "t_compute_ms": 308.24099527202856,
-       "t_mem_ms": 34.03999835753305
+       "t_mem_ms": 34.038414936539205
       },
       {
        "binding": "compute",
@@ -875,7 +875,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 243.7012
+         "ms": 243.6808
         },
         "comm": {
          "calls": 80.0,
@@ -896,11 +896,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 582.6275377522894,
+       "kernel_est_ms": 582.6070737448164,
        "roofline_ms": 317.5637523559628,
        "t_attention_compute_ms": 103.94243799982074,
        "t_compute_ms": 317.5637523559628,
-       "t_mem_ms": 34.765276937635804
+       "t_mem_ms": 34.76342275084784
       },
       {
        "binding": "compute",
@@ -909,7 +909,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 253.3808
+         "ms": 253.3579
         },
         "comm": {
          "calls": 80.0,
@@ -930,11 +930,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 592.3071508198153,
+       "kernel_est_ms": 592.2841614877275,
        "roofline_ms": 326.886509439897,
        "t_attention_compute_ms": 113.26519508375499,
        "t_compute_ms": 326.886509439897,
-       "t_mem_ms": 35.48041626220986
+       "t_mem_ms": 35.47821097252402
       },
       {
        "binding": "compute",
@@ -943,7 +943,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 263.066
+         "ms": 263.0349
         },
         "comm": {
          "calls": 80.0,
@@ -964,11 +964,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 601.9923105518418,
+       "kernel_est_ms": 601.9612492306387,
        "roofline_ms": 336.2092665238313,
        "t_attention_compute_ms": 122.58795216768925,
        "t_compute_ms": 336.2092665238313,
-       "t_mem_ms": 36.20664891578498
+       "t_mem_ms": 36.20415045062243
       },
       {
        "binding": "compute",
@@ -977,7 +977,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 272.7462
+         "ms": 272.712
         },
         "comm": {
          "calls": 80.0,
@@ -998,11 +998,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 611.6724726029794,
+       "kernel_est_ms": 611.6383369735499,
        "roofline_ms": 345.53202360776555,
        "t_attention_compute_ms": 131.9107092516235,
        "t_compute_ms": 345.53202360776555,
-       "t_mem_ms": 36.922886207582806
+       "t_mem_ms": 36.92005899559328
       },
       {
        "binding": "compute",
@@ -1011,7 +1011,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 282.435
+         "ms": 282.3891
         },
         "comm": {
          "calls": 80.0,
@@ -1032,11 +1032,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 621.3612726753587,
+       "kernel_est_ms": 621.3154247164609,
        "roofline_ms": 354.8547806916998,
        "t_attention_compute_ms": 141.23346633555778,
        "t_compute_ms": 354.8547806916998,
-       "t_mem_ms": 37.65639954186382
+       "t_mem_ms": 37.65328489084743
       },
       {
        "binding": "compute",
@@ -1045,7 +1045,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 292.1158
+         "ms": 292.0662
         },
         "comm": {
          "calls": 80.0,
@@ -1066,11 +1066,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 631.0421484051919,
+       "kernel_est_ms": 630.9925124593722,
        "roofline_ms": 364.17753777563405,
        "t_attention_compute_ms": 150.556223419492,
        "t_compute_ms": 364.17753777563405,
-       "t_mem_ms": 38.37406419105253
+       "t_mem_ms": 38.370609615173734
       },
       {
        "binding": "compute",
@@ -1079,7 +1079,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 301.8045
+         "ms": 301.7433
         },
         "comm": {
          "calls": 80.0,
@@ -1100,11 +1100,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 640.7307667339732,
+       "kernel_est_ms": 640.6696002022834,
        "roofline_ms": 373.5002948595683,
        "t_attention_compute_ms": 159.87898050342628,
        "t_compute_ms": 373.5002948595683,
-       "t_mem_ms": 39.1072140381374
+       "t_mem_ms": 39.10345762849543
       },
       {
        "binding": "compute",
@@ -1113,7 +1113,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 311.4859
+         "ms": 311.4204
         },
         "comm": {
          "calls": 80.0,
@@ -1134,11 +1134,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 650.4121914474182,
+       "kernel_est_ms": 650.3466879451945,
        "roofline_ms": 382.8230519435026,
        "t_attention_compute_ms": 169.20173758736053,
        "t_compute_ms": 382.8230519435026,
-       "t_mem_ms": 39.82597665454988
+       "t_mem_ms": 39.821894125053305
       },
       {
        "binding": "compute",
@@ -1147,7 +1147,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 321.1788
+         "ms": 321.0975
         },
         "comm": {
          "calls": 80.0,
@@ -1168,11 +1168,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 660.1051088968866,
+       "kernel_est_ms": 660.0237756881057,
        "roofline_ms": 392.1458090274368,
        "t_attention_compute_ms": 178.52449467129478,
        "t_compute_ms": 392.1458090274368,
-       "t_mem_ms": 40.56772474300916
+       "t_mem_ms": 40.56334836788985
       },
       {
        "binding": "compute",
@@ -1181,7 +1181,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 330.8609
+         "ms": 330.7746
         },
         "comm": {
          "calls": 80.0,
@@ -1202,11 +1202,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 669.7872472890272,
+       "kernel_est_ms": 669.700863431017,
        "roofline_ms": 401.4685661113711,
        "t_attention_compute_ms": 187.84725175522905,
        "t_compute_ms": 401.4685661113711,
-       "t_mem_ms": 41.287914716812544
+       "t_mem_ms": 41.28320107060902
       },
       {
        "binding": "compute",
@@ -1215,7 +1215,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 340.553
+         "ms": 340.4516
         },
         "comm": {
          "calls": 80.0,
@@ -1236,11 +1236,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 679.4793242145632,
+       "kernel_est_ms": 679.377951173928,
        "roofline_ms": 410.7913231953053,
        "t_attention_compute_ms": 197.17000883916327,
        "t_compute_ms": 410.7913231953053,
-       "t_mem_ms": 42.02798175740714
+       "t_mem_ms": 42.02296860954856
       },
       {
        "binding": "compute",
@@ -1249,7 +1249,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 350.2357
+         "ms": 350.1287
         },
         "comm": {
          "calls": 80.0,
@@ -1270,11 +1270,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 689.1620115903156,
+       "kernel_est_ms": 689.0550389168392,
        "roofline_ms": 420.11408027923966,
        "t_attention_compute_ms": 206.49276592309758,
        "t_compute_ms": 420.11408027923966,
-       "t_mem_ms": 42.7492696984343
+       "t_mem_ms": 42.743928929594055
       },
       {
        "binding": "compute",
@@ -1283,7 +1283,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 359.9327
+         "ms": 359.8058
         },
         "comm": {
          "calls": 80.0,
@@ -1304,11 +1304,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 698.8590464168732,
+       "kernel_est_ms": 698.7321266597504,
        "roofline_ms": 429.4368373631738,
        "t_attention_compute_ms": 215.8155230070318,
        "t_compute_ms": 429.4368373631738,
-       "t_mem_ms": 43.499252541071826
+       "t_mem_ms": 43.49360902706984
       },
       {
        "binding": "compute",
@@ -1317,7 +1317,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 369.6161
+         "ms": 369.4829
         },
         "comm": {
          "calls": 80.0,
@@ -1338,11 +1338,11 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 708.542447471321,
+       "kernel_est_ms": 708.4092144026615,
        "roofline_ms": 438.7595944471081,
        "t_attention_compute_ms": 225.13828009096608,
        "t_compute_ms": 438.7595944471081,
-       "t_mem_ms": 44.22196783948988
+       "t_mem_ms": 44.21599764271064
       },
       {
        "binding": "compute",
@@ -1351,7 +1351,7 @@
        "classes": {
         "attention": {
          "calls": 355.0,
-         "ms": 379.3117
+         "ms": 379.16
         },
         "comm": {
          "calls": 80.0,
@@ -1372,15 +1372,15 @@
        },
        "comm_ms": 80.367172,
        "gemm_measured_share": 0.7361699373577246,
-       "kernel_est_ms": 718.237982993612,
+       "kernel_est_ms": 718.0863021455727,
        "roofline_ms": 448.0823515310423,
        "t_attention_compute_ms": 234.4610371749003,
        "t_compute_ms": 448.0823515310423,
-       "t_mem_ms": 44.96895207359422
+       "t_mem_ms": 44.96267615620494
       }
      ],
      "tp": 4,
-     "ttft_kernel_est_s": 10.329261874918465
+     "ttft_kernel_est_s": 10.328130305179824
     }
    ]
   },
@@ -1504,9 +1504,9 @@
      "chunks": 16,
      "decode_batch": 0,
      "ep": 1,
-     "input_tok_per_s_kernel_est": 6983.471276449106,
+     "input_tok_per_s_kernel_est": 6984.087881805136,
      "input_tok_per_s_roofline": 13753.793023853726,
-     "kernel_est_ms": 18768.88939774466,
+     "kernel_est_ms": 18767.232345610548,
      "new": 131072,
      "roofline_ms": 9529.880213601939,
      "steps": [
@@ -1593,7 +1593,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 137.6025
+         "ms": 137.5956
         },
         "comm": {
          "calls": 156.0,
@@ -1601,7 +1601,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 23.608
+         "ms": 23.6077
         },
         "gemm": {
          "calls": 514.0,
@@ -1618,11 +1618,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 993.2865980545981,
+       "kernel_est_ms": 993.2793514709213,
        "roofline_ms": 422.5408447182609,
        "t_attention_compute_ms": 139.081326051281,
        "t_compute_ms": 422.5408447182609,
-       "t_mem_ms": 25.735455363808054
+       "t_mem_ms": 25.733844815303698
       },
       {
        "binding": "compute",
@@ -1631,7 +1631,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 168.8692
+         "ms": 168.86
         },
         "comm": {
          "calls": 156.0,
@@ -1639,7 +1639,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 25.0969
+         "ms": 25.0965
         },
         "gemm": {
          "calls": 514.0,
@@ -1656,11 +1656,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1026.0422336354206,
+       "kernel_est_ms": 1026.0325715238514,
        "roofline_ms": 454.0947917715768,
        "t_attention_compute_ms": 170.6352731045969,
        "t_compute_ms": 454.0947917715768,
-       "t_mem_ms": 28.14366347460553
+       "t_mem_ms": 28.141247946713236
       },
       {
        "binding": "compute",
@@ -1669,7 +1669,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 200.1475
+         "ms": 200.1245
         },
         "comm": {
          "calls": 156.0,
@@ -1677,7 +1677,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 26.5863
+         "ms": 26.5852
         },
         "gemm": {
          "calls": 514.0,
@@ -1694,11 +1694,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1058.8099468557043,
+       "kernel_est_ms": 1058.7857915767815,
        "roofline_ms": 485.6487388248928,
        "t_attention_compute_ms": 202.18922015791287,
        "t_compute_ms": 485.6487388248928,
-       "t_mem_ms": 30.576026864325893
+       "t_mem_ms": 30.572160604349857
       },
       {
        "binding": "compute",
@@ -1707,7 +1707,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 231.4304
+         "ms": 231.3889
         },
         "comm": {
          "calls": 156.0,
@@ -1715,7 +1715,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 28.076
+         "ms": 28.074
         },
         "gemm": {
          "calls": 514.0,
@@ -1732,11 +1732,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1091.5824911317727,
+       "kernel_est_ms": 1091.5390116297117,
        "roofline_ms": 517.2026858782087,
        "t_attention_compute_ms": 233.74316721122878,
        "t_compute_ms": 517.2026858782087,
-       "t_mem_ms": 33.01805236561542
+       "t_mem_ms": 33.01321895091689
       },
       {
        "binding": "compute",
@@ -1745,7 +1745,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 262.7017
+         "ms": 262.6533
         },
         "comm": {
          "calls": 156.0,
@@ -1753,7 +1753,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 29.5651
+         "ms": 29.5628
         },
         "gemm": {
          "calls": 514.0,
@@ -1770,11 +1770,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1124.3429577683796,
+       "kernel_est_ms": 1124.2922316826416,
        "roofline_ms": 548.7566329315248,
        "t_attention_compute_ms": 265.2971142645448,
        "t_compute_ms": 548.7566329315248,
-       "t_mem_ms": 35.43592258798205
+       "t_mem_ms": 35.42970920861849
       },
       {
        "binding": "compute",
@@ -1783,7 +1783,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 293.9731
+         "ms": 293.9178
         },
         "comm": {
          "calls": 156.0,
@@ -1791,7 +1791,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 31.0542
+         "ms": 31.0516
         },
         "gemm": {
          "calls": 514.0,
@@ -1808,11 +1808,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1157.1034244049868,
+       "kernel_est_ms": 1157.0454517355718,
        "roofline_ms": 580.3105799848407,
        "t_attention_compute_ms": 296.8510613178607,
        "t_compute_ms": 580.3105799848407,
-       "t_mem_ms": 37.85379281034868
+       "t_mem_ms": 37.846546226671805
       },
       {
        "binding": "compute",
@@ -1821,7 +1821,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 325.2652
+         "ms": 325.1822
         },
         "comm": {
          "calls": 156.0,
@@ -1829,7 +1829,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 32.5443
+         "ms": 32.5404
         },
         "gemm": {
          "calls": 514.0,
@@ -1846,11 +1846,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1189.8856307926244,
+       "kernel_est_ms": 1189.7986717885017,
        "roofline_ms": 611.8645270381567,
        "t_attention_compute_ms": 328.4050083711766,
        "t_compute_ms": 611.8645270381567,
-       "t_mem_ms": 40.31514253477651
+       "t_mem_ms": 40.30655137014398
       },
       {
        "binding": "compute",
@@ -1859,7 +1859,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 356.5619
+         "ms": 356.4466
         },
         "comm": {
          "calls": 156.0,
@@ -1867,7 +1867,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 34.0346
+         "ms": 34.0292
         },
         "gemm": {
          "calls": 514.0,
@@ -1884,11 +1884,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1222.6726682360463,
+       "kernel_est_ms": 1222.551891841432,
        "roofline_ms": 643.4184740914726,
        "t_attention_compute_ms": 359.9589554244925,
        "t_compute_ms": 643.4184740914726,
-       "t_mem_ms": 42.78615437077351
+       "t_mem_ms": 42.77648872083341
       },
       {
        "binding": "compute",
@@ -1897,7 +1897,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 387.8379
+         "ms": 387.7111
         },
         "comm": {
          "calls": 156.0,
@@ -1905,7 +1905,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 35.524
+         "ms": 35.5179
         },
         "gemm": {
          "calls": 514.0,
@@ -1922,11 +1922,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1255.437965928438,
+       "kernel_est_ms": 1255.3051118943622,
        "roofline_ms": 674.9724211447885,
        "t_attention_compute_ms": 391.5129024778085,
        "t_compute_ms": 674.9724211447885,
-       "t_mem_ms": 45.2136867047093
+       "t_mem_ms": 45.20270301159555
       },
       {
        "binding": "compute",
@@ -1935,7 +1935,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 419.1415
+         "ms": 418.9755
         },
         "comm": {
          "calls": 156.0,
@@ -1943,7 +1943,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 37.0146
+         "ms": 37.0067
         },
         "gemm": {
          "calls": 514.0,
@@ -1960,11 +1960,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1288.232249955537,
+       "kernel_est_ms": 1288.0583319472921,
        "roofline_ms": 706.5263681981046,
        "t_attention_compute_ms": 423.06684953112443,
        "t_compute_ms": 706.5263681981046,
-       "t_mem_ms": 47.69919170806003
+       "t_mem_ms": 47.687109940499155
       },
       {
        "binding": "compute",
@@ -1973,7 +1973,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 450.4198
+         "ms": 450.24
         },
         "comm": {
          "calls": 156.0,
@@ -1981,7 +1981,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 38.5041
+         "ms": 38.4955
         },
         "gemm": {
          "calls": 514.0,
@@ -1998,11 +1998,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1320.999963175821,
+       "kernel_est_ms": 1320.8115520002223,
        "roofline_ms": 738.0803152514203,
        "t_attention_compute_ms": 454.62079658444037,
        "t_compute_ms": 738.0803152514203,
-       "t_mem_ms": 50.1315550977804
+       "t_mem_ms": 50.11817297890055
       },
       {
        "binding": "compute",
@@ -2011,7 +2011,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 481.7304
+         "ms": 481.5044
         },
         "comm": {
          "calls": 156.0,
@@ -2019,7 +2019,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 39.995
+         "ms": 39.9843
         },
         "gemm": {
          "calls": 514.0,
@@ -2036,11 +2036,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1353.8014937865967,
+       "kernel_est_ms": 1353.5647720531524,
        "roofline_ms": 769.6342623047364,
        "t_attention_compute_ms": 486.1747436377563,
        "t_compute_ms": 769.6342623047364,
-       "t_mem_ms": 52.631553268484865
+       "t_mem_ms": 52.61705538330321
       },
       {
        "binding": "compute",
@@ -2049,7 +2049,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 513.0109
+         "ms": 512.7688
         },
         "comm": {
          "calls": 156.0,
@@ -2057,7 +2057,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 41.4846
+         "ms": 41.4731
         },
         "gemm": {
          "calls": 514.0,
@@ -2074,11 +2074,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1386.5716225347728,
+       "kernel_est_ms": 1386.3179921060823,
        "roofline_ms": 801.1882093580523,
        "t_attention_compute_ms": 517.7286906910723,
        "t_compute_ms": 801.1882093580523,
-       "t_mem_ms": 55.06874771398981
+       "t_mem_ms": 55.052961861787466
       },
       {
        "binding": "compute",
@@ -2087,7 +2087,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 544.2915
+         "ms": 544.0333
         },
         "comm": {
          "calls": 156.0,
@@ -2095,7 +2095,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 42.9741
+         "ms": 42.9618
         },
         "gemm": {
          "calls": 514.0,
@@ -2112,15 +2112,15 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1419.3417512829487,
+       "kernel_est_ms": 1419.0712121590127,
        "roofline_ms": 832.7421564113682,
        "t_attention_compute_ms": 549.2826377443882,
        "t_compute_ms": 832.7421564113682,
-       "t_mem_ms": 57.50594215949475
+       "t_mem_ms": 57.48903346424873
       }
      ],
      "tp": 8,
-     "ttft_kernel_est_s": 18.768889397744662
+     "ttft_kernel_est_s": 18.767232345610548
     },
     {
      "cached": 7680,
@@ -2182,9 +2182,9 @@
      "chunks": 16,
      "decode_batch": 0,
      "ep": 1,
-     "input_tok_per_s_kernel_est": 6802.6004344208695,
+     "input_tok_per_s_kernel_est": 6803.26227901861,
      "input_tok_per_s_roofline": 13093.177126141522,
-     "kernel_est_ms": 19267.92573863096,
+     "kernel_est_ms": 19266.051288986542,
      "new": 131072,
      "roofline_ms": 10010.710061983718,
      "steps": [
@@ -2233,7 +2233,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 135.6483
+         "ms": 135.6416
         },
         "comm": {
          "calls": 156.0,
@@ -2241,7 +2241,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 23.5149
+         "ms": 23.5146
         },
         "gemm": {
          "calls": 514.0,
@@ -2258,11 +2258,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 991.2393708307968,
+       "kernel_est_ms": 991.232275217613,
        "roofline_ms": 420.5687230274287,
        "t_attention_compute_ms": 137.10920436044873,
        "t_compute_ms": 420.5687230274287,
-       "t_mem_ms": 25.584942356883214
+       "t_mem_ms": 25.583400216883618
       },
       {
        "binding": "compute",
@@ -2271,7 +2271,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 166.9151
+         "ms": 166.906
         },
         "comm": {
          "calls": 156.0,
@@ -2279,7 +2279,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 25.0038
+         "ms": 25.0034
         },
         "gemm": {
          "calls": 514.0,
@@ -2296,11 +2296,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1023.9950064116191,
+       "kernel_est_ms": 1023.9854952705433,
        "roofline_ms": 452.1226700807446,
        "t_attention_compute_ms": 168.66315141376467,
        "t_compute_ms": 452.1226700807446,
-       "t_mem_ms": 27.99315046768069
+       "t_mem_ms": 27.990773272140203
       },
       {
        "binding": "compute",
@@ -2309,7 +2309,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 198.1932
+         "ms": 198.1704
         },
         "comm": {
          "calls": 156.0,
@@ -2317,7 +2317,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 26.4933
+         "ms": 26.4922
         },
         "gemm": {
          "calls": 514.0,
@@ -2334,11 +2334,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1056.7625686614097,
+       "kernel_est_ms": 1056.7387153234733,
        "roofline_ms": 483.67661713406056,
        "t_attention_compute_ms": 200.2170984670806,
        "t_compute_ms": 483.67661713406056,
-       "t_mem_ms": 30.425211916414515
+       "t_mem_ms": 30.421419962228136
       },
       {
        "binding": "compute",
@@ -2347,7 +2347,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 229.4622
+         "ms": 229.4349
         },
         "comm": {
          "calls": 156.0,
@@ -2355,7 +2355,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 27.9823
+         "ms": 27.981
         },
         "gemm": {
          "calls": 514.0,
@@ -2372,11 +2372,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1089.5206197701243,
+       "kernel_est_ms": 1089.4919353764035,
        "roofline_ms": 515.2305641873766,
        "t_attention_compute_ms": 231.77104552039654,
        "t_compute_ms": 515.2305641873766,
-       "t_mem_ms": 32.838251082996564
+       "t_mem_ms": 32.833470154133586
       },
       {
        "binding": "compute",
@@ -2385,7 +2385,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 260.7473
+         "ms": 260.6993
         },
         "comm": {
          "calls": 156.0,
@@ -2393,7 +2393,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 29.472
+         "ms": 29.4698
         },
         "gemm": {
          "calls": 514.0,
@@ -2410,11 +2410,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1122.295428603592,
+       "kernel_est_ms": 1122.2451554293336,
        "roofline_ms": 546.7845112406926,
        "t_attention_compute_ms": 263.3249925737125,
        "t_compute_ms": 546.7845112406926,
-       "t_mem_ms": 35.28480569908413
+       "t_mem_ms": 35.278666625510226
       },
       {
        "binding": "compute",
@@ -2423,7 +2423,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 292.0186
+         "ms": 291.9637
         },
         "comm": {
          "calls": 156.0,
@@ -2431,7 +2431,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 30.9612
+         "ms": 30.9585
         },
         "gemm": {
          "calls": 514.0,
@@ -2448,11 +2448,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1155.0558952401989,
+       "kernel_est_ms": 1154.9983754822636,
        "roofline_ms": 578.3384582940084,
        "t_attention_compute_ms": 294.87893962702844,
        "t_compute_ms": 578.3384582940084,
-       "t_mem_ms": 37.70267592145077
+       "t_mem_ms": 37.695485951708875
       },
       {
        "binding": "compute",
@@ -2461,7 +2461,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 323.3106
+         "ms": 323.2282
         },
         "comm": {
          "calls": 156.0,
@@ -2469,7 +2469,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 32.4512
+         "ms": 32.4473
         },
         "gemm": {
          "calls": 514.0,
@@ -2486,11 +2486,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1187.837950657343,
+       "kernel_est_ms": 1187.7515955351937,
        "roofline_ms": 609.8924053473245,
        "t_attention_compute_ms": 326.4328866803444,
        "t_compute_ms": 609.8924053473245,
-       "t_mem_ms": 40.163723704892064
+       "t_mem_ms": 40.15520920496314
       },
       {
        "binding": "compute",
@@ -2499,7 +2499,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 354.5843
+         "ms": 354.4926
         },
         "comm": {
          "calls": 156.0,
@@ -2507,7 +2507,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 33.9405
+         "ms": 33.9361
         },
         "gemm": {
          "calls": 514.0,
@@ -2524,11 +2524,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1220.6008328218422,
+       "kernel_est_ms": 1220.5048155881238,
        "roofline_ms": 641.4463524006402,
        "t_attention_compute_ms": 357.9868337336603,
        "t_compute_ms": 641.4463524006402,
-       "t_mem_ms": 42.58642498304328
+       "t_mem_ms": 42.576819485409096
       },
       {
        "binding": "compute",
@@ -2537,7 +2537,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 385.8831
+         "ms": 385.757
         },
         "comm": {
          "calls": 156.0,
@@ -2545,7 +2545,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 35.4309
+         "ms": 35.4249
         },
         "gemm": {
          "calls": 514.0,
@@ -2562,11 +2562,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1253.3901348226634,
+       "kernel_est_ms": 1253.258035641054,
        "roofline_ms": 673.0002994539562,
        "t_attention_compute_ms": 389.5407807869763,
        "t_compute_ms": 673.0002994539562,
-       "t_mem_ms": 45.061965933838316
+       "t_mem_ms": 45.05105300814329
       },
       {
        "binding": "compute",
@@ -2575,7 +2575,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 417.1591
+         "ms": 417.0215
         },
         "comm": {
          "calls": 156.0,
@@ -2583,7 +2583,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 36.9202
+         "ms": 36.9137
         },
         "gemm": {
          "calls": 514.0,
@@ -2600,11 +2600,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1286.1554325150553,
+       "kernel_est_ms": 1286.011255693984,
        "roofline_ms": 704.5542465072722,
        "t_attention_compute_ms": 421.09472784029225,
        "t_compute_ms": 704.5542465072722,
-       "t_mem_ms": 47.4894982677741
+       "t_mem_ms": 47.47747960116159
       },
       {
        "binding": "compute",
@@ -2613,7 +2613,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 448.4649
+         "ms": 448.2859
         },
         "comm": {
          "calls": 156.0,
@@ -2621,7 +2621,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 38.411
+         "ms": 38.4025
         },
         "gemm": {
          "calls": 514.0,
@@ -2638,11 +2638,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1318.9519810995532,
+       "kernel_est_ms": 1318.7644757469143,
        "roofline_ms": 736.1081935605881,
        "t_attention_compute_ms": 452.64867489360813,
        "t_compute_ms": 736.1081935605881,
-       "t_mem_ms": 49.97953238592287
+       "t_mem_ms": 49.96622457283269
       },
       {
        "binding": "compute",
@@ -2651,7 +2651,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 479.7432
+         "ms": 479.5504
         },
         "comm": {
          "calls": 156.0,
@@ -2659,7 +2659,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 39.9004
+         "ms": 39.8912
         },
         "gemm": {
          "calls": 514.0,
@@ -2676,11 +2676,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1351.7196943198371,
+       "kernel_est_ms": 1351.5176957998444,
        "roofline_ms": 767.6621406139042,
        "t_attention_compute_ms": 484.20262194692407,
        "t_compute_ms": 767.6621406139042,
-       "t_mem_ms": 52.41189577564324
+       "t_mem_ms": 52.39746099140995
       },
       {
        "binding": "compute",
@@ -2689,7 +2689,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 511.0559
+         "ms": 510.8148
         },
         "comm": {
          "calls": 156.0,
@@ -2697,7 +2697,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 41.3915
+         "ms": 41.38
         },
         "gemm": {
          "calls": 514.0,
@@ -2714,11 +2714,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1384.5234894880118,
+       "kernel_est_ms": 1384.2709158527744,
        "roofline_ms": 799.21608766722,
        "t_attention_compute_ms": 515.75656900024,
        "t_compute_ms": 799.21608766722,
-       "t_mem_ms": 54.91642306114575
+       "t_mem_ms": 54.90070325853421
       },
       {
        "binding": "compute",
@@ -2727,7 +2727,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 542.3365
+         "ms": 542.0792
         },
         "comm": {
          "calls": 156.0,
@@ -2735,7 +2735,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 42.881
+         "ms": 42.8688
         },
         "gemm": {
          "calls": 514.0,
@@ -2752,11 +2752,11 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1417.293618236188,
+       "kernel_est_ms": 1417.0241359057045,
        "roofline_ms": 830.770034720536,
        "t_attention_compute_ms": 547.310516053556,
        "t_compute_ms": 830.770034720536,
-       "t_mem_ms": 57.35361750665069
+       "t_mem_ms": 57.33677486099547
       },
       {
        "binding": "compute",
@@ -2765,7 +2765,7 @@
        "classes": {
         "attention": {
          "calls": 219.0,
-         "ms": 573.6561
+         "ms": 573.3437
         },
         "comm": {
          "calls": 156.0,
@@ -2773,7 +2773,7 @@
         },
         "draft": {
          "calls": 43.2,
-         "ms": 44.3725
+         "ms": 44.3576
         },
         "gemm": {
          "calls": 514.0,
@@ -2790,15 +2790,15 @@
        },
        "comm_ms": 67.178124,
        "gemm_measured_share": 1.0,
-       "kernel_est_ms": 1450.1046599880397,
+       "kernel_est_ms": 1449.7773559586344,
        "roofline_ms": 862.3239817738519,
        "t_attention_compute_ms": 578.8644631068719,
        "t_compute_ms": 862.3239817738519,
-       "t_mem_ms": 59.87263795950693
+       "t_mem_ms": 59.85451914140081
       }
      ],
      "tp": 8,
-     "ttft_kernel_est_s": 19.267925738630957
+     "ttft_kernel_est_s": 19.266051288986542
     }
    ]
   },
@@ -3398,8 +3398,8 @@
        "yield": 3.3684
       },
       {
-       "at_estimate_error": -0.10655542026431786,
-       "at_estimate_tok_s": 167.67274427899545,
+       "at_estimate_error": -0.10655555679754924,
+       "at_estimate_tok_s": 167.67271865580392,
        "band": [
         0.15,
         0.15
@@ -3408,26 +3408,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "cold8k-c2",
        "concurrency": 2,
-       "decode_only_error": 0.108647044799002,
-       "error": 0.034272110823732715,
+       "decode_only_error": 0.10864687537924467,
+       "error": 0.0342718932123518,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 187.67,
        "output": 1024,
-       "predicted_tok_s": 194.1018470382899,
-       "prefill_share": 0.20807578636102905,
+       "predicted_tok_s": 194.10180619916204,
+       "prefill_share": 0.20807595298228848,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         7.124447179229217,
-        10.87164761593136
+        10.871648892436628
        ],
        "tpot_p50_ms": 9.2497,
        "yield": 3.1533
       },
       {
-       "at_estimate_error": -0.14462614860706535,
-       "at_estimate_tok_s": 205.41803041201325,
+       "at_estimate_error": -0.14462630874816063,
+       "at_estimate_tok_s": 205.41799195412923,
        "band": [
         0.15,
         0.15
@@ -3436,26 +3436,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "hot8k-c2",
        "concurrency": 2,
-       "decode_only_error": 0.061406285351987,
-       "error": 0.05095146249592819,
+       "decode_only_error": 0.06140608663798064,
+       "error": 0.05095117497795121,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 240.15,
        "output": 1024,
-       "predicted_tok_s": 252.38599371839715,
-       "prefill_share": 0.030550848646098316,
+       "predicted_tok_s": 252.385924670955,
+       "prefill_share": 0.03055111386677566,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         6.7087285484705985,
-        9.189352679929174
+        9.189353956434442
        ],
        "tpot_p50_ms": 7.5929,
        "yield": 3.3487
       },
       {
-       "at_estimate_error": 0.02566792714992272,
-       "at_estimate_tok_s": 281.3509690964953,
+       "at_estimate_error": 0.02566713813638244,
+       "at_estimate_tok_s": 281.35075266219104,
        "band": [
         0.15,
         0.15
@@ -3464,26 +3464,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "cold8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.22261734839510083,
-       "error": 0.10535257907699469,
+       "decode_only_error": 0.2226164078746684,
+       "error": 0.10535148919033088,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 274.31,
        "output": 1024,
-       "predicted_tok_s": 303.2092659666104,
-       "prefill_share": 0.3255194728156471,
+       "predicted_tok_s": 303.20896699979966,
+       "prefill_share": 0.3255201378589514,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         7.826180734084007,
-        14.271146958644376
+        14.271158447191784
        ],
        "tpot_p50_ms": 11.8846,
        "yield": 3.5434
       },
       {
-       "at_estimate_error": -0.08999014315482723,
-       "at_estimate_tok_s": 348.3335730031952,
+       "at_estimate_error": -0.08999100985846009,
+       "at_estimate_tok_s": 348.33324124637863,
        "band": [
         0.15,
         0.15
@@ -3492,26 +3492,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "hot8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.08475054034406004,
-       "error": 0.06863556815607419,
+       "decode_only_error": 0.08474950721543273,
+       "error": 0.06863414665766099,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 382.78,
        "output": 1024,
-       "predicted_tok_s": 409.052322778782,
-       "prefill_share": 0.05041963055151361,
+       "predicted_tok_s": 409.0517786576195,
+       "prefill_share": 0.050420893682770355,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.1637047935333,
-        11.37044573135095
+        11.370457219898356
        ],
        "tpot_p50_ms": 9.0018,
        "yield": 3.3969
       },
       {
-       "at_estimate_error": 0.043193656773423905,
-       "at_estimate_tok_s": 354.8005946052092,
+       "at_estimate_error": 0.04319197011583875,
+       "at_estimate_tok_s": 354.80002095609797,
        "band": [
         0.15,
         0.15
@@ -3520,26 +3520,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "cold8k-c6",
        "concurrency": 6,
-       "decode_only_error": 0.2396072566587939,
-       "error": 0.0945207937297452,
+       "decode_only_error": 0.2396052524355432,
+       "error": 0.09451858545158687,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 340.11,
        "output": 1024,
-       "predicted_tok_s": 372.2574671554236,
-       "prefill_share": 0.4002460208518551,
+       "predicted_tok_s": 372.2567160979392,
+       "prefill_share": 0.40024723090069114,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.566914319538602,
-        17.714582699938493
+        17.714614612570177
        ],
        "tpot_p50_ms": 13.9009,
        "yield": 3.6497
       },
       {
-       "at_estimate_error": -0.05006399246912996,
-       "at_estimate_tok_s": 466.72255922006707,
+       "at_estimate_error": -0.05006601283753731,
+       "at_estimate_tok_s": 466.7215665726612,
        "band": [
         0.15,
         0.15
@@ -3548,26 +3548,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "hot8k-c6",
        "concurrency": 6,
-       "decode_only_error": 0.1287909590429055,
-       "error": 0.1062765347953809,
+       "decode_only_error": 0.12878855827740776,
+       "error": 0.1062732758447349,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 491.32,
        "output": 1024,
-       "predicted_tok_s": 543.5357870756666,
-       "prefill_share": 0.06820741066013773,
+       "predicted_tok_s": 543.5341858880352,
+       "prefill_share": 0.06821015560316554,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.105823802900673,
-        12.851777866017738
+        12.851809778649423
        ],
        "tpot_p50_ms": 10.6935,
        "yield": 3.4337
       },
       {
-       "at_estimate_error": 0.023877753544525593,
-       "at_estimate_tok_s": 392.3090000481205,
+       "at_estimate_error": 0.023875190939482982,
+       "at_estimate_tok_s": 392.30801816037234,
        "band": [
         0.15,
         0.15
@@ -3576,26 +3576,26 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.21284959396442993,
-       "error": 0.059055972516532496,
+       "decode_only_error": 0.21284655839258093,
+       "error": 0.05905271165836856,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 383.16,
        "output": 1024,
-       "predicted_tok_s": 405.7878864294346,
-       "prefill_share": 0.43694312261467066,
+       "predicted_tok_s": 405.7866369990205,
+       "prefill_share": 0.43694485627999446,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.899051180483749,
-        21.948441387398294
+        21.9485039361564
        ],
        "tpot_p50_ms": 16.2899,
        "yield": 3.4988
       },
       {
-       "at_estimate_error": -0.09110040523666052,
-       "at_estimate_tok_s": 534.6601866195344,
+       "at_estimate_error": -0.09110350550052981,
+       "at_estimate_tok_s": 534.6583628893134,
        "band": [
         0.15,
         0.15
@@ -3604,19 +3604,19 @@
        "case": "glm53-indep-tput-8k1k-mtp",
        "cell": "hot8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.07665050895669512,
-       "error": 0.051959565710190114,
+       "decode_only_error": 0.076646836493101,
+       "error": 0.05195462632102332,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 588.25,
        "output": 1024,
-       "predicted_tok_s": 618.8152145290194,
-       "prefill_share": 0.07902353672757093,
+       "predicted_tok_s": 618.8123089333419,
+       "prefill_share": 0.07902786109640969,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         10.600434692338183,
-        15.073813478533674
+        15.073876027291778
        ],
        "tpot_p50_ms": 12.6415,
        "yield": 3.2673
@@ -3731,8 +3731,8 @@
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.24938301877277658,
-       "at_estimate_tok_s": 79.44530129308933,
+       "at_estimate_error": -0.24938302783101396,
+       "at_estimate_tok_s": 79.44530033436548,
        "band": [
         0.15,
         0.15
@@ -3741,26 +3741,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "cold8k-c2",
        "concurrency": 2,
-       "decode_only_error": 0.09052891985941214,
-       "error": 0.03753454741165596,
+       "decode_only_error": 0.0905289066992121,
+       "error": 0.03753452699733306,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 105.84,
        "output": 1024,
-       "predicted_tok_s": 109.81265649804968,
-       "prefill_share": 0.11668148508744865,
+       "predicted_tok_s": 109.81265433739773,
+       "prefill_share": 0.11668150246744768,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.016712063716044,
-        20.19653076426193
+        20.19653097526337
        ],
        "tpot_p50_ms": 17.2848,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.27210995904493696,
-       "at_estimate_tok_s": 84.83558427331259,
+       "at_estimate_error": -0.27210996842489554,
+       "at_estimate_tok_s": 84.83558318007842,
        "band": [
         0.15,
         0.15
@@ -3769,26 +3769,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "hot8k-c2",
        "concurrency": 2,
-       "decode_only_error": 0.0575102349021559,
-       "error": 0.05108069814087579,
+       "decode_only_error": 0.05751022127454486,
+       "error": 0.051080675069982595,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 116.55,
        "output": 1024,
-       "predicted_tok_s": 122.50345536831908,
-       "prefill_share": 0.014598374008723661,
+       "predicted_tok_s": 122.50345267940646,
+       "prefill_share": 0.01459839563798207,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.016712063716044,
-        19.085583044253557
+        19.085583255254996
        ],
        "tpot_p50_ms": 16.8422,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.21478179031552047,
-       "at_estimate_tok_s": 135.1439060687958,
+       "at_estimate_error": -0.21478183867316636,
+       "at_estimate_tok_s": 135.14389774596134,
        "band": [
         0.15,
         0.15
@@ -3797,26 +3797,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "cold8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.11709197439152819,
-       "error": 0.03188270260273329,
+       "decode_only_error": 0.11709190559544358,
+       "error": 0.03188260409552557,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 172.11,
        "output": 1024,
-       "predicted_tok_s": 177.59733194495644,
-       "prefill_share": 0.18876288823528428,
+       "predicted_tok_s": 177.59731499088093,
+       "prefill_share": 0.18876296567887582,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.950463549297263,
-        25.271727435376583
+        25.27172933438955
        ],
        "tpot_p50_ms": 20.889,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.2726976724600082,
-       "at_estimate_tok_s": 151.5188938964065,
+       "at_estimate_error": -0.27269772267808645,
+       "at_estimate_tok_s": 151.51888343447425,
        "band": [
         0.15,
         0.15
@@ -3825,26 +3825,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "hot8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.03469784963045064,
-       "error": 0.024030551273499512,
+       "decode_only_error": 0.03469777818761921,
+       "error": 0.024030433843550636,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 208.33,
        "output": 1024,
-       "predicted_tok_s": 213.33628474680816,
-       "prefill_share": 0.025512885935387336,
+       "predicted_tok_s": 213.3362602826269,
+       "prefill_share": 0.02551299768397904,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.950463549297263,
-        21.939249287767232
+        21.93925118678021
        ],
        "tpot_p50_ms": 18.7052,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.07676207822353154,
-       "at_estimate_tok_s": 179.11738920385264,
+       "at_estimate_error": -0.07676220382028831,
+       "at_estimate_tok_s": 179.11736483682586,
        "band": [
         0.15,
         0.15
@@ -3853,26 +3853,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "cold8k-c6",
        "concurrency": 6,
-       "decode_only_error": 0.2991466590412386,
-       "error": 0.17407379967655756,
+       "decode_only_error": 0.2991464823060732,
+       "error": 0.1740735600886747,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 194.01,
        "output": 1024,
-       "predicted_tok_s": 227.78205787524894,
-       "prefill_share": 0.24217571429942858,
+       "predicted_tok_s": 227.78201139280378,
+       "prefill_share": 0.24217586894517257,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         17.460416344749568,
-        29.76763227713904
+        29.767637552175074
        ],
        "tpot_p50_ms": 25.5028,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.22564956267494574,
-       "at_estimate_tok_s": 209.05913106901818,
+       "at_estimate_error": -0.22564968562641363,
+       "at_estimate_tok_s": 209.05909787458086,
        "band": [
         0.15,
         0.15
@@ -3881,26 +3881,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "hot8k-c6",
        "concurrency": 6,
-       "decode_only_error": 0.08963763278078907,
-       "error": 0.07455601764054864,
+       "decode_only_error": 0.08963745976797699,
+       "error": 0.0745557383606803,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 269.98,
        "output": 1024,
-       "predicted_tok_s": 290.10863364259535,
-       "prefill_share": 0.0348170083432286,
+       "predicted_tok_s": 290.1085582426165,
+       "prefill_share": 0.034817259196766696,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         17.460416344749568,
-        24.214110195257625
+        24.214115470293667
        ],
        "tpot_p50_ms": 21.5975,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.17220042073627373,
-       "at_estimate_tok_s": 216.8007098091699,
+       "at_estimate_error": -0.17220061156376276,
+       "at_estimate_tok_s": 216.8006598314505,
        "band": [
         0.15,
         0.15
@@ -3909,26 +3909,26 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.1523043504223569,
-       "error": 0.023829272114903155,
+       "decode_only_error": 0.15230408478880086,
+       "error": 0.02382892778994572,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 261.9,
        "output": 1024,
-       "predicted_tok_s": 268.1408863668931,
-       "prefill_share": 0.2851692023299518,
+       "predicted_tok_s": 268.14079618818675,
+       "prefill_share": 0.2851694427353501,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         18.691261348264224,
-        33.88197846456205
+        33.8819888036327
        ],
        "tpot_p50_ms": 26.3453,
        "yield": 1.0
       },
       {
-       "at_estimate_error": -0.2609297465976247,
-       "at_estimate_tok_s": 262.2590794198329,
+       "at_estimate_error": -0.2609299526944342,
+       "at_estimate_tok_s": 262.25900628638004,
        "band": [
         0.15,
         0.15
@@ -3937,19 +3937,19 @@
        "case": "glm53-indep-tput-8k1k-nospec",
        "cell": "hot8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.02879234249041729,
-       "error": 0.011406815373252499,
+       "decode_only_error": 0.028792055601831956,
+       "error": 0.011406360097593993,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 354.85,
        "output": 1024,
-       "predicted_tok_s": 358.89770843519864,
-       "prefill_share": 0.0432226182334221,
+       "predicted_tok_s": 358.89754688063124,
+       "prefill_share": 0.043223048918133646,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         18.691261348264224,
-        26.107898715095907
+        26.107909054166548
        ],
        "tpot_p50_ms": 21.7821,
        "yield": 1.0
@@ -3963,16 +3963,16 @@
     }
    ],
    "throughput_summary": {
-    "at_estimate_median_abs_error": 0.16862098497467254,
+    "at_estimate_median_abs_error": 0.16862108038841706,
     "cells": 20,
     "decode_only": {
      "cells": 20,
-     "max_error": 0.2991466590412386,
-     "median_abs_error": 0.0900832763201006,
+     "max_error": 0.2991464823060732,
+     "median_abs_error": 0.09008318323359454,
      "min_error": 0.02446492526659294
     },
-    "max_abs_error": 0.17407379967655756,
-    "median_abs_error": 0.05101608031840199,
+    "max_abs_error": 0.1740735600886747,
+    "median_abs_error": 0.0510159250239669,
     "within_band": 20
    }
   },
@@ -4052,7 +4052,7 @@
      "case": "glm53-cold128k-prefill",
      "ctx": 131072,
      "device": "mi308x",
-     "kernel_est_ms": 18768.88939774466,
+     "kernel_est_ms": 18767.232345610548,
      "label": "GLM-5.3 TP8 cold 131072-token prompt, C1, vLLM 0.33 ROCm: client time to first token",
      "layout": "TP8/EP1",
      "measured_ms": 36601.418522477616,
@@ -4596,7 +4596,7 @@
       "k_dec": {
        "8": 1.8120290177002314
       },
-      "k_pf": 1.4397363632728561,
+      "k_pf": 1.4397302560317122,
       "prefill_ctx": [
        8192
       ],
@@ -4623,8 +4623,8 @@
      "case": "dsv41-tput-8k-50k-100k-c8",
      "cells": [
       {
-       "at_estimate_error": 0.7493303795933648,
-       "at_estimate_tok_s": 1074.088853070326,
+       "at_estimate_error": 0.7493149059773596,
+       "at_estimate_tok_s": 1074.0793522700988,
        "band": [
         0.15,
         0.15
@@ -4633,26 +4633,26 @@
        "case": "dsv41-tput-8k-50k-100k-c8",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": -0.034601343297714915,
-       "error": 0.021399130884789175,
+       "decode_only_error": -0.03460988268414544,
+       "error": 0.021392507936095706,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 614.0,
        "output": 1024,
-       "predicted_tok_s": 627.1390663632606,
-       "prefill_share": 0.22432801866622737,
+       "predicted_tok_s": 627.1349998727628,
+       "prefill_share": 0.22433304827275424,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.850222346353766,
-        14.600894857612301
+        14.600980088753778
        ],
        "tpot_p50_ms": 11.38,
        "yield": 3.925
       },
       {
-       "at_estimate_error": 0.5637921031032833,
-       "at_estimate_tok_s": 790.4969081187097,
+       "at_estimate_error": 0.5638232037606117,
+       "at_estimate_tok_s": 790.5126295009892,
        "band": [
         0.15,
         0.15
@@ -4661,19 +4661,19 @@
        "case": "dsv41-tput-8k-50k-100k-c8",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": -0.13699389588804822,
-       "error": -0.056878419277914816,
+       "decode_only_error": -0.1369767324447344,
+       "error": -0.05686069650603243,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 505.5,
        "output": 1024,
-       "predicted_tok_s": 476.74795905501406,
-       "prefill_share": 0.35900546478883993,
+       "predicted_tok_s": 476.7569179162006,
+       "prefill_share": 0.3589934194702325,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.603992246626932,
-        18.87410834620353
+        18.873783430726807
        ],
        "tpot_p50_ms": 13.52,
        "yield": 3.678
@@ -4732,8 +4732,8 @@
      "case": "glm53-tput-8k-50k-100k-c7-c10",
      "cells": [
       {
-       "at_estimate_error": 0.31895274149384645,
-       "at_estimate_tok_s": 367.7240243284844,
+       "at_estimate_error": 0.3189500892713082,
+       "at_estimate_tok_s": 367.72328488884074,
        "band": [
         0.15,
         0.15
@@ -4742,26 +4742,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "cold8k-c7",
        "concurrency": 7,
-       "decode_only_error": 0.23652661448958767,
-       "error": 0.0562485850966159,
+       "decode_only_error": 0.23652412801402822,
+       "error": 0.05624583997518573,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 278.8,
        "output": 1024,
-       "predicted_tok_s": 294.4821055249365,
-       "prefill_share": 0.4299667538861815,
+       "predicted_tok_s": 294.4813401850818,
+       "prefill_share": 0.4299682353655433,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.039579030286996,
-        26.273265516240556
+        26.273327874543376
        ],
        "tpot_p50_ms": 20.64,
        "yield": 3.476
       },
       {
-       "at_estimate_error": 0.25197544929212357,
-       "at_estimate_tok_s": 390.6163401791426,
+       "at_estimate_error": 0.25197232931419355,
+       "at_estimate_tok_s": 390.61536674602837,
        "band": [
         0.15,
         0.15
@@ -4770,26 +4770,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.15535434870655074,
-       "error": -0.015090978158918023,
+       "decode_only_error": 0.15535146951265633,
+       "error": -0.015094094391613466,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 312.0,
        "output": 1024,
-       "predicted_tok_s": 307.2916148144176,
-       "prefill_share": 0.44899935177142714,
+       "predicted_tok_s": 307.2906425498166,
+       "prefill_share": 0.4490010951265972,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.790053740135484,
-        28.937379181234203
+        28.93746405781304
        ],
        "tpot_p50_ms": 22.42,
        "yield": 3.476
       },
       {
-       "at_estimate_error": 0.4345221677112674,
-       "at_estimate_tok_s": 409.41262666479565,
+       "at_estimate_error": 0.43451788552522164,
+       "at_estimate_tok_s": 409.41140452889823,
        "band": [
         0.15,
         0.15
@@ -4798,26 +4798,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "cold8k-c9",
        "concurrency": 9,
-       "decode_only_error": 0.32381303939965944,
-       "error": 0.12043467755574899,
+       "decode_only_error": 0.32380908769096406,
+       "error": 0.12043046154418047,
        "input": 8192,
        "known_outlier": "the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found",
        "measured_tok_s": 285.4,
        "output": 1024,
-       "predicted_tok_s": 319.77205697441076,
-       "prefill_share": 0.4675778278940656,
+       "predicted_tok_s": 319.77085372470907,
+       "prefill_share": 0.4675798313112053,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         13.40810297095116,
-        31.422245846544776
+        31.422356705749785
        ],
        "tpot_p50_ms": 26.74,
        "yield": 3.48
       },
       {
-       "at_estimate_error": 0.31304378189530535,
-       "at_estimate_tok_s": 426.21401160321614,
+       "at_estimate_error": 0.3130391914346833,
+       "at_estimate_tok_s": 426.21252153969823,
        "band": [
         0.15,
         0.15
@@ -4826,26 +4826,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "cold8k-c10",
        "concurrency": 10,
-       "decode_only_error": 0.21170973784875513,
-       "error": 0.01901075811662878,
+       "decode_only_error": 0.21170550165654745,
+       "error": 0.01900629608083282,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 324.6,
        "output": 1024,
-       "predicted_tok_s": 330.77089208465776,
-       "prefill_share": 0.48401256478661403,
+       "predicted_tok_s": 330.7694437078384,
+       "prefill_share": 0.4840148241880854,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.006276535911313,
-        33.87910841241775
+        33.879248718599094
        ],
        "tpot_p50_ms": 25.36,
        "yield": 3.475
       },
       {
-       "at_estimate_error": 0.26507797041573267,
-       "at_estimate_tok_s": 393.43924879929284,
+       "at_estimate_error": 0.2650687038824924,
+       "at_estimate_tok_s": 393.4363669074551,
        "band": [
         0.15,
         0.15
@@ -4854,26 +4854,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot50k-c7",
        "concurrency": 7,
-       "decode_only_error": 0.18601867270224903,
-       "error": 0.0692529340921979,
+       "decode_only_error": 0.18600998526818513,
+       "error": 0.06924225042161969,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 311.0,
        "output": 1024,
-       "predicted_tok_s": 332.5376625026735,
-       "prefill_share": 0.2903484062766553,
+       "predicted_tok_s": 332.53433988112374,
+       "prefill_share": 0.29035549691312756,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         13.27379696618873,
-        23.760989754431016
+        23.76120205941279
        ],
        "tpot_p50_ms": 19.77,
        "yield": 3.484
       },
       {
-       "at_estimate_error": 0.21111353379184417,
-       "at_estimate_tok_s": 419.8930621656324,
+       "at_estimate_error": 0.21110117601861855,
+       "at_estimate_tok_s": 419.8887777256551,
        "band": [
         0.15,
         0.15
@@ -4882,26 +4882,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.1176459481173695,
-       "error": 0.0056885822118943885,
+       "decode_only_error": 0.11763454405425922,
+       "error": 0.005674829951650917,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 346.7,
        "output": 1024,
-       "predicted_tok_s": 348.67223145286374,
-       "prefill_share": 0.3048767054816066,
+       "predicted_tok_s": 348.66746354423736,
+       "prefill_share": 0.3048862109255547,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.22022009396574,
-        25.989840767477332
+        25.990164065149457
        ],
        "tpot_p50_ms": 20.67,
        "yield": 3.473
       },
       {
-       "at_estimate_error": 0.37852134338064025,
-       "at_estimate_tok_s": 441.9539426878333,
+       "at_estimate_error": 0.3785030760934618,
+       "at_estimate_tok_s": 441.94808619556386,
        "band": [
         0.15,
         0.15
@@ -4910,26 +4910,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot50k-c9",
        "concurrency": 9,
-       "decode_only_error": 0.27213407400291456,
-       "error": 0.13853580358321782,
+       "decode_only_error": 0.2721172164920962,
+       "error": 0.13851569337442293,
        "input": 53763,
        "known_outlier": "the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found",
        "measured_tok_s": 320.6,
        "output": 1024,
-       "predicted_tok_s": 365.01457862877965,
-       "prefill_share": 0.31962722862588017,
+       "predicted_tok_s": 365.00813129584003,
+       "prefill_share": 0.31963924620007295,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.010026055993709,
-        28.004870112924333
+        28.00532600572301
        ],
        "tpot_p50_ms": 24.49,
        "yield": 3.478
       },
       {
-       "at_estimate_error": 0.2656031684663902,
-       "at_estimate_tok_s": 462.0717168070791,
+       "at_estimate_error": 0.26558231069054883,
+       "at_estimate_tok_s": 462.06410163311944,
        "band": [
         0.15,
         0.15
@@ -4938,26 +4938,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot50k-c10",
        "concurrency": 10,
-       "decode_only_error": 0.1679303497933471,
-       "error": 0.040139386936195676,
+       "decode_only_error": 0.167911101714612,
+       "error": 0.04011665001373288,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 365.1,
        "output": 1024,
-       "predicted_tok_s": 379.7548901704051,
-       "prefill_share": 0.33301133561361784,
+       "predicted_tok_s": 379.7465889200139,
+       "prefill_share": 0.3330259156494633,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.770077061930373,
-        29.977349513160632
+        29.977959603522077
        ],
        "tpot_p50_ms": 23.32,
        "yield": 3.477
       },
       {
-       "at_estimate_error": 0.3678586035970115,
-       "at_estimate_tok_s": 289.7124522418471,
+       "at_estimate_error": 0.36790532718725255,
+       "at_estimate_tok_s": 289.7223482982601,
        "band": [
         0.15,
         0.15
@@ -4966,26 +4966,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot100k-c7",
        "concurrency": 7,
-       "decode_only_error": 0.28237617239461854,
-       "error": 0.08698012494465579,
+       "decode_only_error": 0.28241997605872227,
+       "error": 0.08702774383104606,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 211.8,
        "output": 1024,
-       "predicted_tok_s": 230.22239046327812,
-       "prefill_share": 0.44936151682986847,
+       "predicted_tok_s": 230.23247614341557,
+       "prefill_share": 0.44933739422562713,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.876276001765124,
-        33.50745711647855
+        33.50611265706952
        ],
        "tpot_p50_ms": 27.62,
        "yield": 3.478
       },
       {
-       "at_estimate_error": 0.31569918051111334,
-       "at_estimate_tok_s": 305.3737797966294,
+       "at_estimate_error": 0.31574200642717853,
+       "at_estimate_tok_s": 305.3837196917481,
        "band": [
         0.15,
         0.15
@@ -4994,26 +4994,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.21416020629848198,
-       "error": 0.02819496185599868,
+       "decode_only_error": 0.2141997271280569,
+       "error": 0.0282371729038029,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 232.1,
        "output": 1024,
-       "predicted_tok_s": 238.6440506467773,
-       "prefill_share": 0.46615635492801305,
+       "predicted_tok_s": 238.65384783097264,
+       "prefill_share": 0.4661344387540792,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.95682973629996,
-        37.17674717873162
+        37.17532914795236
        ],
        "tpot_p50_ms": 29.87,
        "yield": 3.48
       },
       {
-       "at_estimate_error": 0.4711925153312455,
-       "at_estimate_tok_s": 316.8948678023503,
+       "at_estimate_error": 0.47123693477103323,
+       "at_estimate_tok_s": 316.90443574968054,
        "band": [
         0.15,
         0.15
@@ -5022,26 +5022,26 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot100k-c9",
        "concurrency": 9,
-       "decode_only_error": 0.35765335600912396,
-       "error": 0.14296652542462995,
+       "decode_only_error": 0.3576943473823613,
+       "error": 0.1430097949825495,
        "input": 107527,
        "known_outlier": "the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8; cause not found",
        "measured_tok_s": 215.4,
        "output": 1024,
-       "predicted_tok_s": 246.19498957646528,
-       "prefill_share": 0.48127391748982895,
+       "predicted_tok_s": 246.20430983924118,
+       "prefill_share": 0.48125427995209513,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         16.967761654915208,
-        40.747488033778865
+        40.746039433114525
        ],
        "tpot_p50_ms": 35.85,
        "yield": 3.484
       },
       {
-       "at_estimate_error": 0.3914815694160487,
-       "at_estimate_tok_s": 326.85902065582985,
+       "at_estimate_error": 0.39151975764076163,
+       "at_estimate_tok_s": 326.86799106981493,
        "band": [
         0.15,
         0.15
@@ -5050,19 +5050,19 @@
        "case": "glm53-tput-8k-50k-100k-c7-c10",
        "cell": "hot100k-c10",
        "concurrency": 10,
-       "decode_only_error": 0.28409409567801647,
-       "error": 0.07555801104768767,
+       "decode_only_error": 0.2841293367296811,
+       "error": 0.07559483439167347,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 234.9,
        "output": 1024,
-       "predicted_tok_s": 252.64857679510183,
-       "prefill_share": 0.4942653717961896,
+       "predicted_tok_s": 252.65722659860413,
+       "prefill_share": 0.49424805721158466,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         17.973328583757322,
-        44.30719198097322
+        44.3057558119089
        ],
        "tpot_p50_ms": 35.84,
        "yield": 3.478
@@ -5123,8 +5123,8 @@
      "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-a",
      "cells": [
       {
-       "at_estimate_error": 0.24044566585945581,
-       "at_estimate_tok_s": 390.6163401791426,
+       "at_estimate_error": 0.24044257461425333,
+       "at_estimate_tok_s": 390.61536674602837,
        "band": [
         0.15,
         0.15
@@ -5133,26 +5133,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-a",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.1447143753459632,
-       "error": -0.02416127400947088,
+       "decode_only_error": 0.144711522667351,
+       "error": -0.024164361543929425,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 314.9,
        "output": 1024,
-       "predicted_tok_s": 307.2916148144176,
-       "prefill_share": 0.44899935177142714,
+       "predicted_tok_s": 307.2906425498166,
+       "prefill_share": 0.4490010951265972,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.790053740135484,
-        28.937379181234203
+        28.93746405781304
        ],
        "tpot_p50_ms": 20.81,
        "yield": 3.476
       },
       {
-       "at_estimate_error": 0.20492934867157953,
-       "at_estimate_tok_s": 419.79738507717826,
+       "at_estimate_error": 0.20491705680103012,
+       "at_estimate_tok_s": 419.79310258947885,
        "band": [
         0.15,
         0.15
@@ -5161,26 +5161,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-a",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.11193902696652414,
-       "error": 0.0005761760169753494,
+       "decode_only_error": 0.11192768372005624,
+       "error": 0.00056249647157669,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 348.4,
        "output": 1024,
-       "predicted_tok_s": 348.60073972431417,
-       "prefill_share": 0.3048141935844631,
+       "predicted_tok_s": 348.5959737706973,
+       "prefill_share": 0.3048236979340842,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.224315779476674,
-        25.995381989050955
+        25.99570528672307
        ],
        "tpot_p50_ms": 20.57,
        "yield": 3.472
       },
       {
-       "at_estimate_error": 0.3174869525313704,
-       "at_estimate_tok_s": 305.6569729872779,
+       "at_estimate_error": 0.31752987640983865,
+       "at_estimate_tok_s": 305.6669313270826,
        "band": [
         0.15,
         0.15
@@ -5189,19 +5189,19 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-a",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.21581000716260257,
-       "error": 0.029445851944086776,
+       "decode_only_error": 0.21584961839434036,
+       "error": 0.029488147531818054,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 232.0,
        "output": 1024,
-       "predicted_tok_s": 238.83143765102815,
-       "prefill_share": 0.4665223881168804,
+       "predicted_tok_s": 238.8412502273818,
+       "prefill_share": 0.46650046977208,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.933936149877722,
-        37.145773502983886
+        37.14435547220463
        ],
        "tpot_p50_ms": 29.86,
        "yield": 3.485
@@ -5260,8 +5260,8 @@
      "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-b",
      "cells": [
       {
-       "at_estimate_error": 0.24083970832002088,
-       "at_estimate_tok_s": 390.6163401791426,
+       "at_estimate_error": 0.24083661609284746,
+       "at_estimate_tok_s": 390.61536674602837,
        "band": [
         0.15,
         0.15
@@ -5270,26 +5270,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-b",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.1450780076125915,
-       "error": -0.023851287120655762,
+       "decode_only_error": 0.14507515402779148,
+       "error": -0.023854375635906644,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 314.8,
        "output": 1024,
-       "predicted_tok_s": 307.2916148144176,
-       "prefill_share": 0.44899935177142714,
+       "predicted_tok_s": 307.2906425498166,
+       "prefill_share": 0.4490010951265972,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.790053740135484,
-        28.937379181234203
+        28.93746405781304
        ],
        "tpot_p50_ms": 20.85,
        "yield": 3.476
       },
       {
-       "at_estimate_error": 0.201480781560327,
-       "at_estimate_tok_s": 419.79738507717826,
+       "at_estimate_error": 0.20146852486971634,
+       "at_estimate_tok_s": 419.79310258947885,
        "band": [
         0.15,
         0.15
@@ -5298,26 +5298,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-b",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.10875660273364929,
-       "error": -0.0022875222543955465,
+       "decode_only_error": 0.10874529195211102,
+       "error": -0.0023011626482618563,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 349.4,
        "output": 1024,
-       "predicted_tok_s": 348.60073972431417,
-       "prefill_share": 0.3048141935844631,
+       "predicted_tok_s": 348.5959737706973,
+       "prefill_share": 0.3048236979340842,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         14.224315779476674,
-        25.995381989050955
+        25.99570528672307
        ],
        "tpot_p50_ms": 20.5,
        "yield": 3.472
       },
       {
-       "at_estimate_error": 0.3146536472571093,
-       "at_estimate_tok_s": 305.6569729872779,
+       "at_estimate_error": 0.3146964788261617,
+       "at_estimate_tok_s": 305.6669313270826,
        "band": [
         0.15,
         0.15
@@ -5326,19 +5326,19 @@
        "case": "glm53-tput-8k-50k-100k-c8-fixed-yield-b",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.21319536198590883,
-       "error": 0.027231989896895348,
+       "decode_only_error": 0.21323488803220214,
+       "error": 0.027274194526373252,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 232.5,
        "output": 1024,
-       "predicted_tok_s": 238.83143765102815,
-       "prefill_share": 0.4665223881168804,
+       "predicted_tok_s": 238.8412502273818,
+       "prefill_share": 0.46650046977208,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         15.933936149877722,
-        37.145773502983886
+        37.14435547220463
        ],
        "tpot_p50_ms": 29.74,
        "yield": 3.485
@@ -5397,8 +5397,8 @@
      "case": "glm53-tput-8k-50k-100k-c8-node1",
      "cells": [
       {
-       "at_estimate_error": 0.34402153333384833,
-       "at_estimate_tok_s": 517.8514967935317,
+       "at_estimate_error": 0.3440170929919337,
+       "at_estimate_tok_s": 517.8497859297921,
        "band": [
         0.15,
         0.15
@@ -5407,26 +5407,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node1",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.24029678391096598,
-       "error": 0.00884165103158363,
+       "decode_only_error": 0.24029268625206757,
+       "error": 0.008837613390525911,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 385.3,
        "output": 1024,
-       "predicted_tok_s": 388.7066881424692,
-       "prefill_share": 0.5679590414811356,
+       "predicted_tok_s": 388.70513243936966,
+       "prefill_share": 0.5679607706190146,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.04382609023176,
-        22.516012360776227
+        22.516097237355066
        ],
        "tpot_p50_ms": 16.19,
        "yield": 5.527
       },
       {
-       "at_estimate_error": 0.2882324188705847,
-       "at_estimate_tok_s": 525.7276501410856,
+       "at_estimate_error": 0.28821596111564474,
+       "at_estimate_tok_s": 525.7209337312946,
        "band": [
         0.15,
         0.15
@@ -5435,26 +5435,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node1",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.18881318969027805,
-       "error": 0.043382865305172214,
+       "decode_only_error": 0.1887980020611988,
+       "error": 0.04336544138457721,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 408.1,
        "output": 1024,
-       "predicted_tok_s": 425.8045473310408,
-       "prefill_share": 0.3723206950792821,
+       "predicted_tok_s": 425.797436629046,
+       "prefill_share": 0.3723311769788145,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         10.602581448334695,
-        21.095388482211803
+        21.095711779883924
        ],
        "tpot_p50_ms": 14.39,
        "yield": 4.658
       },
       {
-       "at_estimate_error": 0.45310580690776736,
-       "at_estimate_tok_s": 373.15757121391465,
+       "at_estimate_error": 0.45316360465967476,
+       "at_estimate_tok_s": 373.1724136766045,
        "band": [
         0.15,
         0.15
@@ -5463,19 +5463,19 @@
        "case": "glm53-tput-8k-50k-100k-c8-node1",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.3409624877954802,
-       "error": 0.09823813723962038,
+       "decode_only_error": 0.3410158250107185,
+       "error": 0.0982914205687595,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 256.8,
        "output": 1024,
-       "predicted_tok_s": 282.0275536431345,
-       "prefill_share": 0.550899702042598,
+       "predicted_tok_s": 282.0412368020574,
+       "prefill_share": 0.550877912998691,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         11.46835346599006,
-        31.10410281301822
+        31.102684782238967
        ],
        "tpot_p50_ms": 23.05,
        "yield": 4.842
@@ -5534,8 +5534,8 @@
      "case": "glm53-tput-8k-50k-100k-c8-node2",
      "cells": [
       {
-       "at_estimate_error": 0.33241651845893627,
-       "at_estimate_tok_s": 512.8471179548445,
+       "at_estimate_error": 0.3324121589969862,
+       "at_estimate_tok_s": 512.8454399979399,
        "band": [
         0.15,
         0.15
@@ -5544,26 +5544,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node2",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.22958738508839738,
-       "error": 0.001937631730022149,
+       "decode_only_error": 0.22958336206755892,
+       "error": 0.0019336532975366971,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 384.9,
        "output": 1024,
-       "predicted_tok_s": 385.6457944528855,
-       "prefill_share": 0.5634866145869156,
+       "predicted_tok_s": 385.64426315422185,
+       "prefill_share": 0.563488347867489,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.186011195122619,
-        22.708380443863856
+        22.708465320442695
        ],
        "tpot_p50_ms": 15.19,
        "yield": 5.431
       },
       {
-       "at_estimate_error": 0.2560167990275819,
-       "at_estimate_tok_s": 554.9082218103857,
+       "at_estimate_error": 0.25599986220852067,
+       "at_estimate_tok_s": 554.9007391237244,
        "band": [
         0.15,
         0.15
@@ -5572,26 +5572,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node2",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.15908380761418783,
-       "error": 0.010429460648145206,
+       "decode_only_error": 0.1590681778927212,
+       "error": 0.01041177059046805,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 441.8,
        "output": 1024,
-       "predicted_tok_s": 446.40773571435057,
-       "prefill_share": 0.3903359874659073,
+       "predicted_tok_s": 446.3999202468688,
+       "prefill_share": 0.39034666113682187,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.847821413029514,
-        20.07424255209303
+        20.074565849765147
        ],
        "tpot_p50_ms": 14.32,
        "yield": 5.015
       },
       {
-       "at_estimate_error": 0.4564843447360214,
-       "at_estimate_tok_s": 379.41417180373355,
+       "at_estimate_error": 0.4565432482371836,
+       "at_estimate_tok_s": 379.4295161657863,
        "band": [
         0.15,
         0.15
@@ -5600,19 +5600,19 @@
        "case": "glm53-tput-8k-50k-100k-c8-node2",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.34408028724941486,
-       "error": 0.0974609187262876,
+       "decode_only_error": 0.3441346448778011,
+       "error": 0.09751489332647734,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 260.5,
        "output": 1024,
-       "predicted_tok_s": 285.88856932819795,
-       "prefill_share": 0.5584416331872927,
+       "predicted_tok_s": 285.9026297115473,
+       "prefill_share": 0.5584199167544773,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         11.134904247508294,
-        30.652965635072306
+        30.65154760429305
        ],
        "tpot_p50_ms": 23.16,
        "yield": 4.987
@@ -5671,8 +5671,8 @@
      "case": "glm53-tput-8k-50k-100k-c8-node3",
      "cells": [
       {
-       "at_estimate_error": 0.33768908264148223,
-       "at_estimate_tok_s": 516.3479858996121,
+       "at_estimate_error": 0.3376846760516876,
+       "at_estimate_tok_s": 516.3462849559514,
        "band": [
         0.15,
         0.15
@@ -5681,26 +5681,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node3",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.2344530395711455,
-       "error": 0.00463273806299469,
+       "decode_only_error": 0.23444897305955004,
+       "error": 0.004628726767532232,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 386.0,
        "output": 1024,
-       "predicted_tok_s": 387.7882368923159,
-       "prefill_share": 0.5666170458129441,
+       "predicted_tok_s": 387.7866885322675,
+       "prefill_share": 0.5666187762234828,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         8.086254419918324,
-        22.573415395058042
+        22.57350027163688
        ],
        "tpot_p50_ms": 16.44,
        "yield": 5.498
       },
       {
-       "at_estimate_error": 0.26766313685391596,
-       "at_estimate_tok_s": 544.3345509650715,
+       "at_estimate_error": 0.267646368705289,
+       "at_estimate_tok_s": 544.327350722051,
        "band": [
         0.15,
         0.15
@@ -5709,26 +5709,26 @@
        "case": "glm53-tput-8k-50k-100k-c8-node3",
        "cell": "hot50k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.16983134029285818,
-       "error": 0.022296904311636556,
+       "decode_only_error": 0.16981586622469957,
+       "error": 0.02227930450911275,
        "input": 53763,
        "known_outlier": null,
        "measured_tok_s": 429.4,
        "output": 1024,
-       "predicted_tok_s": 438.9742907114167,
-       "prefill_share": 0.38383623205541784,
+       "predicted_tok_s": 438.966733356213,
+       "prefill_share": 0.3838468398940921,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         10.111962405066137,
-        20.43160977661316
+        20.431933074285286
        ],
        "tpot_p50_ms": 14.22,
        "yield": 4.884
       },
       {
-       "at_estimate_error": 0.42548189876251397,
-       "at_estimate_tok_s": 351.80893261458846,
+       "at_estimate_error": 0.42553535384835706,
+       "at_estimate_tok_s": 351.82212532977456,
        "band": [
         0.15,
         0.15
@@ -5737,19 +5737,19 @@
        "case": "glm53-tput-8k-50k-100k-c8-node3",
        "cell": "hot100k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.3154704524509102,
-       "error": 0.08863379306192032,
+       "decode_only_error": 0.3155197821449742,
+       "error": 0.08868410963689044,
        "input": 107527,
        "known_outlier": null,
        "measured_tok_s": 246.8,
        "output": 1024,
-       "predicted_tok_s": 268.6748201276819,
-       "prefill_share": 0.524817084156173,
+       "predicted_tok_s": 268.6872382583846,
+       "prefill_share": 0.5247951212362617,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.695420091980765,
-        32.764251777593884
+        32.76283374681463
        ],
        "tpot_p50_ms": 25.3,
        "yield": 4.374
@@ -5808,8 +5808,8 @@
      "case": "glm53-tput-8k1k-a",
      "cells": [
       {
-       "at_estimate_error": 0.20845056310786014,
-       "at_estimate_tok_s": 288.21545930122466,
+       "at_estimate_error": 0.20844961080427882,
+       "at_estimate_tok_s": 288.2152321768205,
        "band": [
         0.15,
         0.15
@@ -5818,26 +5818,26 @@
        "case": "glm53-tput-8k1k-a",
        "cell": "cold8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.18971178298522484,
-       "error": 0.031657974467299344,
+       "decode_only_error": 0.18971084544849282,
+       "error": 0.0316568543408966,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 238.5,
        "output": 1024,
-       "predicted_tok_s": 246.0504269104509,
-       "prefill_share": 0.35844935396894057,
+       "predicted_tok_s": 246.0501597603038,
+       "prefill_share": 0.3584500505348909,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.176531265535935,
-        17.42880571678884
+        17.428821306364544
        ],
        "tpot_p50_ms": 14.19,
        "yield": 3.659
       },
       {
-       "at_estimate_error": 0.2953301783771174,
-       "at_estimate_tok_s": 385.7493271207056,
+       "at_estimate_error": 0.29532699057777223,
+       "at_estimate_tok_s": 385.7483777940606,
        "band": [
         0.15,
         0.15
@@ -5846,19 +5846,19 @@
        "case": "glm53-tput-8k1k-a",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.19536318020054133,
-       "error": 0.02089204967535996,
+       "decode_only_error": 0.19536023841934402,
+       "error": 0.02088885396503315,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 297.8,
        "output": 1024,
-       "predicted_tok_s": 304.0216523933222,
-       "prefill_share": 0.4442214439581096,
+       "predicted_tok_s": 304.0207007107869,
+       "prefill_share": 0.44422318371822567,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         13.033780944213117,
-        29.267127751456883
+        29.267212628035722
        ],
        "tpot_p50_ms": 21.55,
        "yield": 3.411
@@ -5892,8 +5892,8 @@
        "yield": 3.295
       },
       {
-       "at_estimate_error": 0.1015455753549217,
-       "at_estimate_tok_s": 346.5462380066584,
+       "at_estimate_error": 0.10154453161367294,
+       "at_estimate_tok_s": 346.54590964566154,
        "band": [
         0.15,
         0.15
@@ -5902,26 +5902,26 @@
        "case": "glm53-tput-8k1k-a",
        "cell": "hot8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.08446451224667828,
-       "error": 0.06200369967891528,
+       "decode_only_error": 0.08446348469015263,
+       "error": 0.062002133945642024,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 314.6,
        "output": 1024,
-       "predicted_tok_s": 334.10636391898674,
-       "prefill_share": 0.0558823574021544,
+       "predicted_tok_s": 334.10587133929903,
+       "prefill_share": 0.055883749333658125,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.93694226120035,
-        13.901783142473342
+        13.901798732049047
        ],
        "tpot_p50_ms": 10.59,
        "yield": 3.379
       },
       {
-       "at_estimate_error": 0.1662543197932409,
-       "at_estimate_tok_s": 558.869070044921,
+       "at_estimate_error": 0.16625016156640737,
+       "at_estimate_tok_s": 558.8670774226224,
        "band": [
         0.15,
         0.15
@@ -5930,19 +5930,19 @@
        "case": "glm53-tput-8k1k-a",
        "cell": "hot8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.0762487402071439,
-       "error": 0.045547077674266356,
+       "decode_only_error": 0.07624490289111874,
+       "error": 0.04554168398177372,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 479.2,
        "output": 1024,
-       "predicted_tok_s": 501.02615962150844,
-       "prefill_share": 0.08682105450564205,
+       "predicted_tok_s": 501.0235749640659,
+       "prefill_share": 0.08682576534700717,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.995681613771103,
-        18.599273560684722
+        18.599358437263554
        ],
        "tpot_p50_ms": 14.33,
        "yield": 3.421
@@ -6029,8 +6029,8 @@
        "yield": 3.692
       },
       {
-       "at_estimate_error": 0.24308964104869735,
-       "at_estimate_tok_s": 280.0680961282715,
+       "at_estimate_error": 0.24308868913987136,
+       "at_estimate_tok_s": 280.06788166321303,
        "band": [
         0.15,
         0.15
@@ -6039,26 +6039,26 @@
        "case": "glm53-tput-8k1k-b",
        "cell": "cold8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.2238137317417992,
-       "error": 0.06522988918760131,
+       "decode_only_error": 0.2238127945937014,
+       "error": 0.06522876106821451,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 225.3,
        "output": 1024,
-       "predicted_tok_s": 239.9962940339666,
-       "prefill_share": 0.3496296171139108,
+       "predicted_tok_s": 239.99603986866873,
+       "prefill_share": 0.34963030588113847,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.533483219930718,
-        17.91174071391119
+        17.911756303486897
        ],
        "tpot_p50_ms": 15.21,
        "yield": 3.522
       },
       {
-       "at_estimate_error": 0.28904220936346414,
-       "at_estimate_tok_s": 393.8023949605383,
+       "at_estimate_error": 0.2890389708121306,
+       "at_estimate_tok_s": 393.8014055831059,
        "band": [
         0.15,
         0.15
@@ -6067,19 +6067,19 @@
        "case": "glm53-tput-8k1k-b",
        "cell": "cold8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.18956048466959952,
-       "error": 0.012850088784156055,
+       "decode_only_error": 0.18955749605319427,
+       "error": 0.012846861890890793,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 305.5,
        "output": 1024,
-       "predicted_tok_s": 309.4257021235597,
-       "prefill_share": 0.4521175748931583,
+       "predicted_tok_s": 309.42471630766715,
+       "prefill_share": 0.45211932042107716,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.633767206794811,
-        28.725932694949766
+        28.7260175715286
        ],
        "tpot_p50_ms": 21.74,
        "yield": 3.519
@@ -6113,8 +6113,8 @@
        "yield": 3.392
       },
       {
-       "at_estimate_error": 0.08652605676831815,
-       "at_estimate_tok_s": 356.9238096483925,
+       "at_estimate_error": 0.08652499642905886,
+       "at_estimate_tok_s": 356.92346132694587,
        "band": [
         0.15,
         0.15
@@ -6123,26 +6123,26 @@
        "case": "glm53-tput-8k1k-b",
        "cell": "hot8k-c4",
        "concurrency": 4,
-       "decode_only_error": 0.06967789309753147,
-       "error": 0.04687404200138534,
+       "decode_only_error": 0.06967684920037165,
+       "error": 0.04687245334043433,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 328.5,
        "output": 1024,
-       "predicted_tok_s": 343.8981227974551,
-       "prefill_share": 0.05752011899048191,
+       "predicted_tok_s": 343.8976009223327,
+       "prefill_share": 0.05752154923034271,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         9.640231955382138,
-        13.500351552248702
+        13.500367141824404
        ],
        "tpot_p50_ms": 10.96,
        "yield": 3.483
       },
       {
-       "at_estimate_error": 0.15994682491849876,
-       "at_estimate_tok_s": 573.4777102397057,
+       "at_estimate_error": 0.15994258107442283,
+       "at_estimate_tok_s": 573.4756120831946,
        "band": [
         0.15,
         0.15
@@ -6151,19 +6151,19 @@
        "case": "glm53-tput-8k1k-b",
        "cell": "hot8k-c8",
        "concurrency": 8,
-       "decode_only_error": 0.0704280257218095,
-       "error": 0.039117565215343264,
+       "decode_only_error": 0.07042410939604515,
+       "error": 0.03911206866809058,
        "input": 8192,
        "known_outlier": null,
        "measured_tok_s": 494.4,
        "output": 1024,
-       "predicted_tok_s": 513.7397242424657,
-       "prefill_share": 0.08902414323807668,
+       "predicted_tok_s": 513.737006749504,
+       "prefill_share": 0.08902896196312805,
        "tier": "calibrated",
        "tpot_inside": true,
        "tpot_interval_ms": [
         12.65174354032753,
-        18.13394557896695
+        18.134030455545787
        ],
        "tpot_p50_ms": 13.91,
        "yield": 3.514
@@ -6177,16 +6177,16 @@
     }
    ],
    "throughput_summary": {
-    "at_estimate_median_abs_error": 0.2886373141170244,
+    "at_estimate_median_abs_error": 0.28862746596388766,
     "cells": 40,
     "decode_only": {
      "cells": 40,
-     "max_error": 0.35765335600912396,
-     "median_abs_error": 0.18918683717993878,
-     "min_error": -0.13699389588804822
+     "max_error": 0.3576943473823613,
+     "median_abs_error": 0.18917774905719653,
+     "min_error": -0.1369767324447344
     },
-    "max_abs_error": 0.14296652542462995,
-    "median_abs_error": 0.03041136332446237,
+    "max_abs_error": 0.1430097949825495,
+    "median_abs_error": 0.03043251111832801,
     "within_band": 40
    }
   }

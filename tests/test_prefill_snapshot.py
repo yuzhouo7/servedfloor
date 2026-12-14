@@ -12,6 +12,13 @@ make_snapshot = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(make_snapshot)
 
 
+def _last_digit(a, b) -> float:
+    """One unit in the last decimal of a field the tool rounds (round(x, 2) or 4), so that a one-ulp difference on
+    another platform that flips a rounding boundary is not a failure; 1e-12 for unrounded floats."""
+    places = max(len(repr(float(x)).split(".")[1]) if "e" not in repr(float(x)) else 99 for x in (a, b))
+    return 10.0 ** -places * 1.0000001 if places <= 4 else 1e-12
+
+
 def _diff(a, b, path="", out=None, rel=1e-9):
     out = [] if out is None else out
     if isinstance(a, dict) and isinstance(b, dict):
@@ -26,7 +33,8 @@ def _diff(a, b, path="", out=None, rel=1e-9):
         for i, (x, y) in enumerate(zip(a, b)):
             _diff(x, y, f"{path}[{i}]", out, rel)
     elif isinstance(a, float) or isinstance(b, float):
-        if not (isinstance(a, (int, float)) and isinstance(b, (int, float)) and math.isclose(a, b, rel_tol=rel, abs_tol=1e-12)):
+        if not (isinstance(a, (int, float)) and isinstance(b, (int, float))
+                and math.isclose(a, b, rel_tol=rel, abs_tol=_last_digit(a, b))):
             out.append(f"{path}: {a!r} -> {b!r}")
     elif a != b:
         out.append(f"{path}: {a!r} -> {b!r}")

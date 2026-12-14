@@ -214,7 +214,7 @@ per = "request"
 [[kv_groups]]
 name = "index-half"
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
-logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
+logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 kernels = 5.625  # 45 extra kernels on 8 compressed layers: compressor save/norm, index store, MQA logits, top-512 select, key list, candidate logits
 q_heads = 32
 q_heads_split = false  # indexer weights replicated
@@ -228,7 +228,7 @@ per = "request"
 [[kv_groups]]
 name = "index-full"
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
-logits_budget_mb = 512  # VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
+logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 kernels = 5.625  # same census mean as index-half (the trace does not say which layers read half the context)
 q_heads = 32
 q_heads_split = false  # indexer weights replicated
