@@ -1012,6 +1012,27 @@ def expert_touch(num_experts: int, top_k: int, tokens: float) -> float:
     return num_experts * (1.0 - (1.0 - top_k / num_experts) ** tokens)
 
 
+def _logits_traffic(g: dict, queries: float, keys_per_q: float, read_keys: float, per_tok: float) -> tuple[float, int]:
+    """Score-matrix bytes of an index group that declares `logits_bytes`, and its sub-chunk count.
+
+    A sparse-attention indexer writes one score per (query, visible key) and its top-k kernel reads them back, so the
+    group moves 2 x queries x keys x logits_bytes per layer besides its keys. With `logits_budget_mb` (vLLM's
+    VLLM_SPARSE_INDEXER_MAX_LOGITS_MB, 512 by default) a step whose queries x read_keys scores exceed the budget is
+    split on the query axis, and every extra sub-chunk reads the keys again.
+    Returns (extra bytes per layer, sub-chunks).
+    """
+    lb = float(g.get("logits_bytes", 0))
+    if lb <= 0 or queries <= 0:
+        return 0.0, 1
+    extra = 2.0 * queries * keys_per_q * lb
+    n_sub = 1
+    if "logits_budget_mb" in g and read_keys > 0:
+        max_q = max(1, int(float(g["logits_budget_mb"]) * 1024 * 1024 // lb // read_keys))
+        n_sub = math.ceil(queries / max_q)
+        extra += (n_sub - 1) * read_keys * per_tok
+    return extra, n_sub
+
+
 def kv_bytes(model: Model, sec: str, ctx: int, tp: int, requests: int, rows: int, per: str | None,
              device: dict | None = None) -> tuple[float, list, float, float]:
     """KV/index bytes read per rank, plus attention FLOPs and their time at the group's compute peak.
@@ -1037,6 +1058,8 @@ def kv_bytes(model: Model, sec: str, ctx: int, tp: int, requests: int, rows: int
         mode = per or g.get("per", "request")
         readers = requests * (rows if mode == "row" else 1)
         b = readers * int(g["layers"]) * span * per_tok
+        lg, _ = _logits_traffic(g, requests * rows, span, span, per_tok)
+        b += int(g["layers"]) * lg
         f = 0.0
         if "q_heads" in g:
             qh = int(g["q_heads"])
@@ -1046,7 +1069,7 @@ def kv_bytes(model: Model, sec: str, ctx: int, tp: int, requests: int, rows: int
             if device is not None and f:
                 t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
         detail.append({"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": span,
-                       "readers": readers, "bytes": b, "flops": f})
+                       "readers": readers, "bytes": b, "flops": f, "logits_bytes": int(g["layers"]) * lg})
         total += b
         flops += f
     return total, detail, flops, t_comp
@@ -1250,7 +1273,8 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
             per_tok = 2 * heads_per_rank * int(g["head_dim"]) * float(g.get("kv_bytes", 2))
         else:
             per_tok = float(g["bytes_per_token"])
-        b = int(g["layers"]) * (read_keys + written) * per_tok
+        lg, n_sub = _logits_traffic(g, chunk, keys_per_q, read_keys, per_tok)
+        b = int(g["layers"]) * ((read_keys + written) * per_tok + lg)
         f = 0.0
         if "q_heads" in g:
             qh = int(g["q_heads"])
@@ -1260,7 +1284,8 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
             if device is not None and f:
                 t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
         detail.append({"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": keys_per_q,
-                       "readers": chunk, "bytes": b, "flops": f, "written_tokens": written})
+                       "readers": chunk, "bytes": b, "flops": f, "written_tokens": written,
+                       "logits_bytes": int(g["layers"]) * lg, "logits_subchunks": n_sub})
         total += b
         flops += f
     return total, detail, flops, t_comp
@@ -1626,7 +1651,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             f_l = g.get("flops", 0.0) / n_l
             fam = COMPUTE_FAMILY[spec_g.get("attn_format", "bf16")]
             kn = float(spec_g.get("kernels", 1))
-            us, src = max(b_l / bw, f_l / (peaks[fam]["tflops"] * 1e6), kn * tau), "analytical"
+            # The top-k pass over an indexer's scores is its own kernel after the scoring one: its read does not overlap.
+            topk_l = g.get("logits_bytes", 0.0) / 2 / n_l
+            us = max((b_l - topk_l) / bw, f_l / (peaks[fam]["tflops"] * 1e6), kn * tau) + topk_l / bw
+            src = "analytical"
             afam = spec_g.get("attn_family")
             hd = spec_g.get("head_dim", spec_g.get("attn_head_dim"))
             if tables and afam in device.get("attn_table", {}) and hd and "q_heads" in spec_g:

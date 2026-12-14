@@ -58,6 +58,8 @@ Measured attention: a kv group may set `attn_family` (family in the device's `at
 
 Attention FLOPs: `[[kv_groups]]` may set `q_heads`, `flops_per_head_token` (default 4 × `head_dim`), `q_heads_split` (default true; false for indexers replicated on every rank) and `attn_format`.
 
+Indexer scores: an index group (a sparse-attention indexer that scores every visible key and keeps the top k) may set `logits_bytes`, the bytes of one materialised score (4 in vLLM, fp32). Its traffic then also counts the score matrix, written by the scoring kernel and read back by the top-k kernel: 2 × queries × visible keys × `logits_bytes` per layer (queries are the chunk's tokens in prefill and the verified rows in decode; visible keys are the causal mean, so this is a floor). The kernel estimate books the top-k read after the scoring kernel, not overlapped with it. `logits_budget_mb` (vLLM's `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB`, default 512) splits a prefill chunk on the query axis when queries × keys read exceed the budget, and each extra sub-chunk reads the keys again.
+
 ## Checking a new model
 
 1. `params()` within a few percent of the model card (scales are excluded from parameter counts).
