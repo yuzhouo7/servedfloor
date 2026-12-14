@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The bundled GLM-5.3 and DeepSeek-V4.1-Flash index groups declare fp32 scores (`logits_bytes = 4`) and vLLM's default 512 MiB budget. Every roofline bound is unchanged except decode ones that move by under 0.3%. Kernel estimates: GLM-5.3 cold 128K prefill 18.61 → 18.77 s (measured ÷ estimate 1.97 → 1.95), cold 8K +0.1%, a cold 971K prompt 329.7 → 338.1 s; decode under 0.1%. Throughput backtest: median error 3.3% → 3.0%, maximum 14.9% → 14.3% (the hot 50K / 100K cells, priced at a ratio measured on cold 8K, come down slightly); the ±15% band is not refitted. `validate` on the independent GLM-5.3 cases is unchanged (median 5.1%, maximum 17.4%); their registered predictions are not rescored.
+- The validation figure has a dark-mode rendering (`docs/img/validation-dark.png`), chosen by the README and validation.md through `<picture>`; both PNGs are rendered from the SVG by `docs/img/render_png.js`.
 - Kernel classes: top-k kernels named `topk_per_row_*` or `radix_topk_*_prefill` (prefill forms of the decode top-k kernels in the GLM-5.3 case study) are `attention`, as their decode forms already were; they fell to `other`. `top_k_per_row_prefill` / `topKPerRowPrefill` were already `attention`. MoE gating top-k stays `moe`, and KV-cache writes stay with the small kernels in `other`, as `check` books them. No bundled case or snapshot moves.
 
 ## [0.5.1] - 2026-12-14

@@ -19,7 +19,10 @@ The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs you
 
 ## Results
 
-![Kernel-level estimate and roofline bound as a fraction of the measured step](img/validation.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/validation-dark.png">
+  <img alt="Kernel-level estimate and roofline bound as a fraction of the measured step" src="img/validation.png">
+</picture>
 
 | Group | Measured ÷ estimate | Measured ÷ roofline | Not independent of the cases |
 |---|---|---|---|

@@ -2,6 +2,7 @@
 """Draw docs/img/validation.svg from `servedfloor validate --json` (stdlib only).
 
 python3 -m servedfloor validate --json /tmp/v.json && python3 docs/img/make_validation_svg.py /tmp/v.json
+node docs/img/render_png.js docs/img/validation.svg docs/img/validation.png docs/img/validation-dark.png  # Playwright
 """
 from __future__ import annotations
 
