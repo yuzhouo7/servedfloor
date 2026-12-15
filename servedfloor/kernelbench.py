@@ -238,6 +238,10 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
         return recs
     impls = moe_impls(b, quant_type, swiglu_limit)
     units = [(sh, im) for sh in shapes for im in impls if not only or any(o in im[0] for o in only)]
+    if not units:
+        why = "no implementation" + (" supports a SwiGLU limit" if swiglu_limit is not None else "")
+        put(_skipped("moe", "all", why + (f" matching --bench-impl {' '.join(only)}" if only else "") + " on this backend"))
+        return recs
     budget = _Budget(cap_s, len(units))
     for shape, (fam, fmt, build) in units:
         tag = f"{fam} E={shape['experts']} n={shape['n']} k={shape['k']}"

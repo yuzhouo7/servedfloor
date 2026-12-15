@@ -1,7 +1,6 @@
 """--moe-swiglu-limit: the clamp reaches aiter.fused_moe, only AITER families run, records and provenance say so."""
 
 import hashlib
-import inspect
 import os
 import sys
 import tempfile
@@ -62,7 +61,42 @@ class Impls(unittest.TestCase):
         moe = [r for r in recs if r["type"] == "moe"]
         self.assertEqual([r["swiglu_limit"] for r in moe], [10.0, 10.0])
         self.assertTrue(all("SwiGLU limit 10" in r["what"] for r in moe))
-        self.assertIn("swiglu_limit", inspect.signature(K.run_moe).parameters)
+
+
+    def test_no_implementation_is_recorded_as_a_skip(self):
+        recs = K.run_moe(FakeBench(), [_shape()], [1], 60.0, swiglu_limit=10.0)  # CPU: nothing clamps
+        self.assertEqual([r["type"] for r in recs], ["bench_skipped"])
+        self.assertIn("SwiGLU limit", recs[0]["reason"])
+
+
+class Cli(unittest.TestCase):
+    def _run(self, *argv):
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit) as cm:
+            C.main(["--out", "unused", "--name", "t", *argv])
+        return str(cm.exception)
+
+    def test_bad_limits_and_a_config_without_a_limit_are_refused(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            self.assertIn("positive finite", self._run(f"--moe-swiglu-limit={bad}"))
+        with tempfile.TemporaryDirectory() as d:
+            csv = Path(d) / "t.csv"
+            csv.write_bytes(b"x\n")
+            self.assertIn("needs --moe-swiglu-limit", self._run("--fmoe-swiglu-config", str(csv)))
+
+
+class Device(unittest.TestCase):
+    def test_clamped_and_unclamped_rows_of_one_curve_are_refused(self):
+        from servedfloor import core
+        base = {"type": "moe", "family": "moe_aiter_fp8", "top_k": 6, "experts": 96, "n": 2304, "k": 5120,
+                "distinct": 96, "us": 100.0}
+        out = {}
+        core._add_kernel_tables(out, [dict(base, tokens=1, quant_type="per_1x128"), dict(base, tokens=2)])
+        self.assertEqual(len(out["moe_table"]["moe_aiter_fp8"]), 2)  # no quant_type recorded: compatible
+        with self.assertRaisesRegex(core.ServedfloorError, "swiglu_limit"):
+            core._add_kernel_tables({}, [dict(base, tokens=1, swiglu_limit=10.0), dict(base, tokens=2)])
+        with self.assertRaisesRegex(core.ServedfloorError, "quant_type"):
+            core._add_kernel_tables({}, [dict(base, tokens=1, quant_type="per_1x128"),
+                                         dict(base, tokens=2, quant_type="per_token")])
 
 
 class Provenance(unittest.TestCase):

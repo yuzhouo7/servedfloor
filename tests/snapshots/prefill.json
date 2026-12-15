@@ -3362,6 +3362,7 @@
        "prefill_share": 0.14198038005399696,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         5.622263245220544,
         7.606591449416028
@@ -3390,6 +3391,7 @@
        "prefill_share": 0.02197107037493811,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         5.684855238955186,
         7.691274735057018
@@ -3418,6 +3420,7 @@
        "prefill_share": 0.2183549509954066,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         7.124447179229217,
         10.951433115683237
@@ -3446,6 +3449,7 @@
        "prefill_share": 0.037602739448494175,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         6.7087285484705985,
         9.223542069586262
@@ -3474,6 +3478,7 @@
        "prefill_share": 0.3391164802060644,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         7.826180734084007,
         14.510866034251617
@@ -3502,6 +3507,7 @@
        "prefill_share": 0.06159235758768829,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         8.1637047935333,
         11.473274690853255
@@ -3530,6 +3536,7 @@
        "prefill_share": 0.415044131177125,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         8.566914319538602,
         18.11472562425541
@@ -3558,6 +3565,7 @@
        "prefill_share": 0.08275338163420463,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.105823802900673,
         13.0235702296376
@@ -3586,6 +3594,7 @@
        "prefill_share": 0.4520758137605522,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.899051180483749,
         22.509489435665575
@@ -3614,6 +3623,7 @@
        "prefill_share": 0.09539163606556458,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         10.600434692338183,
         15.31484847725118
@@ -3695,6 +3705,7 @@
        "prefill_share": 0.06553624363984727,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         13.156406095122524,
         17.799843540459886
@@ -3723,6 +3734,7 @@
        "prefill_share": 0.009535307748498943,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         13.156406095122524,
         17.799843540459886
@@ -3751,6 +3763,7 @@
        "prefill_share": 0.12314768225036243,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         14.016712063716044,
         20.275612371613644
@@ -3779,6 +3792,7 @@
        "prefill_share": 0.01805838319703036,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         14.016712063716044,
         19.119455652852782
@@ -3807,6 +3821,7 @@
        "prefill_share": 0.19832683093831258,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.950463549297263,
         25.509044972130685
@@ -3835,6 +3850,7 @@
        "prefill_share": 0.031459580816647376,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.950463549297263,
         22.040925610460718
@@ -3863,6 +3879,7 @@
        "prefill_share": 0.2535999644851554,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         17.460416344749568,
         30.163282981575154
@@ -3891,6 +3908,7 @@
        "prefill_share": 0.042813484956925364,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         17.460416344749568,
         24.38366763404232
@@ -3919,6 +3937,7 @@
        "prefill_share": 0.2978246102809523,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         18.691261348264224,
         34.43605650967857
@@ -3947,6 +3966,7 @@
        "prefill_share": 0.05301516248900427,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         18.691261348264224,
         26.345410557954576
@@ -3973,6 +3993,11 @@
     },
     "max_abs_error": 0.15637456111017656,
     "median_abs_error": 0.038285138376402905,
+    "tpot": {
+     "cells": 20,
+     "inside_printed": 20,
+     "inside_raw": 11
+    },
     "within_band": 20
    }
   },
@@ -4643,6 +4668,7 @@
        "prefill_share": 0.22433304827275424,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         8.850222346353766,
         14.600980088753778
@@ -4671,6 +4697,7 @@
        "prefill_share": 0.3589934194702325,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.603992246626932,
         18.873783430726807
@@ -4752,6 +4779,7 @@
        "prefill_share": 0.4450485590817476,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.039579030286996,
         26.9253383113161
@@ -4780,6 +4808,7 @@
        "prefill_share": 0.4642053479649006,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.790053740135484,
         29.698702672587846
@@ -4808,6 +4837,7 @@
        "prefill_share": 0.4828618817622077,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         13.40810297095116,
         32.292982612543156
@@ -4836,6 +4866,7 @@
        "prefill_share": 0.49933025849284096,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         14.006276535911313,
         34.85941666351102
@@ -4864,6 +4895,7 @@
        "prefill_share": 0.2967267369664835,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         13.27379696618873,
         23.953697305752964
@@ -4892,6 +4924,7 @@
        "prefill_share": 0.3114203143096463,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         14.22022009396574,
         26.2145128958942
@@ -4920,6 +4953,7 @@
        "prefill_share": 0.3263246463446139,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         15.010026055993709,
         28.261461397814635
@@ -4948,6 +4982,7 @@
        "prefill_share": 0.3398346337179409,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.770077061930373,
         30.265809872846802
@@ -4976,6 +5011,7 @@
        "prefill_share": 0.454596112938566,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         14.876276001765124,
         33.80201729730612
@@ -5004,6 +5040,7 @@
        "prefill_share": 0.471418161685872,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.95682973629996,
         37.520602288663724
@@ -5032,6 +5069,7 @@
        "prefill_share": 0.4865498947060678,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         16.967761654915208,
         41.1406946693819
@@ -5060,6 +5098,7 @@
        "prefill_share": 0.49954562779095224,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         17.973328583757322,
         44.74980230625814
@@ -5143,6 +5182,7 @@
        "prefill_share": 0.4642053479649006,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.790053740135484,
         29.698702672587846
@@ -5171,6 +5211,7 @@
        "prefill_share": 0.31135706168122623,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         14.224315779476674,
         26.220054117467814
@@ -5199,6 +5240,7 @@
        "prefill_share": 0.47178467517656336,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.933936149877722,
         37.489628612915986
@@ -5280,6 +5322,7 @@
        "prefill_share": 0.4642053479649006,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.790053740135484,
         29.698702672587846
@@ -5308,6 +5351,7 @@
        "prefill_share": 0.31135706168122623,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         14.224315779476674,
         26.220054117467814
@@ -5336,6 +5380,7 @@
        "prefill_share": 0.47178467517656336,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         15.933936149877722,
         37.489628612915986
@@ -5417,6 +5462,7 @@
        "prefill_share": 0.5829315691597264,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         8.04382609023176,
         23.27733585212987
@@ -5445,6 +5491,7 @@
        "prefill_share": 0.3795215286749782,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         10.602581448334695,
         21.320060610628666
@@ -5473,6 +5520,7 @@
        "prefill_share": 0.5561215906913494,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         11.46835346599006,
         31.447957922950327
@@ -5554,6 +5602,7 @@
        "prefill_share": 0.5784991100417181,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         8.186011195122619,
         23.469703935217503
@@ -5582,6 +5631,7 @@
        "prefill_share": 0.39766450165447204,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.847821413029514,
         20.29891468050989
@@ -5610,6 +5660,7 @@
        "prefill_share": 0.5636452883214417,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         11.134904247508294,
         30.996820745004413
@@ -5691,6 +5742,7 @@
        "prefill_share": 0.5816018202811981,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         8.086254419918324,
         23.334738886411692
@@ -5719,6 +5771,7 @@
        "prefill_share": 0.39112100202015254,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         10.111962405066137,
         20.656281905030028
@@ -5747,6 +5800,7 @@
        "prefill_share": 0.5300835546607152,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.695420091980765,
         33.10810688752599
@@ -5828,6 +5882,7 @@
        "prefill_share": 0.3726618686368285,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.176531265535935,
         17.75409650810165
@@ -5856,6 +5911,7 @@
        "prefill_share": 0.45940054024292176,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         13.033780944213117,
         30.02845124281053
@@ -5884,6 +5940,7 @@
        "prefill_share": 0.019653637375266046,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         8.644197915997621,
         11.69509129811443
@@ -5912,6 +5969,7 @@
        "prefill_share": 0.0681786829725864,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         9.93694226120035,
         14.041318611320145
@@ -5940,6 +5998,7 @@
        "prefill_share": 0.1046207781163167,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         12.995681613771103,
         18.926350015774023
@@ -6021,6 +6080,7 @@
        "prefill_share": 0.14062867819863895,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         7.714689093502751,
         10.437520538268428
@@ -6049,6 +6109,7 @@
        "prefill_share": 0.3636906732321044,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         9.533483219930718,
         18.237031505224003
@@ -6077,6 +6138,7 @@
        "prefill_share": 0.4673396052947192,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": true,
        "tpot_interval_ms": [
         12.633767206794811,
         29.487256186303412
@@ -6105,6 +6167,7 @@
        "prefill_share": 0.02022051275698072,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         8.39700239776302,
         11.360650302855849
@@ -6133,6 +6196,7 @@
        "prefill_share": 0.0701500403318869,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         9.640231955382138,
         13.639887021095502
@@ -6161,6 +6225,7 @@
        "prefill_share": 0.10722250225874679,
        "tier": "calibrated",
        "tpot_inside": true,
+       "tpot_inside_raw": false,
        "tpot_interval_ms": [
         12.65174354032753,
         18.461022034056253
@@ -6187,6 +6252,11 @@
     },
     "max_abs_error": 0.1313413815377391,
     "median_abs_error": 0.029801244473705968,
+    "tpot": {
+     "cells": 40,
+     "inside_printed": 40,
+     "inside_raw": 31
+    },
     "within_band": 40
    }
   }

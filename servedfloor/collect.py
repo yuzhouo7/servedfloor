@@ -803,11 +803,18 @@ def _main(argv: list[str] | None) -> int:
     if a.fmoe_config is not None:
         core._need_file(a.fmoe_config, "fmoe config")
         os.environ["AITER_CONFIG_FMOE"] = str(a.fmoe_config.resolve())
+    if a.moe_swiglu_limit is not None and not (math.isfinite(a.moe_swiglu_limit) and a.moe_swiglu_limit > 0):
+        raise SystemExit("--moe-swiglu-limit must be a positive finite number")
     if a.fmoe_swiglu_config is not None:
+        if a.moe_swiglu_limit is None:
+            raise SystemExit("--fmoe-swiglu-config needs --moe-swiglu-limit: AITER reads that table only for clamped calls, "
+                             "and timing unclamped calls with it recorded would describe another kernel")
         core._need_file(a.fmoe_swiglu_config, "fmoe swiglu-limit config")
         os.environ["AITER_CONFIG_FMOE_SWIGLU_LIMIT"] = str(a.fmoe_swiglu_config.resolve())
-    if a.moe_swiglu_limit is not None and not a.moe_swiglu_limit > 0:
-        raise SystemExit("--moe-swiglu-limit must be positive")
+    elif a.moe_swiglu_limit is not None and not os.environ.get("AITER_CONFIG_FMOE_SWIGLU_LIMIT", "").strip():
+        print("warning: --moe-swiglu-limit without --fmoe-swiglu-config or AITER_CONFIG_FMOE_SWIGLU_LIMIT: AITER's "
+              "default configs will be timed, which can be several times slower than a serving engine's tuned table",
+              file=sys.stderr, flush=True)
     if a.gemm_config is not None:
         core._need_file(a.gemm_config, "gemm config")
         os.environ["AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_BPRESHUFFLE"] = str(a.gemm_config.resolve())

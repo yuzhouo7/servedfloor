@@ -364,6 +364,8 @@ def validate_throughput(path: Path, case: dict, device: dict, siblings: dict[str
                      "tpot_p50_ms": tpot, "tpot_interval_ms": [r["tpot_ms"]["decode_only"], r["tpot_ms"]["interleaved"]],
                      "tpot_inside": None if tpot is None else
                      r["tpot_ms"]["decode_only"] <= tpot <= r["tpot_ms"]["interleaved"],
+                     "tpot_inside_raw": None if tpot is None else
+                     r["tpot_ms_point"]["decode_only"] <= tpot <= r["tpot_ms_point"]["interleaved"],
                      "prefill_share": r["prefill_share"], "known_outlier": cell.get("known_outlier"),
                      "decode_only_error": dec_err,
                      "warnings": r["warnings"]})
@@ -379,8 +381,11 @@ def throughput_summary(res: list[dict]) -> dict:
     inside = [c for c in cells if c["band"] is not None
               and c["predicted_tok_s"] * (1 - c["band"][0]) <= c["measured_tok_s"] <= c["predicted_tok_s"] * (1 + c["band"][1])]
     dec = [c["decode_only_error"] for c in cells if c["decode_only_error"] is not None]
+    tp = [c for c in cells if c["tpot_inside"] is not None]
     return {"cells": len(cells), "median_abs_error": statistics.median(err), "max_abs_error": err[-1],
             "within_band": len(inside),
+            "tpot": {"cells": len(tp), "inside_printed": sum(c["tpot_inside"] for c in tp),
+                     "inside_raw": sum(c["tpot_inside_raw"] for c in tp)},
             "at_estimate_median_abs_error": statistics.median(abs(c["at_estimate_error"]) for c in cells),
             "decode_only": {"cells": len(dec), "median_abs_error": statistics.median(map(abs, dec)) if dec else None,
                             "min_error": min(dec) if dec else None, "max_error": max(dec) if dec else None}}
@@ -411,6 +416,10 @@ def print_throughput_validation(res: list[dict]) -> None:
               f"{s['within_band']}/{s['cells']} inside the tier's interval (the envelope of the bundled MI308X backtest, "
               f"docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| "
               f"{s['at_estimate_median_abs_error']:.1%}")
+        t = s["tpot"]
+        if t["cells"]:
+            print(f"TPOT p50 inside the printed interval for {t['inside_printed']}/{t['cells']} cells, inside the model's raw "
+                  f"(not tier-widened) interval for {t['inside_raw']}/{t['cells']}")
         d = s["decode_only"]
         if d["cells"]:
             print(f"decode-calibrated tier (same decode cases, no prefill case) on {d['cells']} cells: median |error| "

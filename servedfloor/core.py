@@ -214,10 +214,21 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     moe_by_key: dict[tuple, list] = {}
     attn_by_key: dict[tuple, list] = {}
     bmm_by_key: dict[tuple, list] = {}
+    moe_kind: dict[tuple, tuple] = {}
     for r in rows:
         if r.get("type") == "moe" and r.get("us", 0) > 0:
             row = [r["tokens"], r["top_k"], r["experts"], r["n"], r["k"], r["distinct"], r["us"]]
-            moe_by_key[(r["family"], r["tokens"], r["top_k"], r["experts"], r["n"], r["k"])] = row
+            key = (r["family"], r["tokens"], r["top_k"], r["experts"], r["n"], r["k"])
+            # A clamped (SwiGLU limit) or differently quantised layer is another kernel: one curve must not mix them.
+            # No swiglu_limit means unclamped; no quant_type means not recorded (older collectors), which matches any.
+            curve, lim, qt = key[:1] + key[2:], r.get("swiglu_limit"), r.get("quant_type")
+            seen_lim, seen_qt = moe_kind.get(curve, (lim, qt))
+            if seen_lim != lim or (qt and seen_qt and qt != seen_qt):
+                raise ServedfloorError(
+                    f"moe records for {key[0]} experts={key[3]} top_k={key[2]} n={key[4]} k={key[5]} mix swiglu_limit "
+                    f"{seen_lim} / {lim} or quant_type {seen_qt} / {qt}: build them into separate profiles")
+            moe_kind[curve] = (lim, qt or seen_qt)
+            moe_by_key[key] = row
         elif r.get("type") == "attn" and r.get("us", 0) > 0:
             row = [r["batch"], r["rows"], r["ctx"], r["q_heads"], r["kv_heads"], r["head_dim"], r["us"],
                    r.get("kv_bytes"), r.get("flops_per_head_token")]
