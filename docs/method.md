@@ -108,7 +108,7 @@ With a table the lookup works like GEMMs, in utilisation space (speed of light �
 - **MoE**: speed of light = max(distinct experts × 3nk × bytes per weight ÷ read, token-expert pairs × 6nk ÷ peak), interpolated in pairs reaching the rank. Distinct experts come from the same routing as the bound. Fused shared experts are added at bytes ÷ read.
 - **Attention**: speed of light = max(batch × ctx × KV bytes ÷ read, batch × rows × ctx × q heads × FLOPs per head-token ÷ BF16 peak). A fixed per-call time t0 is taken off first (per table: the median over batches of the intercept through each batch's two shortest contexts, at most 0.92× the fastest point), utilisation is interpolated on the rest in batch × ctx at the nearest rows-per-request, and t0 is added back. Sparse top-k groups are looked up at their span. A BF16-cache table is scaled for an FP8 cache.
 
-Sources are reported as `moe_ms_by_source` / `attn_ms_by_source`. Tables apply to decode only. Name the family of the kernel the engine actually runs; a table from a reference implementation (`moe_torch`, `attn_sdpa`) describes that implementation.
+Sources are reported as `moe_ms_by_source` / `attn_ms_by_source`. Decode uses the tables inside and beyond their range (`extrapolated` past the last point). Prefill uses only the MoE table, and only where it is `measured`: the step's token-expert pairs inside the measured range of the same shape, expert count and top-k, with the distinct experts within 25% of the table's. Outside it a prefill MoE layer is priced by the formula, not extrapolated; prefill attention and BMM never use a table. Name the family of the kernel the engine actually runs; a table from a reference implementation (`moe_torch`, `attn_sdpa`) describes that implementation.
 
 ## Decode and prefill
 
@@ -120,7 +120,7 @@ A decode step is one verify round: the target pass over `--rows` rows per reques
 - Routing is uniform unless you give measured routing (`--expert-touch`, `--rank-touch`, or `routing` in a case). Uniform overstates expert bytes by tens of percent at B4–B8.
 - Activation traffic only as a declared floor (`[activations]`).
 - Small-kernel counts are declared, not derived. Without them `other` is zero and the estimate is low.
-- The bundled `mi308x` has MoE and attention tables only at GLM-5.3 TP8 shapes. Prefill never uses them: prefill attention is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
+- The bundled `mi308x` has MoE and attention tables only at GLM-5.3 TP8 shapes; its MoE table reaches 8,192 tokens per call (73,728 token-expert pairs), so a GLM-5.3 TP8 prefill chunk up to 8K is priced from it. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
 - Collectives: measured engine all-reduce up to 4× the largest measured size, the RCCL table beyond (it can jump at that boundary).
 - A profile is one node and one software stack. Re-measure after a driver, ROCm/CUDA or kernel-library change.
 - Never use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations, and unprofiled totals.

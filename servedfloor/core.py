@@ -1424,7 +1424,7 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
         res = prefill_step(model, device, tp=tp, ep=ep, chunk=c, cached=cached + done, decode_batch=decode_batch,
                            decode_rows=decode_rows, decode_ctx=decode_ctx, kv_per=kv_per, ar_us=ar_us)
         st = kernel_estimate(model, device, res, tp=tp, ep=ep, batch=decode_batch, rows=decode_rows, ar_us=ar_us,
-                             tables=False)
+                             tables=False, moe_measured_only=True)
         steps.append({"cached": cached + done, "chunk": c, "roofline_ms": res["roofline_ms"], "binding": res["binding"],
                       "t_mem_ms": res["t_mem_ms"], "t_compute_ms": res["t_compute_ms"],
                       "t_attention_compute_ms": res["t_attention_compute_ms"], "comm_ms": res["t_comm_ms"],
@@ -1524,7 +1524,8 @@ def _ms_by_source(detail: list[dict]) -> dict:
 
 
 def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, batch: int, rows: int,
-                ar_us: float | None = None, board: bool = False, tables: bool = True) -> dict:
+                ar_us: float | None = None, board: bool = False, tables: bool = True,
+                    moe_measured_only: bool = False) -> dict:
     """Kernel-level estimate (not a bound): sum over kernels of max(bytes / read, FLOPs / peak, measured kernel time).
 
     `res` is the decode_step / prefill_step result whose passes, bytes and KV details are priced; `board` divides
@@ -1532,7 +1533,9 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
 
     GEMMs use the device's measured table for their family and per-rank shape.  MoE and attention use the device's
     measured `moe_table` / `attn_table` when the spec names a family in it (`[kernels] moe_family`, per kv group
-    `attn_family`; decode only, `tables=False` for prefill), else bytes, FLOPs and the device's minimum kernel time;
+    `attn_family`; decode only, `tables=False` for prefill), else bytes, FLOPs and the device's minimum kernel time.
+    `moe_measured_only` (prefill) keeps the MoE table on with `tables=False`, but takes a value only when it is
+    ``measured``: the pass's expert pairs inside the measured range of the same shape, expert count and top-k;
     small kernels are declared per layer in the spec ([kernels]) and charged the
     minimum kernel time; collectives use measured engine collectives when present, else RCCL.
     """
@@ -1614,7 +1617,9 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                 epeak = peaks[COMPUTE_FAMILY[fmt]]["tflops"] * 1e6
             us, src = max(per_layer_b / bw, fl / epeak, k_moe * tau), "analytical"
             mfam = kspec.get("moe_family")
-            dims = model.expert_dims(sec) if tables and mfam in device.get("moe_table", {}) else None
+            use_moe = tables or moe_measured_only
+            ok_src = ("measured", "extrapolated") if tables else ("measured",)
+            dims = model.expert_dims(sec) if use_moe and mfam in device.get("moe_table", {}) else None
             shared_in_table = False
             if dims:  # measured routed-expert layer; avoid double-counting shared experts when table already fuses them
                 exp_b = exp_pass / int(e["moe_layers"])
@@ -1631,12 +1636,14 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                         dims[0] // (1 if ep > 1 else tp), dims[1],
                         local_experts + n_shared, int(e["top_k"]) + n_shared,
                     )
-                    if fused_hit and fused_hit[1] in ("measured", "extrapolated"):
+                    if fused_hit and fused_hit[1] in ok_src:
                         hit = fused_hit
                         shared_in_table = True
                 if hit is None:
                     hit = moe_us(device, mfam, m * int(e["top_k"]) / (ep if ep > 1 else 1), routed_distinct,
                                  dims[0] // (1 if ep > 1 else tp), dims[1], local_experts, int(e["top_k"]))
+                if hit and not tables and hit[1] not in ok_src:
+                    hit = None
                 if hit:
                     if shared_in_table:
                         us, src = hit[0], hit[1]

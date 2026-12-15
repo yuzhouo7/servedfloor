@@ -27,7 +27,7 @@ The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs you
 | Group | Measured ÷ estimate | Measured ÷ roofline | Not independent of the cases |
 |---|---|---|---|
 | GLM-5.3 decode, MI308X TP8 (4 cases) | 1.08–1.29 | 3.00–8.50 | kernel counts (the B1 census trace); MoE, attention and BMM tables (measured at its shapes) |
-| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.61 / 1.95 | 4.22 / 3.84 | the same counts and tables |
+| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.72 / 2.05 | 4.22 / 3.84 | the same counts and tables; MoE up to 8K tokens from the large-M table |
 | DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.57–2.38 | 3.70–5.58 | kernel counts (a trace of the FP8-attention path); read bandwidth for `hot50k` (possibly fitted on its run) |
 | Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 | kernel counts (the same vLLM run); the device profile (the same GPU) |
 
@@ -47,8 +47,8 @@ dsv41-8k-b1-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode 
 dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.4       16.9      29.9 |       1.77   4.04  device step; classes: piecewise buckets
 dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.7       20.5      41.6 |       2.02   3.89  device step; classes: piecewise buckets
 dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.8       16.8      39.9 |       2.38   3.70  device events in graph replay
-glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    18767.2   36601.4 |       1.95   3.84  client TTFT, unprofiled
-glm53-cold8k-prefill       GLM-5.3                               mi308x  prefill TP8/EP1  -    8192 |    351.9      920.3    1485.2 |       1.61   4.22  client TTFT, unprofiled
+glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    17892.0   36601.4 |       2.05   3.84  client TTFT, unprofiled
+glm53-cold8k-prefill       GLM-5.3                               mi308x  prefill TP8/EP1  -    8192 |    351.9      865.5    1485.2 |       1.72   4.22  client TTFT, unprofiled
 glm53-hot8k-b1-census      GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      33.8 |       1.29   8.50  client chunk gap p50; classes: profiled kernels
 glm53-hot8k-b1-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      32.7 |       1.25   8.22  engine steps/s, unprofiled
 glm53-hot8k-b4-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  4    8192 |      7.6       30.7      38.6 |       1.26   5.08  engine steps/s, unprofiled
@@ -105,52 +105,52 @@ throughput cases: closed-loop output tok/s predicted from calibration cases (nam
 case                                     cell             C yield | measured predicted   error  at est | TPOT p50    interval  tier
 dsv41-tput-8k-50k-100k-c8                hot50k-c8        8  3.92 |    614.0     627.1   +2.1%  +74.9% |     11.4    8.9-14.6  calibrated
 dsv41-tput-8k-50k-100k-c8                hot100k-c8       8  3.68 |    505.5     476.8   -5.7%  +56.4% |     13.5    9.6-18.9  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c7        7  3.48 |    278.8     294.5   +5.6%  +31.9% |     20.6   12.0-26.3  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c8        8  3.48 |    312.0     307.3   -1.5%  +25.2% |     22.4   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c9        9  3.48 |    285.4     319.8  +12.0%  +43.5% |     26.7   13.4-31.4  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c10      10  3.48 |    324.6     330.8   +1.9%  +31.3% |     25.4   14.0-33.9  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c7        7  3.48 |    311.0     332.5   +6.9%  +26.5% |     19.8   13.3-23.8  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c8        8  3.47 |    346.7     348.7   +0.6%  +21.1% |     20.7   14.2-26.0  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c9        9  3.48 |    320.6     365.0  +13.9%  +37.9% |     24.5   15.0-28.0  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c10      10  3.48 |    365.1     379.7   +4.0%  +26.6% |     23.3   15.8-30.0  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c7       7  3.48 |    211.8     230.2   +8.7%  +36.8% |     27.6   14.9-33.5  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c8       8  3.48 |    232.1     238.7   +2.8%  +31.6% |     29.9   16.0-37.2  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c9       9  3.48 |    215.4     246.2  +14.3%  +47.1% |     35.9   17.0-40.7  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c10     10  3.48 |    234.9     252.7   +7.6%  +39.2% |     35.8   18.0-44.3  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  cold8k-c8        8  3.48 |    314.9     307.3   -2.4%  +24.0% |     20.8   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot50k-c8        8  3.47 |    348.4     348.6   +0.1%  +20.5% |     20.6   14.2-26.0  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot100k-c8       8  3.48 |    232.0     238.8   +2.9%  +31.8% |     29.9   15.9-37.1  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  cold8k-c8        8  3.48 |    314.8     307.3   -2.4%  +24.1% |     20.9   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot50k-c8        8  3.47 |    349.4     348.6   -0.2%  +20.1% |     20.5   14.2-26.0  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot100k-c8       8  3.48 |    232.5     238.8   +2.7%  +31.5% |     29.7   15.9-37.1  calibrated
-glm53-tput-8k-50k-100k-c8-node1          cold8k-c8        8  5.53 |    385.3     388.7   +0.9%  +34.4% |     16.2    8.0-22.5  calibrated
-glm53-tput-8k-50k-100k-c8-node1          hot50k-c8        8  4.66 |    408.1     425.8   +4.3%  +28.8% |     14.4   10.6-21.1  calibrated
-glm53-tput-8k-50k-100k-c8-node1          hot100k-c8       8  4.84 |    256.8     282.0   +9.8%  +45.3% |     23.1   11.5-31.1  calibrated
-glm53-tput-8k-50k-100k-c8-node2          cold8k-c8        8  5.43 |    384.9     385.6   +0.2%  +33.2% |     15.2    8.2-22.7  calibrated
-glm53-tput-8k-50k-100k-c8-node2          hot50k-c8        8  5.01 |    441.8     446.4   +1.0%  +25.6% |     14.3    9.8-20.1  calibrated
-glm53-tput-8k-50k-100k-c8-node2          hot100k-c8       8  4.99 |    260.5     285.9   +9.8%  +45.7% |     23.2   11.1-30.7  calibrated
-glm53-tput-8k-50k-100k-c8-node3          cold8k-c8        8  5.50 |    386.0     387.8   +0.5%  +33.8% |     16.4    8.1-22.6  calibrated
-glm53-tput-8k-50k-100k-c8-node3          hot50k-c8        8  4.88 |    429.4     439.0   +2.2%  +26.8% |     14.2   10.1-20.4  calibrated
-glm53-tput-8k-50k-100k-c8-node3          hot100k-c8       8  4.37 |    246.8     268.7   +8.9%  +42.6% |     25.3   12.7-32.8  calibrated
-glm53-tput-8k1k-a                        cold8k-c4        4  3.66 |    238.5     246.1   +3.2%  +20.8% |     14.2    9.2-17.4  calibrated
-glm53-tput-8k1k-a                        cold8k-c8        8  3.41 |    297.8     304.0   +2.1%  +29.5% |     21.6   13.0-29.3  calibrated
-glm53-tput-8k1k-a                        hot8k-c1         1  3.29 |    101.0      99.1   -1.9%  +15.7% |      9.4    8.6-11.7  calibrated
-glm53-tput-8k1k-a                        hot8k-c4         4  3.38 |    314.6     334.1   +6.2%  +10.2% |     10.6    9.9-13.9  calibrated
-glm53-tput-8k1k-a                        hot8k-c8         8  3.42 |    479.2     501.0   +4.6%  +16.6% |     14.3   13.0-18.6  calibrated
-glm53-tput-8k1k-b                        cold8k-c1        1  3.69 |    100.1      97.0   -3.1%  +18.3% |      8.9    7.7-10.4  calibrated
-glm53-tput-8k1k-b                        cold8k-c4        4  3.52 |    225.3     240.0   +6.5%  +24.3% |     15.2    9.5-17.9  calibrated
-glm53-tput-8k1k-b                        cold8k-c8        8  3.52 |    305.5     309.4   +1.3%  +28.9% |     21.7   12.6-28.7  calibrated
-glm53-tput-8k1k-b                        hot8k-c1         1  3.39 |    104.6     102.0   -2.5%  +15.0% |      9.2    8.4-11.4  calibrated
-glm53-tput-8k1k-b                        hot8k-c4         4  3.48 |    328.5     343.9   +4.7%   +8.7% |     11.0    9.6-13.5  calibrated
-glm53-tput-8k1k-b                        hot8k-c8         8  3.51 |    494.4     513.7   +3.9%  +16.0% |     13.9   12.7-18.1  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c7        7  3.48 |    278.8     286.7   +2.8%  +31.9% |     20.6   12.0-26.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c8        8  3.48 |    312.0     298.8   -4.2%  +25.2% |     22.4   12.8-29.7  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c9        9  3.48 |    285.4     310.6   +8.8%  +43.5% |     26.7   13.4-32.3  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c10      10  3.48 |    324.6     321.0   -1.1%  +31.3% |     25.4   14.0-34.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c7        7  3.48 |    311.0     329.5   +6.0%  +27.3% |     19.8   13.3-24.0  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c8        8  3.47 |    346.7     345.4   -0.4%  +21.9% |     20.7   14.2-26.2  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c9        9  3.48 |    320.6     361.4  +12.7%  +38.9% |     24.5   15.0-28.3  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c10      10  3.48 |    365.1     375.9   +2.9%  +27.5% |     23.3   15.8-30.3  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c7       7  3.48 |    211.8     228.0   +7.7%  +38.7% |     27.6   14.9-33.8  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c8       8  3.48 |    232.1     236.3   +1.8%  +33.5% |     29.9   16.0-37.5  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c9       9  3.48 |    215.4     243.7  +13.1%  +49.4% |     35.9   17.0-41.1  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c10     10  3.48 |    234.9     250.0   +6.4%  +41.4% |     35.8   18.0-44.7  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  cold8k-c8        8  3.48 |    314.9     298.8   -5.1%  +24.0% |     20.8   12.8-29.7  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot50k-c8        8  3.47 |    348.4     345.3   -0.9%  +21.3% |     20.6   14.2-26.2  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot100k-c8       8  3.48 |    232.0     236.5   +1.9%  +33.7% |     29.9   15.9-37.5  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  cold8k-c8        8  3.48 |    314.8     298.8   -5.1%  +24.1% |     20.9   12.8-29.7  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot50k-c8        8  3.47 |    349.4     345.3   -1.2%  +21.0% |     20.5   14.2-26.2  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot100k-c8       8  3.48 |    232.5     236.5   +1.7%  +33.4% |     29.7   15.9-37.5  calibrated
+glm53-tput-8k-50k-100k-c8-node1          cold8k-c8        8  5.53 |    385.3     375.2   -2.6%  +34.4% |     16.2    8.0-23.3  calibrated
+glm53-tput-8k-50k-100k-c8-node1          hot50k-c8        8  4.66 |    408.1     420.9   +3.1%  +29.9% |     14.4   10.6-21.3  calibrated
+glm53-tput-8k-50k-100k-c8-node1          hot100k-c8       8  4.84 |    256.8     278.7   +8.5%  +47.9% |     23.1   11.5-31.4  calibrated
+glm53-tput-8k-50k-100k-c8-node2          cold8k-c8        8  5.43 |    384.9     372.4   -3.3%  +33.2% |     15.2    8.2-23.5  calibrated
+glm53-tput-8k-50k-100k-c8-node2          hot50k-c8        8  5.01 |    441.8     441.0   -0.2%  +26.7% |     14.3    9.8-20.3  calibrated
+glm53-tput-8k-50k-100k-c8-node2          hot100k-c8       8  4.99 |    260.5     282.5   +8.5%  +48.3% |     23.2   11.1-31.0  calibrated
+glm53-tput-8k-50k-100k-c8-node3          cold8k-c8        8  5.50 |    386.0     374.4   -3.0%  +33.8% |     16.4    8.1-23.3  calibrated
+glm53-tput-8k-50k-100k-c8-node3          hot50k-c8        8  4.88 |    429.4     433.8   +1.0%  +27.9% |     14.2   10.1-20.7  calibrated
+glm53-tput-8k-50k-100k-c8-node3          hot100k-c8       8  4.37 |    246.8     265.7   +7.7%  +45.0% |     25.3   12.7-33.1  calibrated
+glm53-tput-8k1k-a                        cold8k-c4        4  3.66 |    238.5     240.6   +0.9%  +20.8% |     14.2    9.2-17.8  calibrated
+glm53-tput-8k1k-a                        cold8k-c8        8  3.41 |    297.8     295.7   -0.7%  +29.5% |     21.6   13.0-30.0  calibrated
+glm53-tput-8k1k-a                        hot8k-c1         1  3.29 |    101.0      98.7   -2.3%  +15.5% |      9.4    8.6-11.7  calibrated
+glm53-tput-8k1k-a                        hot8k-c4         4  3.38 |    314.6     329.8   +4.8%   +9.5% |     10.6    9.9-14.0  calibrated
+glm53-tput-8k1k-a                        hot8k-c8         8  3.42 |    479.2     491.3   +2.5%  +15.5% |     14.3   13.0-18.9  calibrated
+glm53-tput-8k1k-b                        cold8k-c1        1  3.69 |    100.1      97.0   -3.1%  +19.0% |      8.9    7.7-10.4  calibrated
+glm53-tput-8k1k-b                        cold8k-c4        4  3.52 |    225.3     234.8   +4.2%  +24.3% |     15.2    9.5-18.2  calibrated
+glm53-tput-8k1k-b                        cold8k-c8        8  3.52 |    305.5     300.8   -1.5%  +28.9% |     21.7   12.6-29.5  calibrated
+glm53-tput-8k1k-b                        hot8k-c1         1  3.39 |    104.6     101.6   -2.9%  +14.7% |      9.2    8.4-11.4  calibrated
+glm53-tput-8k1k-b                        hot8k-c4         4  3.48 |    328.5     339.3   +3.3%   +8.0% |     11.0    9.6-13.6  calibrated
+glm53-tput-8k1k-b                        hot8k-c8         8  3.51 |    494.4     503.5   +1.8%  +14.9% |     13.9   12.7-18.5  calibrated
 warning (7 cases): prefill ratio measured at a 8192-token context, this workload's is 107527
 warning (7 cases): prefill ratio measured at a 8192-token context, this workload's is 53763
 warning (1 case): concurrency 10 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (1 case): concurrency 9 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (2 cases): fewer than 2,048 new tokens: a TTFT-based prefill ratio includes per-request client and scheduling time and overstates prefill
 warning (2 cases): prefill ratio measured at 8192 new tokens, this workload prefills 576
-40 cells: median |error| 3.0%, max 14.3%, 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 28.9%
-decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 18.9%, error -13.7% to +35.8%
+40 cells: median |error| 3.0%, max 13.1%, 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 29.2%
+decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 19.2%, error -13.7% to +37.8%
 ```
 
 Times are ms per verify step (decode) or per prompt (prefill). GLM-5.3 B1 appears twice: once as a client chunk gap (the case with a kernel census) and once as engine steps/s.
@@ -249,9 +249,9 @@ servedfloor prefill --model glm53 --device mi308x --tp 8 --new 8192 131072
 ```text
 GLM-5.3  TP8/EP1  chunk 8192
   cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
-       0     8192      1 |       0.35         0.92      8902 |        920.3         920.3   compute          1.00
-       0   131072     16 |       9.53        18.77      6984 |        920.3        1419.1   compute          1.00
-last chunk by class (ms): attention 544.0, comm 66.3, draft 43.0, gemm 427.4, moe 325.4, other 13.0
+       0     8192      1 |       0.35         0.87      9465 |        865.5         865.5   compute          1.00
+       0   131072     16 |       9.53        17.89      7326 |        865.5        1364.4   compute          1.00
+last chunk by class (ms): attention 544.0, comm 66.3, draft 42.2, gemm 427.4, moe 271.4, other 13.0
 kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound
 ```
 

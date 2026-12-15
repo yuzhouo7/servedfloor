@@ -8072,6 +8072,7 @@
     "examples/records-mi308x/records.jsonl": "f2c0b774617f93779cf127a20a0680b20bd8b19451d05fcf027c9bac23266cf6",
     "examples/records-mi308x/extra.jsonl": "e20ab429a055820d9428c94096dc3d0df61acd156a9a73f137d28bd5479f7be7",
     "examples/records-mi308x/graph-replay.jsonl": "170622ad3c2a82803ab7fc17216a28eb0caa527a3f20a1a8cc8d456f9ce1915f",
+    "examples/records-mi308x/moe-largem.jsonl": "bc9420a222f9ee6af2bc190ca8657581eb3e15ff8b2a07bb1411c43808ecd1a1",
     "examples/records-mi308x/rccl.jsonl": "75c471f9a8dc2ca57a493347fa2197f9b33b7e22f084e234367177c42edc9200"
   },
   "note": "AMD Instinct MI308X: measured by servedfloor-collect on 2026-12-03. Stream read/write; GEMM times per family and shape with weights rotated over >= 1 GiB; graph-replayed minimum kernel time; all-reduce per call. Not datasheet peaks.",
@@ -8249,6 +8250,51 @@
         6144,
         257,
         456.26
+      ],
+      [
+        512,
+        9,
+        257,
+        256,
+        6144,
+        257,
+        505.1
+      ],
+      [
+        1024,
+        9,
+        257,
+        256,
+        6144,
+        257,
+        718.29
+      ],
+      [
+        2048,
+        9,
+        257,
+        256,
+        6144,
+        257,
+        1080.14
+      ],
+      [
+        4096,
+        9,
+        257,
+        256,
+        6144,
+        257,
+        1905.82
+      ],
+      [
+        8192,
+        9,
+        257,
+        256,
+        6144,
+        257,
+        3618.55
       ]
     ]
   },

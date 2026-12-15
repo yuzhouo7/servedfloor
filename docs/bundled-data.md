@@ -11,6 +11,7 @@ gfx942, 80 CU, max 1.42 GHz; torch 2.13.0+rocm10.0.0, AITER 0.1.30.dev. Measured
 - **Read bandwidth 4,924 GB/s** (92.5% of the 5,325 GB/s board figure): a marginal read rate from a serving engine, the slope of decode step time on the busiest rank's expert bytes over 208 steps (r = 0.988). The 16 GiB stream micro-benchmark reads 3,124 GB/s (kept as `hbm_read_microbench_gbps`); a BF16 GEMV at M=8 reads 2,567–2,593 GB/s.
 - **GEMMs**: 1,121 table points over five families (1,105 in `records.jsonl`, the rest graph-replayed), M = 1 to 16,384. Best large-M BF16 202.7 and FP8 383.3 TFLOP/s.
 - **Decode tables at the GLM-5.3 TP8 shapes**, graph-replayed (`graph-replay.jsonl`): 11 FP8 grouped-MoE points (fused shared expert, E=257, top-9), 9 MLA-attention and 18 indexer points, 14 BF16 BMM points (absorbed MLA) and 31 B-preshuffle block-scale GEMM points; more MoE points in `extra.jsonl`.
+- **Prefill-size MoE at the GLM-5.3 TP8 shape** (`moe-largem.jsonl`): 5 FP8 points at T = 512 to 8,192 (0.51 to 3.62 ms per layer), eager, with AITER's default configs. Only T ≥ 512 is kept: the serving FMoE table of the deployment they describe has 80-CU `per_1x128` rows up to T = 256, so above that the serving engine runs the same default configs.
 - **Minimum kernel duration** 2.323 µs (device side, in a graph).
 - **All-reduce per call**: vLLM's AITER custom all-reduce in a graph (TP8 74 KB ≈ 9.4 µs; TP4 61–492 KB ≈ 6.8–11.4 µs), and eager RCCL by size.
 
