@@ -50,7 +50,7 @@ class Collector(unittest.TestCase):
 
     def test_records_are_emitted_as_produced_and_a_failing_unit_does_not_stop_the_rest(self):
         got = []
-        with mock.patch.object(K, "moe_impls", lambda b: self._impls("bad")), \
+        with mock.patch.object(K, "moe_impls", lambda b, *_: self._impls("bad")), \
                 mock.patch.object(K, "_skipped", K._skipped):
             def emit(r):
                 got.append(r)
@@ -63,7 +63,7 @@ class Collector(unittest.TestCase):
     def test_unit_exception_is_recorded_and_next_unit_runs(self):
         def build(shape, *a):
             return lambda: None
-        with mock.patch.object(K, "moe_impls", lambda b: [("moe_a", "bf16", build)]), \
+        with mock.patch.object(K, "moe_impls", lambda b, *_: [("moe_a", "bf16", build)]), \
                 mock.patch.object(K, "_moe_weights", side_effect=[RuntimeError("x"), (1, 2, None, None)]):
             recs = K.run_moe(FakeBench(), [_shape("a"), _shape("b")], [1], 60.0)
         self.assertEqual([r["type"] for r in recs], ["bench_skipped", "moe"])
@@ -72,7 +72,7 @@ class Collector(unittest.TestCase):
         slow = lambda shape, *a: (lambda: time.sleep(0.02))  # noqa: E731
         fb = FakeBench()
         fb.time = lambda fn: (fn(), (0.02, None))[1]
-        with mock.patch.object(K, "moe_impls", lambda b: [("moe_a", "bf16", slow)]):
+        with mock.patch.object(K, "moe_impls", lambda b, *_: [("moe_a", "bf16", slow)]):
             # 6 shapes, 0.6 s: the first shape alone could take all of it with 40 token counts at 20 ms
             recs = K.run_moe(fb, [_shape(str(i), n=64 + i) for i in range(6)], list(range(1, 41)), 0.6)
         measured = {r["label"] for r in recs if r["type"] == "moe"}
@@ -94,7 +94,7 @@ class Collector(unittest.TestCase):
                 "aiter.ops.shuffle": mock.MagicMock(shuffle_weight=fake_shuffle)}
         build = lambda shape, *a: (lambda: None)  # noqa: E731
         with mock.patch.dict("sys.modules", mods), \
-                mock.patch.object(K, "moe_impls", lambda b: [("moe_aiter_fp8", "fp8", build)]):
+                mock.patch.object(K, "moe_impls", lambda b, *_: [("moe_aiter_fp8", "fp8", build)]):
             K.run_moe(FakeBench(), [_shape()], [1, 6, 24, 48], 60.0)
         self.assertEqual(len(shuffles), 2)  # w1 and w2, once
 

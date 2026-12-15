@@ -140,7 +140,8 @@ def _torch_moe(b, shape, x, ids, w, w1, w2):
     return fn
 
 
-def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False, quant_type: str = "per_1x128"):
+def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False, quant_type: str = "per_1x128",
+               swiglu_limit: float | None = None):
     import aiter  # noqa: F401
     from aiter.fused_moe import fused_moe
     kw = {}
@@ -155,6 +156,10 @@ def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False,
         missing = [p for p in ("quant_type", "w1_scale", "w2_scale") if p not in params]
         if missing:
             raise RuntimeError(f"aiter.fused_moe lacks parameters {missing}")
+    if swiglu_limit is not None:
+        if "swiglu_limit" not in params:
+            raise RuntimeError("aiter.fused_moe lacks parameter swiglu_limit")
+        kw["swiglu_limit"] = swiglu_limit
     if not shuffled:  # run_moe shuffles once per shape and implementation and passes shuffled=True
         w1, w2 = _aiter_shuffle(w1, w2)
     ids_i32 = ids.to(b.torch.int32)
@@ -174,8 +179,15 @@ def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2):
     return lambda: fm.fused_experts(x, w1, w2, w, ids, **kw)
 
 
-def moe_impls(b, quant_type: str = "per_1x128") -> list[tuple[str, str, object]]:
-    """(family label, weight format, builder) in the order they are attempted."""
+def moe_impls(b, quant_type: str = "per_1x128", swiglu_limit: float | None = None) -> list[tuple[str, str, object]]:
+    """(family label, weight format, builder) in the order they are attempted.  With `swiglu_limit` only the AITER
+    families run: the torch reference and vLLM's fused_experts do not clamp, so their times would be for another layer."""
+    if swiglu_limit is not None:
+        if not b.cuda:
+            return []
+        return [(f"moe_aiter_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt, q=quant_type:
+                 _aiter_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2, shuffled=True, quant_type=q,
+                            swiglu_limit=swiglu_limit)) for fmt in ("fp8", "bf16")]
     out = [("moe_torch", "bf16", lambda shape, x, lg, ids, w, w1, w2, s1, s2: _torch_moe(b, shape, x, ids, w, w1, w2))]
     if b.cuda:
         for fmt in ("fp8", "bf16"):
@@ -210,7 +222,8 @@ class _Budget:
 
 
 def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[str] | None = None,
-            emit=None, graph_replay: bool = False, quant_type: str = "per_1x128") -> list[dict]:
+            emit=None, graph_replay: bool = False, quant_type: str = "per_1x128",
+            swiglu_limit: float | None = None) -> list[dict]:
     """Time one full routed-expert layer per implementation, shape and token count (T tokens x top_k experts).
     Every record goes to `emit(rec)` the moment it exists (collect.py writes it to disk), so a native crash later
     loses nothing already measured; a Python exception in one unit is recorded and the next unit runs."""
@@ -223,7 +236,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
     if not shapes:
         put(_skipped("moe", "all", "no expert shape: give --model with experts or --moe-shape E,top_k,N,K"))
         return recs
-    impls = moe_impls(b, quant_type) if "quant_type" in inspect.signature(moe_impls).parameters else moe_impls(b)
+    impls = moe_impls(b, quant_type, swiglu_limit)
     units = [(sh, im) for sh in shapes for im in impls if not only or any(o in im[0] for o in only)]
     budget = _Budget(cap_s, len(units))
     for shape, (fam, fmt, build) in units:
@@ -281,11 +294,14 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                        "what": f"{fam}: one routed-expert layer (gate/up, SiLU-and-mul, down, weighted combine), "
                                f"{route_desc} routing, weights {fmt}"
                                f"{f', quant {quant_type}' if fam == 'moe_aiter_fp8' else ''}"
+                               f"{f', SwiGLU limit {swiglu_limit:g}' if swiglu_limit is not None else ''}"
                                f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
                 if shared_fused:
                     rec["shared_fused"] = shared_fused
                 if fam == "moe_aiter_fp8":
                     rec["quant_type"] = quant_type
+                if swiglu_limit is not None:
+                    rec["swiglu_limit"] = swiglu_limit
                 if graph_replay and b.cuda:
                     rec["graph_replay"] = True
                 put(rec)

@@ -202,11 +202,13 @@ def parse_bmm_shape(text: str) -> dict:
     return {"b": bsz, "n": n, "k": k, "fmt": p[3] if len(p) == 4 else "bf16", "label": "--bmm-shape"}
 
 
-def config_provenance(fmoe_config: Path | None = None, gemm_config: Path | None = None) -> dict:
+def config_provenance(fmoe_config: Path | None = None, gemm_config: Path | None = None,
+                      fmoe_swiglu_config: Path | None = None) -> dict:
     """Record SHA-256 and basename of explicit or env-set AITER tuning CSVs (never absolute paths)."""
     out = {}
     pairs = (
         ("fmoe", fmoe_config, "AITER_CONFIG_FMOE"),
+        ("fmoe_swiglu_limit", fmoe_swiglu_config, "AITER_CONFIG_FMOE_SWIGLU_LIMIT"),
         ("gemm", gemm_config, "AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_BPRESHUFFLE"),
     )
     for key, explicit, env_var in pairs:
@@ -775,6 +777,9 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--moe-tokens", type=int, nargs="*", default=MOE_TOKENS, help="tokens per MoE layer call")
     ap.add_argument("--moe-quant-type", choices=("per_1x128", "per_128x128", "per_token"), default="per_1x128",
                     help="AITER fused_moe QuantType for FP8 MoE benchmarks (default: per_1x128)")
+    ap.add_argument("--moe-swiglu-limit", type=float, metavar="X",
+                    help="clamp the SwiGLU inputs at X in AITER fused_moe (DeepSeek-V4: 10); AITER then reads its tuned "
+                         "configs from AITER_CONFIG_FMOE_SWIGLU_LIMIT, not AITER_CONFIG_FMOE")
     ap.add_argument("--bmm-m", type=int, nargs="*", default=BMM_M, help="M token counts for BMM benchmarks")
     ap.add_argument("--attn-batch", type=int, nargs="*", default=ATTN_BATCH)
     ap.add_argument("--attn-ctx", type=int, nargs="*", default=ATTN_CTX)
@@ -783,6 +788,8 @@ def _main(argv: list[str] | None) -> int:
                     help="capture MoE, attention and BMM kernels in CUDA/HIP graphs and time graph replay")
     ap.add_argument("--fmoe-config", type=Path,
                     help="explicit AITER_CONFIG_FMOE CSV path (exported before aiter import; SHA-256 recorded in device JSON)")
+    ap.add_argument("--fmoe-swiglu-config", type=Path,
+                    help="explicit AITER_CONFIG_FMOE_SWIGLU_LIMIT CSV path (used with --moe-swiglu-limit; SHA-256 recorded)")
     ap.add_argument("--gemm-config", type=Path,
                     help="explicit AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_BPRESHUFFLE CSV path (exported; SHA-256 recorded)")
     ap.add_argument("--bench-impl", nargs="*", help="only MoE / attention / BMM implementations whose name contains one of these")
@@ -796,6 +803,11 @@ def _main(argv: list[str] | None) -> int:
     if a.fmoe_config is not None:
         core._need_file(a.fmoe_config, "fmoe config")
         os.environ["AITER_CONFIG_FMOE"] = str(a.fmoe_config.resolve())
+    if a.fmoe_swiglu_config is not None:
+        core._need_file(a.fmoe_swiglu_config, "fmoe swiglu-limit config")
+        os.environ["AITER_CONFIG_FMOE_SWIGLU_LIMIT"] = str(a.fmoe_swiglu_config.resolve())
+    if a.moe_swiglu_limit is not None and not a.moe_swiglu_limit > 0:
+        raise SystemExit("--moe-swiglu-limit must be positive")
     if a.gemm_config is not None:
         core._need_file(a.gemm_config, "gemm config")
         os.environ["AITER_CONFIG_GEMM_A8W8_BLOCKSCALE_BPRESHUFFLE"] = str(a.gemm_config.resolve())
@@ -815,7 +827,7 @@ def _main(argv: list[str] | None) -> int:
     fams, why = b.families(a.families)
     info["families"] = fams
     info["families_skipped"] = why
-    cfgs = config_provenance(a.fmoe_config, a.gemm_config)
+    cfgs = config_provenance(a.fmoe_config, a.gemm_config, a.fmoe_swiglu_config)
     if cfgs:
         info["configs"] = cfgs
     if a.graph_replay:
@@ -850,7 +862,8 @@ def _main(argv: list[str] | None) -> int:
         try:
             recs = kernelbench.run_moe(b, shapes, a.moe_tokens, a.bench_time_cap, a.bench_impl,
                                        emit=lambda r: _write(rec_p, [r]),
-                                       graph_replay=a.graph_replay, quant_type=a.moe_quant_type)
+                                       graph_replay=a.graph_replay, quant_type=a.moe_quant_type,
+                                       swiglu_limit=a.moe_swiglu_limit)
         except Exception as e:  # a section's failure must not cost the sections after it
             recs = [kernelbench._skipped("moe", "section", f"{e!r}")]
             _write(rec_p, recs)
