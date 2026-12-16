@@ -28,7 +28,7 @@ This page is the measurement record behind those sentences, including where the 
 
 ## What not to optimise, and why
 
-**The all-reduce library.** A trace of this engine puts collectives at the top. `servedfloor diagnose` on the stock trace slices ranks an all-reduce kernel first at both batch sizes (`aiter::allreduce_fusion_kernel_1stage` at B1, `aiter::lamportAllReduceTwoShotWaveSplit` at B8). Two measurements say that is mostly waiting, not wire time, and a third is consistent with it:
+**The all-reduce library.** A trace of this engine puts collectives at the top. Up to 0.6.0, `servedfloor diagnose` on the stock trace slices ranked an all-reduce kernel first at both batch sizes (`aiter::allreduce_fusion_kernel_1stage` at B1, `aiter::lamportAllReduceTwoShotWaveSplit` at B8). Two measurements say that is mostly waiting, not wire time, and a third is consistent with it:
 
 - In the bundled census of the earlier vLLM 0.33 stock path ([`examples/validation/glm53-hot8k-b1-census.json`](../examples/validation/glm53-hot8k-b1-census.json), B1; classes from a profiled window with the collective tail trimmed, step unprofiled), `comm` is 2.16 ms of a 33.84 ms step (6%). Collective kernels in a profiled window absorb waiting, so if anything this overstates wire time.
 - An isolated in-graph all-reduce of the decode message (TP8, 73.7 KB) takes 8.6 µs on this node [measured, not bundled].
@@ -80,7 +80,7 @@ A clock lowered evenly for the whole window would pass the first check; the seco
 ```text
 servedfloor diff: base (8r, 14 steps) -> cand (8r, 13 steps)
   de-skewed step: 1928.88 -> 1930.67 ms (+1.79 ms, speedup withheld)
-  note: host gaps and in-graph bubbles are 97% (base) and 97% (cand) of the de-skewed step, usually a profiler stalling graph replay. Then compare kernel-class delta ms only; the step total, its speedup, % gain and gap closed measure the stall
+  note: host gaps and in-graph bubbles are 97% (base) and 97% (cand) of the de-skewed step, usually a profiler stalling graph replay. Compare kernel durations only. Collectives include waiting and are excluded from the kernel ranking.
   model: GLM-5.3 on mi308x TP8/EP1 B=1 rows=6 ctx=8192
 
 per-component ablation waterfall (de-skewed ms/step):
@@ -100,7 +100,7 @@ Read on these traces:
 - **Use** the `base ms`, `cand ms` and `delta ms` columns of `moe`, `gemm`, `attention` and `other`, and the kernel-delta list for kernels of those classes.
 - **Ignore** the `comm`, `draft`, `host_gap` and `in_graph_bubble` lines and the "de-skewed step" total (1,929 ms where the unprofiled step is 34 ms). They are profiler artefacts.
 - From 0.2.0 `diff` detects this (host gaps and in-graph bubbles over half the step) and withholds `% gain` and "gap closed", which are relative to that total; 0.1.x printed them with meaningless signs.
-- **Ignore** `comm` kernels in the kernel-delta list and in the `diagnose` ranking, for the same reason.
+- `comm` kernels are left out of the kernel-delta list and the `diagnose` ranking on stalled traces like these, for the same reason. Up to 0.6.0 both listed them.
 - The kernel-delta list also counts launches inside the draft graphs, which the waterfall books under `draft`, so the rows of one class do not add up to that class's line: with `--top 1000` the B1 `other` rows sum to -0.34 ms against -0.58 ms in the waterfall.
 
 This is the rule already in [method.md](method.md#assumptions-and-limitations) and [diagnose.md](diagnose.md#1-capture): never use a profiled window's wall or step time. This case adds that the size of the stall varies by node, and that it reaches every line that includes a wait, not only the total.
@@ -119,7 +119,7 @@ The four files in [`examples/case-study/`](../examples/case-study/) are `servedf
 - **Stock: warm in-graph GEMMs beat cold micro-benchmarks.** The stock total is 1.01–1.19× the estimate, but GEMMs in the graph run at 0.72× (B1) and 0.86× (B8) of an estimate built from cold micro-benchmarks. The bundled census shows the same on an earlier build (0.77×). The estimate is not a bound, and for in-graph GEMMs it has been high each time.
 - **Tuned: the out-of-sample result.** The `rocm_tuned` scenario is unchanged since v0.1.0 and describes an earlier tuned build, not this one; the model does not know the new kernels. Its estimate is 24% high at B1 (27.84 ms against a measured 22.41 ms) and 21% high at B8 (47.13 against 39.09 ms). What does locate the change is the shift in measured ÷ estimate from stock to tuned: at B1 `moe` 1.30 → 0.68, `gemm` 0.72 → 0.64, `attention` 1.56 → 1.14; at B8 `moe` 0.75 → 0.58, `gemm` 0.86 → 0.79, `attention` 1.88 → 1.52. `other` fell as well (1.35 → 1.21 at B1, 2.17 → 1.73 at B8): the kernels added to it are fewer than those that left it. The `BELOW_ESTIMATE` flag alone does not single the changed classes out, because stock already flags `gemm`; compare the two runs. The absolute number for the tuned stack stays wrong until those tables are re-measured with `servedfloor-collect`.
 - **`other` is 1.21–2.17× the estimate in all four cases.** The declared small-kernel counts in both scenarios are too low for this build.
-- **Stock B8 `moe` at 0.75 is a routing effect.** The case files carry no measured routing, so expert bytes are priced for uniform routing, which overstates them (`diagnose` prints the same note for the stock B8 slice: measured MoE is 0.74× the uniform estimate).
+- **Stock B8 `moe` at 0.75 is a routing effect.** The case files carry no measured routing, so expert bytes are priced for uniform routing, which overstates them (on the stock B8 slice `diagnose` gives 17.85 ms measured against a uniform estimate of 24.05 ms, 0.74×).
 - Call counts differ too: the scenarios count one MoE kernel per layer (75 per step), while this build launches two to five per layer (150 to 375 measured, sorting and GEMM kernels counted separately), so both scenarios undercount MoE launches.
 
 ## Reproduce

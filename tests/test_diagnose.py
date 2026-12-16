@@ -16,7 +16,7 @@ from servedfloor import diagnose as D
 
 
 def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us: float,
-                include_prefill: bool = False, n_steps: int = 3) -> dict:
+                include_prefill: bool = False, n_steps: int = 3, gemm_us: float = 0, draft_us: float = 200) -> dict:
     """Build a realistic synthetic Kineto trace with target+draft graphs, optional prefill burst, and rank skew."""
     events = []
     t = 1_000_000.0
@@ -59,6 +59,11 @@ def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us:
                            "ts": t, "dur": 25.0, "args": {"correlation": corr}})
             t += 25.0
 
+        if gemm_us:
+            events.append({"ph": "X", "cat": "kernel", "name": "_bf16_splitk_gemm_kernel.kd",
+                           "ts": t, "dur": gemm_us, "args": {"correlation": corr}})
+            t += gemm_us
+
         # Host gap before draft graph (may contain single-rank profiler stall!)
         t += host_gap_us
 
@@ -68,8 +73,8 @@ def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us:
                        "ts": t, "dur": 20.0, "args": {"correlation": corr}})
         events.append({"ph": "X", "cat": "kernel",
                        "name": "_ZN2ck15kernel_moe_gemm_draftEv",
-                       "ts": t, "dur": 200.0, "args": {"correlation": corr}})
-        t += 200.0
+                       "ts": t, "dur": draft_us, "args": {"correlation": corr}})
+        t += draft_us
         events.append({"ph": "X", "cat": "kernel",
                        "name": "_ZN5aiter32lamportAllReduceTwoShotWaveSplitIDF16bLi4EEEv",
                        "ts": t, "dur": 20.0, "args": {"correlation": corr}})
@@ -93,6 +98,8 @@ class DiagnoseUnitTests(unittest.TestCase):
                   "radix_topk_one_block_decode_kernel", "vllm::topKPerRowDecode"):
             self.assertEqual(D.classify_kernel(n), "attention", n)
         self.assertEqual(D.classify_kernel("topkGatingSoftmax"), "moe")
+        for name in ("MoeSortingMultiPhaseKernel_P0_v2", "opus_moe_sorting_entry"):
+            self.assertEqual(D.classify_kernel(name), "moe", name)
         # KV-cache writes stay with the small kernels ("other"), as core books them; not a prefill-only class.
         self.assertEqual(D.classify_kernel("reshape_and_cache_flash_kernel"), "other")
         self.assertEqual(D.classify_kernel("swap_blocks"), "other")
@@ -117,6 +124,62 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertEqual(D.classify_kernel(name), "attention", name)
         self.assertEqual(D.classify_kernel("void aiter::topk_reg_kernel<float, 4, true>"), "moe")
         self.assertEqual(D.classify_kernel("_sigmoid_bias_flat_topk_kernel"), "other")
+
+    def test_rocm_preshuffled_and_split_k_gemms(self):
+        from servedfloor.rocprof import load_rules
+
+        raw = "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_48x128E.kd"
+        for classify in (D.classify_kernel, load_rules()[0]):
+            for name in (raw, D.normalize_kernel_name(raw), raw.replace("48x128", "32x128"),
+                         "_bf16_splitk_gemm_kernel.kd"):
+                self.assertEqual(classify(name), "gemm", name)
+            self.assertEqual(classify("_bf16_splitk_reduce_kernel.kd"), "other")
+            self.assertEqual(classify("_gluon_deepgemm_fp8_paged_mqa_logits_preshuffle.kd"), "attention")
+            self.assertEqual(classify("moe_gemm_fp8gemm_bf16_blockscale"), "moe")
+            self.assertEqual(classify("allreduce_splitk_gemm_kernel"), "comm")
+
+    def test_below_roof_does_not_report_utilization(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            p.write_text(json.dumps(_make_trace(0, ar_dur_us=100, mono_dur_us=300, host_gap_us=200)), encoding="utf-8")
+            for touch in (None, 200):
+                rep = D.diagnose_traces([p], model=sf.Model("glm53"), device=sf.load_device("mi308x"),
+                                        tp=8, batch=8, rows=6, rank_touch=touch)
+                moe = next(c for c in rep["classes"] if c["class"] == "moe")
+                self.assertLess(moe["above_roofline_ms"], 0)
+                self.assertTrue(moe["below_model_floor"])
+                self.assertIsNone(moe["roofline_eff_pct"])
+                self.assertIsNone(moe["achieved_gbps"])
+                self.assertIsNone(rep["model_reference"]["roofline_eff_pct"])
+                self.assertIsNone(rep["gap_waterfall"])
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    D.print_report(rep)
+                self.assertIn("below model floor", buf.getvalue())
+                self.assertEqual("--rank-touch" in buf.getvalue(), touch is None)
+                self.assertNotIn("Zipfian", buf.getvalue())
+
+    def test_family_medians_cannot_override_class_mismatch(self):
+        # Per-step MoE totals 3, 3, 4 ms: median 3 ms, but the two family medians add to 4 ms.
+        events = []
+        for step, durations in enumerate(((3000, 0), (0, 3000), (2000, 2000))):
+            t = step * 50_000
+            for name, dur in zip(("moe_gemm_a", "moe_gemm_b", "kernel_gemm"), (*durations, 5000)):
+                if dur:
+                    events.append({"cat": "kernel", "name": name, "ts": t, "dur": dur})
+                    t += dur
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            p.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+            rep = D.diagnose_traces([p], model=sf.Model("glm53"), device=sf.load_device("mi308x"), batch=1)
+        self.assertFalse(rep["model_reference"]["below_model_floor"])
+        self.assertIsNone(rep["model_reference"]["achieved_step_gbps"])
+        moe = next(c for c in rep["classes"] if c["class"] == "moe")
+        self.assertEqual(moe["deskewed_ms"], 3.0)
+        self.assertTrue(moe["below_model_floor"])
+        kernels = [k for k in rep["all_kernels"] if k["class"] == "moe"]
+        self.assertEqual(sum(k["deskewed_ms"] for k in kernels), 4.0)
+        self.assertTrue(all(k["roofline_share_ms"] is None for k in kernels))
 
     def test_multirank_skew_separation_and_prefill_drop(self):
         with tempfile.TemporaryDirectory() as d:
@@ -193,6 +256,24 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertEqual(rep["steps_aligned"], 2)
             self.assertAlmostEqual(rep["step_summary"]["deskewed_kernel_ms"], 1.0, places=2)
 
+    def test_eager_trace_keeps_step_ratios_with_a_draft_model(self):
+        # No graphs: the draft pass is not separable, so its zero is not a class below its floor.
+        events = []
+        for step in range(3):
+            t = step * 100_000
+            for name, dur in (("moe_gemm_a", 12_000), ("kernel_gemm", 8000), ("mla_a8w8_qh16", 5000), ("sampler", 3000)):
+                events.append({"cat": "kernel", "name": name, "ts": t, "dur": dur})
+                t += dur
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "rank0.pt.trace.json"
+            p.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+            rep = D.diagnose_traces([p], model=sf.Model("glm53"), device=sf.load_device("mi308x"), tp=8, batch=1, rows=6)
+        draft = next(c for c in rep["classes"] if c["class"] == "draft")
+        self.assertGreater(draft["roofline_ms"], 0)
+        self.assertFalse(draft["below_model_floor"])
+        self.assertIsNotNone(rep["model_reference"]["roofline_eff_pct"])
+        self.assertIsNotNone(rep["gap_waterfall"])
+
     def test_empty_trace_raises_clean_error(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "rank0.pt.trace.json"
@@ -253,12 +334,27 @@ class DiagnoseUnitTests(unittest.TestCase):
             for side, mono in (("base", 300.0), ("cand", 200.0)):
                 dirs[side].mkdir()
                 for r in (0, 1):
-                    tr = _make_trace(r, ar_dur_us=100.0, mono_dur_us=mono, host_gap_us=80_000.0)
+                    tr = _make_trace(r, ar_dur_us=100 if side == "base" else 500, mono_dur_us=mono, host_gap_us=80_000.0)
                     (dirs[side] / f"tp{r}_rank{r}.pt.trace.json.gz").write_bytes(gzip.compress(json.dumps(tr).encode()))
             diff = D.diff_traces([dirs["base"]], [dirs["cand"]], model=sf.Model("glm53"), device=sf.load_device("mi308x"),
                                  tp=8, batch=8, rows=6, ctx=8192)
+            rep = D.diagnose_traces([dirs["base"]], model=sf.Model("glm53"), device=sf.load_device("mi308x"))
+            self.assertTrue(rep["step_summary"]["profiler_dominated"])
+            self.assertIsNone(rep["gap_waterfall"])
+            self.assertFalse(any(k["class"] == "comm" for k in rep["top_bottlenecks"]))
+            self.assertTrue(any(k["class"] == "comm" for k in rep["all_kernels"]))
+            for key in ("roofline_eff_pct", "roofline_plus_comm_eff_pct", "achieved_step_gbps",
+                        "roofline_gap", "measured_to_model"):
+                self.assertIsNone(rep["model_reference"][key])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                D.print_report(rep)
+            self.assertIn("step ratios withheld", buf.getvalue())
+            self.assertNotIn("recoverable", buf.getvalue())
             s = diff["summary"]
             self.assertTrue(s["profiler_dominated"])
+            self.assertFalse(any(k["class"] == "comm" for k in diff["top_kernel_deltas"]))
+            self.assertTrue(any(w["component"] == "comm" and w["delta_ms"] > 0 for w in diff["waterfall"]))
             self.assertGreater(min(s["waiting_share"].values()), 0.5)
             self.assertIsNone(s["gap_closed_pct"])
             self.assertIsNone(s["speedup_pct"])  # the JSON summary carries no stalled-step ratio either
@@ -307,8 +403,11 @@ replaces = 'kv_b_proj\\.weight$'
 
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "rank0.pt.trace.json"
-            p.write_text(json.dumps(_make_trace(0, ar_dur_us=100.0, mono_dur_us=300.0, host_gap_us=200.0)), encoding="utf-8")
-            rep = D.diagnose_traces([p], model=stock, device=dev, tp=8, batch=8, rows=6, ctx=8192)
+            trace = _make_trace(0, ar_dur_us=100, mono_dur_us=300, host_gap_us=200, gemm_us=1200, draft_us=800)
+            p.write_text(json.dumps(trace), encoding="utf-8")
+            rep = D.diagnose_traces([p], model=stock, device=dev, tp=8, batch=1, rows=6, ctx=8192)
+            gemm = next(c for c in rep["classes"] if c["class"] == "gemm")
+            self.assertEqual(gemm["deskewed_ms"], 1.2)
             self.assertIsNotNone(rep["model_reference"]["roofline_eff_pct"])
             self.assertIsNotNone(rep["model_reference"]["achieved_step_gbps"])
             moe_row = next(c for c in rep["classes"] if c["class"] == "moe")

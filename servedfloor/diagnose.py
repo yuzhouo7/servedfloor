@@ -23,7 +23,7 @@ from . import core
 RANK_RE = re.compile(r"(?:^|[/_.-])rank(\d+)(?:$|[/_.-])", re.I)
 TP_RE = re.compile(r"(?:^|[/_.-])tp(\d+)(?:$|[/_.-])", re.I)
 
-# diff: above this share of host gaps + in-graph bubbles in the de-skewed step, the total is the profiler, not the kernels.
+# Above this share of host gaps + in-graph bubbles in the de-skewed step, the total is the profiler, not the kernels.
 WAITING_DOMINATED = 0.5
 
 # Kernel classes, in the order the rules are tried (first match wins; no match is "other").
@@ -35,7 +35,7 @@ _COMM_RE = re.compile(
     re.I,
 )
 _MOE_RE = re.compile(
-    r"fmoe|moe_gemm|moe_ck|fused_moe|moe_align|moe_sort|opus_moe_sort|topk_reg|topkGating|"
+    r"fmoe|moe_gemm|moe_ck|fused_moe|moe_align|moe_sort|MoeSortingMultiPhaseKernel|topk_reg|topkGating|"
     r"grouped_gemm|ep_dispatch|ep_combine",
     re.I,
 )
@@ -51,7 +51,7 @@ _GEMM_RE = re.compile(
     r"(?:ampere|turing|volta|hopper|sm\d+)_\w*gemm|"
     r"batched_gemm|scaled_mm|triton_mm|triton_fp8_bmm|fused_bf16_bmm|fused_wu[kv]_|"
     # vLLM's ROCm skinny GEMMs for small M (wvSplitK*, and LLGemm1 behind ops.LLMM1)
-    r"wvSplitK|LLGemm1",
+    r"wvSplitK|LLGemm1|fp8gemm_|splitk_gemm",
     re.I,
 )
 
@@ -135,6 +135,10 @@ def _hint_for_kernel(norm: str, cls: str, us_per_call: float, tau: float) -> str
             return "MLA/sparse attention (split-KV / FP8 KV cache / fuse head padding)"
         return "attention kernel (split-KV / KV quantization)"
     if cls == "gemm":
+        if "bpreshuffle" in low:
+            return "pre-shuffled GEMM (check tile and split-K for this shape)"
+        if "splitk_gemm" in low:
+            return "split-K GEMM (check split count and reduction cost)"
         if "cijk" in low:
             return "BF16 GEMM/BMM (fuse with neighbouring RoPE/quant/pad / split-K at small M)"
         if "xdl_cshuffle" in low or "kernel_gemm" in low:
@@ -649,12 +653,16 @@ def diagnose_traces(
     deskewed_kernel_ms = sum(v["deskewed_ms"] for v in fam_stats.values())
     deskewed_step_ms = deskewed_kernel_ms + min_host_gap + min_bubble
 
+    waiting_share = (min_host_gap + min_bubble) / deskewed_step_ms if deskewed_step_ms > 0 else 0.0
+    profiler_dominated = waiting_share > WAITING_DOMINATED
+
     # Compare against servedfloor roofline & measured kernel-level estimate when model + device are provided.
     tau = (device.get("kernel_min_us") or 0.0) if device else 0.0
     model_ref = None
     cls_roof: dict[str, float] = {}
     cls_bytes: dict[str, float] = {}
     cls_est: dict[str, float] = {}
+    below_floor_classes: set[str] = set()
     if model is not None and device is not None:
         d_res = core.decode_step(model, device, tp=tp, ep=ep, batch=batch, ctx=ctx, rows=rows,
                                  touch=expert_touch, rank_touch=rank_touch)
@@ -662,12 +670,15 @@ def diagnose_traces(
         cls_bytes = _class_bytes_per_rank(model, d_res)
         cls_roof = _class_roofline_ms(model, device, d_res, tp=tp, ep=ep, batch=batch, rows=rows)
         cls_est = {k: v["ms"] for k, v in k_est["classes"].items()}
-        meas_moe = cls_meas["moe"]["deskewed_ms"]
-        est_moe = cls_est.get("moe")
-        implied_moe_ratio = round(meas_moe / est_moe, 3) if (est_moe and est_moe > 0 and meas_moe > 0) else None
+        # A faster kernel does not tell us how many experts the router selected.
+        routing = "rank_touch" if rank_touch is not None else "expert_touch" if expert_touch is not None else "uniform"
+        # Without graphs the draft pass cannot be told apart: its kernels sit in their own classes, and "draft" reads 0.
+        separable = [ck for ck in class_keys if ck != "draft" or any(r["mode"] == "graph" for r in usable)]
+        below_floor_classes = {ck for ck in separable if cls_meas[ck]["deskewed_ms"] < cls_roof.get(ck, 0.0)}
+        step_ok = not profiler_dominated and not below_floor_classes and deskewed_step_ms >= d_res["roofline_ms"] > 0
         hbm_gbps = float(device.get("hbm_read_gbps") or 0.0)
         tot_bytes = sum(cls_bytes.values())
-        achieved_step_gbps = round((tot_bytes / (deskewed_step_ms * 1e6)), 1) if deskewed_step_ms > 0 else None
+        achieved_step_gbps = round(tot_bytes / (deskewed_step_ms * 1e6), 1) if step_ok else None
         model_ref = {
             "model": model.spec["name"],
             "scenario": model.scenario,
@@ -678,12 +689,15 @@ def diagnose_traces(
             "achieved_step_gbps": achieved_step_gbps,
             "roofline_ms": round(d_res["roofline_ms"], 3),
             "roofline_plus_comm_ms": round(d_res["roofline_plus_comm_ms"], 3),
-            "roofline_eff_pct": round(100.0 * d_res["roofline_ms"] / deskewed_step_ms, 1) if deskewed_step_ms > 0 else None,
-            "roofline_plus_comm_eff_pct": round(100.0 * d_res["roofline_plus_comm_ms"] / deskewed_step_ms, 1) if deskewed_step_ms > 0 else None,
+            "roofline_eff_pct": round(100.0 * d_res["roofline_ms"] / deskewed_step_ms, 1) if step_ok else None,
+            "roofline_plus_comm_eff_pct": round(100.0 * d_res["roofline_plus_comm_ms"] / deskewed_step_ms, 1)
+            if step_ok and deskewed_step_ms >= d_res["roofline_plus_comm_ms"] else None,
             "kernel_est_ms": round(k_est["kernel_est_ms"], 3),
-            "roofline_gap": round(deskewed_step_ms / d_res["roofline_ms"], 2) if d_res["roofline_ms"] else None,
-            "measured_to_model": round(deskewed_step_ms / k_est["kernel_est_ms"], 2) if k_est["kernel_est_ms"] else None,
-            "implied_moe_touch_ratio": implied_moe_ratio,
+            "roofline_gap": round(deskewed_step_ms / d_res["roofline_ms"], 2) if step_ok else None,
+            "measured_to_model": round(deskewed_step_ms / k_est["kernel_est_ms"], 2) if step_ok and k_est["kernel_est_ms"] else None,
+            "implied_moe_touch_ratio": None,  # retained for v1 readers
+            "moe_routing": routing if "expert" in d_res["bytes_per_rank"] else None,
+            "below_model_floor": deskewed_step_ms < d_res["roofline_ms"],
             "kernel_min_us": tau,
         }
 
@@ -694,17 +708,20 @@ def diagnose_traces(
         r_ms = cls_roof.get(ck)
         e_ms = cls_est.get(ck)
         b_cnt = cls_bytes.get(ck)
-        if not (m_row["calls"] or m_row["deskewed_ms"] or e_ms):
+        if not (m_row["calls"] or m_row["deskewed_ms"] or e_ms or r_ms):
             continue
         dm = m_row["deskewed_ms"]
-        eff_pct = round(100.0 * r_ms / dm, 1) if (r_ms is not None and r_ms > 0 and dm > 0) else None
-        ach_gbps = round(b_cnt / (dm * 1e6), 1) if (b_cnt is not None and b_cnt > 0 and dm > 0) else None
+        below_floor = ck in below_floor_classes
+        comparable = dm > 0 and not below_floor and not (profiler_dominated and ck == "draft")
+        eff_pct = round(100.0 * r_ms / dm, 1) if comparable and r_ms else None
+        ach_gbps = round(b_cnt / (dm * 1e6), 1) if comparable and b_cnt else None
         class_rows.append({
             "class": ck,
             "calls": m_row["calls"],
             "deskewed_ms": dm,
             "skew_ms": m_row["skew_ms"],
             "roofline_ms": round(r_ms, 3) if r_ms is not None else None,
+            "below_model_floor": below_floor,
             "roofline_eff_pct": eff_pct,
             "achieved_gbps": ach_gbps,
             "bytes_mb": round(b_cnt / 1e6, 2) if b_cnt is not None else None,
@@ -721,6 +738,11 @@ def diagnose_traces(
         cls_tgt_tot_ms[v["class"]] += max(0.0, v["deskewed_ms"] - d_ms)
         draft_tot_ms += d_ms
 
+    # A median of totals and a sum of medians can disagree. Both must support the allocation.
+    invalid_shares = below_floor_classes | {
+        ck for ck, floor in cls_roof.items()
+        if floor > (draft_tot_ms if ck == "draft" else cls_tgt_tot_ms[ck])
+    }
     ranked_kernels = []
     for fn, v in fam_stats.items():
         calls = v["calls"]
@@ -734,15 +756,13 @@ def diagnose_traces(
             (cls_roof.get(v["class"], 0.0) * tgt_share + cls_roof.get("draft", 0.0) * draft_share)
             if cls_roof else 0.0
         )
-        uniform_overstated = bool(cls_roof and v["class"] == "moe" and cls_roof.get("moe", 0.0) > cls_tgt_tot_ms["moe"])
-        if uniform_overstated:
-            # Uniform routing overstates MoE bytes; rank against minimum launch floor and flag explicitly.
-            above_floor_ms = max(0.0, v["deskewed_ms"] - min_floor_ms)
-            hint = _hint_for_kernel(fn, v["class"], us_each, tau) + " [uniform-routing roofline > meas; pass --rank-touch]"
-        else:
-            kernel_floor_ms = max(min_floor_ms, est_roof_ms)
-            above_floor_ms = max(0.0, v["deskewed_ms"] - kernel_floor_ms)
-            hint = _hint_for_kernel(fn, v["class"], us_each, tau)
+        # An inconsistent class floor cannot be apportioned to individual kernel families.
+        below_floor = (tgt_ms > 0 and v["class"] in invalid_shares) or (d_ms > 0 and "draft" in invalid_shares)
+        kernel_floor = min_floor_ms if below_floor else max(min_floor_ms, est_roof_ms)
+        above_floor_ms = max(0.0, v["deskewed_ms"] - kernel_floor)
+        hint = _hint_for_kernel(fn, v["class"], us_each, tau)
+        if below_floor:
+            hint += " [launch floor only]"
         entry = {
             "kernel": fn,
             "class": v["class"],
@@ -753,7 +773,7 @@ def diagnose_traces(
             "rank_skew_ms": round(v["rank_skew_ms"], 3),
             "us_each": round(us_each, 2),
             "min_floor_ms": round(min_floor_ms, 3),
-            "roofline_share_ms": round(est_roof_ms, 3) if cls_roof else None,
+            "roofline_share_ms": round(est_roof_ms, 3) if cls_roof and not below_floor else None,
             "above_floor_ms": round(above_floor_ms, 3),
             "hint": hint,
         }
@@ -763,9 +783,12 @@ def diagnose_traces(
 
     ranked_kernels.sort(key=lambda x: (-x["above_floor_ms"], -x["deskewed_ms"]))
 
-    # Additive roofline-to-measured gap waterfall (exact breakdown of recoverable headroom).
+    # A stalled replay inflates collectives. Retain their timings for inspection and diff.
+    candidates = [k for k in ranked_kernels if not (profiler_dominated and k["class"] == "comm")]
+
+    # Only attribute a gap when the model floors fit the measured classes.
     gap_waterfall = None
-    if model_ref is not None:
+    if model_ref is not None and model_ref["roofline_eff_pct"] is not None:
         roof_ms = float(model_ref["roofline_ms"])
         wire_ms = round(wire_comm_ms, 3)
         floor_plus_wire = round(roof_ms + wire_ms, 3)
@@ -815,6 +838,8 @@ def diagnose_traces(
         "prefill_chunks_dropped": prefill_dropped,
         "contaminated_steps_dropped": contaminated_dropped,
         "step_summary": {
+            "waiting_share": waiting_share,
+            "profiler_dominated": profiler_dominated,
             "raw_span_min_rank_ms": round(raw_span_min, 3),
             "raw_span_max_rank_ms": round(raw_span_max, 3),
             "raw_kernel_sum_min_rank_ms": round(raw_kern_min, 3),
@@ -832,7 +857,7 @@ def diagnose_traces(
         "model_reference": model_ref,
         "gap_waterfall": gap_waterfall,
         "classes": class_rows,
-        "top_bottlenecks": ranked_kernels[:top_n],
+        "top_bottlenecks": candidates[:top_n],
         "all_kernels": ranked_kernels,
         "all_kernels_count": len(ranked_kernels),
     }
@@ -877,14 +902,13 @@ def diff_traces(
     roof_plus_ar = bref["roofline_plus_comm_ms"] if bref else None
     # A profiler that stalls graph replay turns most of the de-skewed step into host gaps and in-graph bubbles. The
     # total then measures the stall, not the kernels, and shares of its change are meaningless.
-    waiting_share = {side: (ss["min_rank_host_gap_ms"] + ss["in_graph_bubble_ms"]) / ss["deskewed_step_ms"]
-                     if ss["deskewed_step_ms"] > 0 else 0.0 for side, ss in (("base", bs), ("cand", cs))}
-    profiler_dominated = max(waiting_share.values()) > WAITING_DOMINATED
+    waiting_share = {"base": bs["waiting_share"], "cand": cs["waiting_share"]}
+    profiler_dominated = bs["profiler_dominated"] or cs["profiler_dominated"]
     shares = abs(saved_ms) > 1e-6 and not profiler_dominated
     if profiler_dominated:
         speedup_pct = None  # a ratio of two stalled step totals; the JSON must not carry it as a number either
     gap_closed_pct = None
-    if roof_plus_ar is not None and base_ms > roof_plus_ar and not profiler_dominated:
+    if roof_plus_ar is not None and base_ms > roof_plus_ar and base["gap_waterfall"] and cand["gap_waterfall"]:
         gap_closed_pct = round(100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar), 1)
 
     b_cls = {c["class"]: c for c in base["classes"]}
@@ -921,6 +945,8 @@ def diff_traces(
     for kn in sorted(set(b_kerns) | set(c_kerns)):
         bk = b_kerns.get(kn)
         ck_rec = c_kerns.get(kn)
+        if profiler_dominated and (ck_rec or bk)["class"] == "comm":
+            continue
         bm = bk["deskewed_ms"] if bk else 0.0
         cm = ck_rec["deskewed_ms"] if ck_rec else 0.0
         dm = round(cm - bm, 3)
@@ -976,8 +1002,8 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
     if s.get("profiler_dominated"):
         w = s["waiting_share"]
         print(f"  note: host gaps and in-graph bubbles are {w['base']:.0%} (base) and {w['cand']:.0%} (cand) of the "
-              "de-skewed step, usually a profiler stalling graph replay. Then compare kernel-class delta ms only; the step "
-              "total, its speedup, % gain and gap closed measure the stall")
+              "de-skewed step, usually a profiler stalling graph replay. Compare kernel durations only. "
+              "Collectives include waiting and are excluded from the kernel ranking.")
     if bref:
         print(f"  model: {bref['model']} on {bref['device']} {bref['layout']} B={bref['batch']} rows={bref['rows']} ctx={bref['ctx']}")
 
@@ -1005,18 +1031,29 @@ def print_report(report: dict, top_n: int = 15) -> None:
     if ref:
         sc = f" ({ref['scenario']})" if ref.get("scenario") else ""
         print(f"  model: {ref['model']}{sc} on {ref['device']} {ref['layout']} B={ref['batch']} rows={ref['rows']} ctx={ref['ctx']}")
-        eff = f" ({ref['roofline_eff_pct']:.1f}% roof, {ref['roofline_plus_comm_eff_pct']:.1f}% +AR)" if ref.get("roofline_eff_pct") is not None else ""
-        bw_str = f" | achieved HBM {ref['achieved_step_gbps']:.0f}/{ref['hbm_read_gbps']:.0f} GB/s" if ref.get("achieved_step_gbps") and ref.get("hbm_read_gbps") else ""
         print(f"  roofline {ref['roofline_ms']:.2f} ms (+AR {ref['roofline_plus_comm_ms']:.2f} ms) | "
-              f"kernel est {ref['kernel_est_ms']:.2f} ms | de-skewed step {ss['deskewed_step_ms']:.2f} ms | "
-              f"gap {ref['roofline_gap']}x{eff} | meas/model {ref['measured_to_model']}x{bw_str}")
-        if ref.get("implied_moe_touch_ratio") is not None and ref["implied_moe_touch_ratio"] < 0.85:
-            print(f"  routing note: measured MoE is {ref['implied_moe_touch_ratio']:.2f}x uniform kernel est "
-                  f"(Zipfian expert concentration; pass --rank-touch to calibrate)")
+              f"kernel est {ref['kernel_est_ms']:.2f} ms | de-skewed step {ss['deskewed_step_ms']:.2f} ms")
+        if ref["roofline_eff_pct"] is not None:
+            ar = ref["roofline_plus_comm_eff_pct"]
+            extra = f", {ar:.1f}% +AR" if ar is not None else ""
+            print(f"  gap {ref['roofline_gap']}x ({ref['roofline_eff_pct']:.1f}% roof{extra}) | "
+                  f"meas/model {ref['measured_to_model']}x | estimated read {ref['achieved_step_gbps']:.0f} GB/s")
+        elif ref.get("below_model_floor"):
+            print("  step below model floor, step ratios withheld")
+        print("  Roof percentages and read rates use model work and bytes. Hardware counters are separate.")
+        if ref.get("moe_routing") == "uniform":
+            print("  MoE assumes uniform routing. Use --rank-touch or --expert-touch for measured routing.")
+        mismatches = [c["class"] for c in report["classes"] if c.get("below_model_floor")]
+        if mismatches:
+            print(f"  below model floor: {', '.join(mismatches)}. Step ratios withheld. Check shapes, routing and classification.")
     else:
         print(f"  de-skewed step {ss['deskewed_step_ms']:.2f} ms (kernels {ss['deskewed_kernel_ms']:.2f} ms + "
               f"min_rank host gap {ss['min_rank_host_gap_ms']:.2f} ms + in-graph bubble {ss['in_graph_bubble_ms']:.2f} ms)")
-    print(f"  skew separation: wire AR {ss['wire_comm_ms']:.2f} ms (comm skew {ss['comm_rank_skew_ms']:.2f} ms, "
+    if ss.get("profiler_dominated"):
+        print(f"  host gaps and in-graph bubbles account for {ss['waiting_share']:.0%} of the step, "
+              "step ratios withheld. Collectives excluded from ranking.")
+    comm_label = "collectives including wait" if ss.get("profiler_dominated") else "wire AR"
+    print(f"  skew separation: {comm_label} {ss['wire_comm_ms']:.2f} ms (comm skew {ss['comm_rank_skew_ms']:.2f} ms, "
           f"fused-sync skew {ss['fused_sync_rank_skew_ms']:.2f} ms) | "
           f"host gap min/max {ss['min_rank_host_gap_ms']:.2f}/{ss['max_rank_host_gap_ms']:.2f} ms | "
           f"raw kernel sum {ss['raw_kernel_sum_min_rank_ms']:.2f}..{ss['raw_kernel_sum_max_rank_ms']:.2f} ms")
