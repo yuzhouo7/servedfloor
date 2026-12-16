@@ -22,6 +22,10 @@ Long-context prefill. Three switches, all off by default: without them every bou
 - `servedfloor steps LOG`: per-step times from vLLM's iteration log (`--enable-logging-iteration-details`), with no profiler. It reports pure decode, prefill and mixed steps, a line of step time over position, and the median step by tenth of the positions. With `--model` and the `prefill` switches, each step's estimate is printed beside it ([diagnose.md](docs/diagnose.md#6b-step-times-without-a-profiler-steps)). Two arms of a cold 980,662-token DeepSeek-V4.1-Flash run, one with indexer queries split across ranks and one without, measure slopes of 0.818 and 0.333 ms per 1K positions. With `--replay --indexer-tables` (and `--prefill-q-split` for the second arm) the estimates are 0.620 and 0.141: the split moves both by 0.48.
 - `moe_skipped` in a device profile: MoE `bench_skipped` records, by family, as `{experts, n, k, reason}` with the reason verbatim. A family missing from `moe_table` can now be told apart as "cannot run" (for example, an expert width the kernel's quantisation group does not divide) rather than "not run". `servedfloor-collect` writes `family`, `experts`, `n` and `k` on every MoE skip; older records are read from their `what` line. Nothing is priced from it, and the bundled profiles have no MoE skips.
 
+### Changed
+
+- [related-work.md](docs/related-work.md) adds AISim (AIConfigurator's successor), InferaSim and TraceLens, and no longer says that none of the tools listed ships measured AMD Instinct data: InferaSim calibrates on AMD hardware from serving runs.
+
 Considered and left out:
 
 - Indexer tables on by default. They change the validate cells whose hot prefill (512 new tokens after a cached 7,680) falls inside the table: throughput median error goes from 2.57% to 2.40% on the bundled cases and from 4.57% to 4.47% on the independent GLM-5.3 cells, with no cell moving more than 0.36 points. The change is small and in the right direction, but a default that moves registered cells should wait for its own release.
