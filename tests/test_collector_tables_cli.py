@@ -207,8 +207,9 @@ class Cli(unittest.TestCase):
     def test_decode_prints_where_moe_and_attention_come_from(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            core.main(["decode", "--model", "dsv41", "--device", "mi308x", "--tp", "4", "--ep", "4", "--batch", "1"])
-        self.assertIn("moe priced from: analytical", out.getvalue())
+            core.main(["decode", "--model", "dsv41", "--device", "mi308x", "--tp", "4", "--ep", "4", "--rows", "6",
+                       "--batch", "1"])
+        self.assertIn("moe priced from: measured table (measured)", out.getvalue())
         self.assertIn("attention priced from: analytical", out.getvalue())
 
 

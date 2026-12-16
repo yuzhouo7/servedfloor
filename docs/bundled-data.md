@@ -11,7 +11,8 @@ gfx942, 80 CU, max 1.42 GHz; torch 2.13.0+rocm10.0.0, AITER 0.1.30.dev. Measured
 - **Read bandwidth 4,924 GB/s** (92.5% of the 5,325 GB/s board figure): a marginal read rate from a serving engine, the slope of decode step time on the busiest rank's expert bytes over 208 steps (r = 0.988). The 16 GiB stream micro-benchmark reads 3,124 GB/s (kept as `hbm_read_microbench_gbps`); a BF16 GEMV at M=8 reads 2,567–2,593 GB/s.
 - **GEMMs**: 1,121 table points over five families (1,105 in `records.jsonl`, the rest graph-replayed), M = 1 to 16,384. Best large-M BF16 202.7 and FP8 383.3 TFLOP/s.
 - **Decode tables at the GLM-5.3 TP8 shapes**, graph-replayed (`graph-replay.jsonl`): 11 FP8 grouped-MoE points (fused shared expert, E=257, top-9), 9 MLA-attention and 18 indexer points, 14 BF16 BMM points (absorbed MLA) and 31 B-preshuffle block-scale GEMM points; more MoE points in `extra.jsonl`.
-- **Prefill-size MoE at the GLM-5.3 TP8 shape** (`moe-largem.jsonl`): 5 FP8 points at T = 512 to 8,192 (0.51 to 3.62 ms per layer), eager, with AITER's default configs. Only T ≥ 512 is kept: the serving FMoE table of the deployment they describe has 80-CU `per_1x128` rows up to T = 256, so above that the serving engine runs the same default configs.
+- **Prefill-size MoE at the GLM-5.3 TP8 shape** (`moe-largem.jsonl`): 9 FP8 points at T = 512 to 16,384 (0.51 to 7.04 ms per layer) from two runs a day apart, whose five common points agree within 0.9%; eager, with AITER's default configs. Only T ≥ 512 is kept: the serving FMoE table of the deployment they describe has 80-CU `per_1x128` rows up to T = 256, so above that the serving engine runs the same default configs.
+- **MoE at the DeepSeek-V4.1-Flash EP4 shapes** (`moe-dsv-ep4.jsonl`), graph-replayed, T = 1 to 8,192: 14 FP8 points for the target experts (E=96 per rank, top-6, n=2304, k=5120; 0.11 to 20.4 ms per layer) with the SwiGLU clamp the model serves with (10) and the tuned kernel table a serving image loads for it, and 14 for the DSpark draft experts (E=32, top-3, no clamp, their own tuned table; 0.05 to 9.1 ms).
 - **Minimum kernel duration** 2.323 µs (device side, in a graph).
 - **All-reduce per call**: vLLM's AITER custom all-reduce in a graph (TP8 74 KB ≈ 9.4 µs; TP4 61–492 KB ≈ 6.8–11.4 µs), and eager RCCL by size.
 
@@ -19,7 +20,8 @@ Archived reference records, **not** used by the profile:
 
 | File | What | Why not used |
 |---|---|---|
-| `moe-dsv-ep4-untuned-reference.jsonl` | DeepSeek-V4.1-Flash EP4 MoE (E=96 target and E=32 draft experts, n=2304, k=5120) | Untuned default kernels, 2–3× slower than the tuned ones a serving image uses |
+| `moe-dsv-ep4-untuned-reference.jsonl` | DeepSeek-V4.1-Flash EP4 MoE (E=96 target and E=32 draft experts, n=2304, k=5120) | Eager, default kernels, no SwiGLU clamp; replaced by `moe-dsv-ep4.jsonl`. Up to about 20% slower than the tuned kernels timed eagerly |
+| `moe-dsv-ep4-eager-reference.jsonl` | The target points of `moe-dsv-ep4.jsonl`, timed eagerly in the same session | Eager calls cost 3.2× / 2.7× / 1.4× at T = 1 / 2 / 4 and under 10% more from T = 8; decode runs in a graph |
 | `attn-eager-reference.jsonl` | Eager MLA, SDPA and indexer attention | Eager call overhead (~127 µs vs ~24 µs in a graph) and no 6-row points: overstates GLM-5.3 attention ~6× |
 | `moe-stock-reference.jsonl` | A second graph-replay pass of the GLM-5.3 MoE shape on stock AITER kernels | Within a few percent of the table used; kept for comparison |
 | `moe-per128x128-reference.jsonl` | Eager GLM-5.3 MoE, per-128×128 quantisation, no fused shared expert | Not monotonic in tokens (398 µs at T=1, 160 µs at T=6); a test fixture for cliff detection |

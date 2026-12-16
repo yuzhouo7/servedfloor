@@ -79,24 +79,25 @@ fp8_pertensor_aiter        point    measured         96         3.7%      20.3% 
 fp8_pertensor_aiter        shape    nearest-shape   102         6.1%      77.1%       7.3%
 moe:moe_aiter_bf16         point    extrapolated      3        44.5%      46.4%          -
 moe:moe_aiter_bf16         point    measured          5        16.5%      28.3%          -
-moe:moe_aiter_fp8          point    extrapolated      3         8.0%      30.7%          -
-moe:moe_aiter_fp8          point    measured          8         3.6%       8.9%          -
+moe:moe_aiter_fp8          point    extrapolated      7         8.0%      40.5%          -
+moe:moe_aiter_fp8          point    measured         41         4.0%      15.8%          -
 attn:attn_aiter_mla_fp8    point    extrapolated      6         2.8%       8.2%          -
 attn:attn_aiter_mla_fp8    point    measured          3         4.1%       6.7%          -
 attn:attn_indexer_fp8      point    extrapolated     12        19.3%      66.4%          -
 attn:attn_indexer_fp8      point    measured          6        19.0%      23.5%          -
 
-regime cliffs detected in moe_table (4 transitions — check FMoE CSV / quant_type):
+regime cliffs detected in moe_table (5 transitions — check FMoE CSV / quant_type):
   moe_aiter_bf16 E=256 k=8 n=256x6144: T=1->2 (230.8->231.9 us, util 0.066->0.124, util-cliff, 1.87x)
   moe_aiter_bf16 E=256 k=8 n=256x6144: T=2->6 (231.9->230.9 us, util 0.124->0.365, util-cliff, 2.95x)
   moe_aiter_bf16 E=256 k=8 n=256x6144: T=48->96 (694.0->1348.9 us, util 0.569->0.348, util-cliff, 1.63x)
   moe_aiter_bf16 E=256 k=8 n=256x6144: T=96->192 (1348.9->2538.4 us, util 0.348->0.193, util-cliff, 1.80x)
+  moe_aiter_fp8 E=96 k=6 n=2304x5120: T=1->2 (113.3->134.9 us, util 0.380->0.639, util-cliff, 1.68x)
 ```
 
 - Within a measured shape, decode sizes are accurate: median error 0.5–2.5% at M ≤ 128.
 - Borrowing from another shape has median errors of 6–22% and p90 errors of 54–132%. It cannot see kernel-selection cliffs: one block-scale shape takes 111 µs at M ≤ 8 and 27 µs at M = 16, and borrowing from it overpredicts others by up to 6×. Measure the shapes you serve.
 - Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8. Keeping a fixed per-call time (0.3.0) brought the BF16 median from 29% to 8%; the p90 is kernel-selection cliffs, which no fit sees.
-- MoE and attention tables are small (3–12 points), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%. On the MLA table t0 is set by its cap (0.92× the fastest point), a constant chosen on these same tables: with the cap anywhere from 0.80 to 0.98 MLA extrapolation is 2–10%, so the gain does not depend on it, but the 3% does.
+- MoE and attention tables are small (8–20 points per shape), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%. On the MLA table t0 is set by its cap (0.92× the fastest point), a constant chosen on these same tables: with the cap anywhere from 0.80 to 0.98 MLA extrapolation is 2–10%, so the gain does not depend on it, but the 3% does.
 - A **regime cliff** is a jump in utilisation of more than 1.5× between adjacent points, usually a kernel-configuration switch. The lookup holds the conservative side and warns.
 
 ## MoE and attention lookup
@@ -120,7 +121,7 @@ A decode step is one verify round: the target pass over `--rows` rows per reques
 - Routing is uniform unless you give measured routing (`--expert-touch`, `--rank-touch`, or `routing` in a case). Uniform overstates expert bytes by tens of percent at B4–B8.
 - Activation traffic only as a declared floor (`[activations]`).
 - Small-kernel counts are declared, not derived. Without them `other` is zero and the estimate is low.
-- The bundled `mi308x` has MoE and attention tables only at GLM-5.3 TP8 shapes; its MoE table reaches 8,192 tokens per call (73,728 token-expert pairs), so a GLM-5.3 TP8 prefill chunk up to 8K is priced from it. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
+- The bundled `mi308x` has MoE tables at the GLM-5.3 TP8 and DeepSeek-V4.1-Flash EP4 shapes (target and draft experts) and attention tables only at GLM-5.3 TP8 shapes. The GLM-5.3 table reaches 16,384 tokens per call, so an 8K chunk is priced from it with or without decode rows in the same step; the DeepSeek-V4.1-Flash tables reach 8,192 tokens on one rank's experts, which is a 32K-token step at EP4 with uniform routing. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
 - Collectives: measured engine all-reduce up to 4× the largest measured size, the RCCL table beyond (it can jump at that boundary).
 - A profile is one node and one software stack. Re-measure after a driver, ROCm/CUDA or kernel-library change.
 - Never use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations, and unprofiled totals.

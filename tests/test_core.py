@@ -566,7 +566,8 @@ class PublicRecords(unittest.TestCase):
     def test_bundled_mi308x_rebuilds_from_published_measurement_records(self):
         rec = ROOT / "examples/records-mi308x"
         built = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", 5325.0, "mi308x", base=ROOT,
-                                extra=[rec / "extra.jsonl", rec / "graph-replay.jsonl", rec / "moe-largem.jsonl"])
+                                extra=[rec / "extra.jsonl", rec / "graph-replay.jsonl", rec / "moe-largem.jsonl",
+                                       rec / "moe-dsv-ep4.jsonl"])
         self.assertEqual(built, sf.load_device("mi308x"))
 
 

@@ -45,7 +45,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 # Peak used for a matmul, keyed by the format the kernel computes in.  On GPUs without native FP4 (e.g. gfx942),
 # "a16w4" (BF16 activations x MXFP4 weights) runs at the BF16 peak and "a8w4" at the FP8 peak.
 COMPUTE_FAMILY = {"bf16": "bf16", "fp8": "fp8", "a16w4": "bf16", "a8w4": "fp8"}
@@ -1337,7 +1337,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     flops, t_comp, t_attn = f + af, t + at, at
 
     d = spec.get("draft")
-    draft_tokens = []
+    draft_tokens, draft_pass_bytes = [], []
     if d:
         rest = int(d.get("rows", 1))
         draft_tokens = [m_t] + ([decode_batch * rest] * (int(d["passes"]) - 1) if decode_batch else [])
@@ -1347,6 +1347,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
             pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=mt, touch=None, rank_touch=None, pairs=None,
                              reread=list(d.get("reread", [])))
             pb.pop("_touch", None)
+            draft_pass_bytes.append(dict(pb))
             for k, v in pb.items():
                 parts[f"draft:{k}"] += v
             if i == 0:
@@ -1386,7 +1387,8 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
         "chunk": chunk, "cached": cached, "decode_batch": decode_batch, "decode_ctx": dctx if decode_batch else None,
         # Prefill passes are sized by pass_tokens; draft_rows only carries the number of draft passes. kernel_estimate
         # reads its length, and its values only for attention-table lookups, which prefill turns off (tables=False).
-        "draft_rows": [1] * len(draft_tokens), "pass_tokens": [m_t] + draft_tokens,
+        "draft_rows": [1] * len(draft_tokens), "draft_pass_bytes": draft_pass_bytes,
+        "pass_tokens": [m_t] + draft_tokens,
         "logits_rows": [logits] + (d_logits if draft_tokens else []),
         "yield": decode_yield if decode_yield is not None else decode_rows,
         "out_tokens": chunk + dec_out, "prefill_tokens": chunk, "decode_out_tokens": dec_out,
@@ -1440,6 +1442,7 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
                       "t_mem_ms": res["t_mem_ms"], "t_compute_ms": res["t_compute_ms"],
                       "t_attention_compute_ms": res["t_attention_compute_ms"], "comm_ms": res["t_comm_ms"],
                       "kernel_est_ms": st["kernel_est_ms"], "classes": st["classes"],
+                      "moe_ms_by_source": st["moe_ms_by_source"],
                       "gemm_measured_share": st["gemm_measured_share"]})
         done += c
     kernel_est = sum(x["kernel_est_ms"] for x in steps)
@@ -2306,6 +2309,11 @@ def _run(a: argparse.Namespace) -> int:
                   f"{last['binding']:>9} {last['gemm_measured_share']:>13.2f}")
         last = runs[-1]["steps"][-1]
         print("last chunk by class (ms): " + ", ".join(f"{k} {v['ms']:.1f}" for k, v in last["classes"].items()))
+        srcs = last["moe_ms_by_source"]
+        if srcs:
+            print("last chunk moe, target and draft, priced from (ms): " + ", ".join(
+                f"{'measured table' if k == 'measured' else 'formula (no table covers this step)'} {v:.1f}"
+                for k, v in sorted(srcs.items(), reverse=True)))
         print("kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are "
               "causal over cached + chunk/2 keys; an estimate, not a bound")
         if a.json:

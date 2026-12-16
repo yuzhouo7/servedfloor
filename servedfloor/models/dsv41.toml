@@ -174,7 +174,7 @@ small_per_step = 85
 moe_per_layer = 5
 # Served routed experts are AITER fused MoE on online block-128 FP8; priced from the device's measured moe_table family
 # below when it has one (table rows are keyed by experts and top-k, so the 384/top-6 target and the 128/top-3 draft layers
-# use separate curves), else analytically. The bundled devices do not carry such a table yet.
+# use separate curves), else analytically. The bundled mi308x has both curves at EP4 (E=96 and E=32 per rank).
 moe_family = "moe_aiter_fp8"
 
 [parallel]
