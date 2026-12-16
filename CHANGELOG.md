@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+Long-context prefill. Three switches, all off by default: without them every bound and estimate of 0.6.0 is unchanged (the prefill and validate snapshot holds; `decode --json` gains two keys). The measured figures quoted below come from profiled runs of vLLM 0.34 on MI308X that are not bundled; they are what the switches were checked against, not inputs to them.
+
+### Added
+
+- `prefill --prefill-q-split`, and `prefill_q_split` on an index group. A sparse-attention indexer whose weights are replicated on every rank (`q_heads_split = false`) normally scores every query of a chunk on every rank. Some vLLM builds split those queries across the TP ranks instead (not stock vLLM 0.34). With the switch, each rank scores ceil(chunk ÷ TP) queries and still reads every visible key. 0.6.0 charged every rank every query, so its bound for a GLM-5.3 TP8 971,000-token prompt (262.4 s) sat above a measured 233.5 s on a build with the split. With the switch the bound is 68.4 s and the kernel estimate drops from 331.7 to 130.3 s.
+- `prefill --replay`, with a model's `[prefill_replay]` table and per-group `replay_layers` ([model-spec.md](docs/model-spec.md)). This is vLLM's SWA bounded replay for DeepSeek-V4: layers whose output is needed only for the last sliding window of a chunk run only its last `rows` rows. `dsv41` declares it from the checkpoint's config: layers 20–39 and 128 rows; of the eight index layers, the five full-context ones are in that range. For DeepSeek-V4.1-Flash TP4/EP4, a cold 980,662-token prompt in 8K chunks, the bound goes from 96.3 to 32.2 s and the kernel estimate from 139.0 to 56.5 s.
+- `prefill --indexer-tables`.
+  - New device tables `prefill_indexer_table` and `prefill_topk_table`, built from the new record types `prefill_indexer` and `prefill_topk` ([measurement-records.md](docs/measurement-records.md)). The scoring budget the points were timed with is kept as `prefill_logits_budget_mb`.
+  - New index-group fields `prefill_family`, `prefill_topk_family`, `topk`, `clean_logits` and `prefill_head_dim`.
+  - A table prices a step only inside its measured points, with one exception: a step with more queries than the most measured is scaled by query count when the logits budget runs it as a loop of the same calls as that point.
+  - The bundled `mi308x` gains 48 scoring points and 3 top-k points (`examples/records-mi308x/prefill-indexer.jsonl`, [bundled-data.md](docs/bundled-data.md)); `glm53` and `dsv41` name them.
+  - Checked against a measured run. On that DeepSeek-V4.1-Flash prompt, an 8K step at 968,704 cached tokens spent 561 ms more in the scoring kernel than one at position 0. With replay and tables the estimate is 557 ms.
+  - Kernel estimates move: GLM-5.3 971,000 tokens with the split from 130.3 to 160.8 s (measured 233.5 s). DeepSeek-V4.1-Flash 980,662 tokens with replay from 56.5 to 73.0 s (measured 112.5 s of steps). The slope over position goes from 0.29 to 0.58 ms per 1K positions (measured 0.82).
+  - Coverage gap: the three half-context DeepSeek-V4.1-Flash index layers score 8,192 queries per step. That is more than any measured point, and below 131K keys it fits one scoring call, so the table does not cover it. The first 31 chunks price those layers by the formula (22.7 ms per layer) and the later ones by the table (48.4 ms); the estimate steps up there.
+- `kernel_estimate` returns its attention and MoE kernels (`attn_ops`, `moe_ops`).
+
+Considered and left out:
+
+- Indexer tables on by default. They change the validate cells whose hot prefill (512 new tokens after a cached 7,680) falls inside the table: throughput median error goes from 2.57% to 2.40% on the bundled cases and from 4.57% to 4.47% on the independent GLM-5.3 cells, with no cell moving more than 0.36 points. The change is small and in the right direction, but a default that moves registered cells should wait for its own release.
+- The rest of the long-prompt gap. In the measured DeepSeek-V4.1-Flash run, the 8K step at 968,704 cached tokens also spends:
+  - 84 ms in top-k at k = 512. The bundled table has no point there, and the formula gives 10 ms.
+  - 117 ms in two kernels that gather the whole indexed prefix again every step (`_dequantize_and_gather_k_one_pass_kernel` and `_cp_gather_indexer_quant_cache_kernel`). No table times them.
+
+  These need measured points first; a constant fitted to that run would not be an independent estimate. The same holds for GLM-5.3 top-k past 131K keys and for host time between steps.
+
 ## [0.6.0] - 2026-12-16
 
 Estimates move in this release; compare numbers with 0.5.x only after reading "Changed". Net of everything below: DeepSeek-V4.1-Flash decode measured ÷ estimate 1.57–2.38 → 1.33–1.88, GLM-5.3 cold 8K prefill 1.61 → 1.72 and cold 128K 1.97 → 2.05, throughput backtest median 3.3% → 2.6% and maximum 14.9% → 13.2%, 40/40 cells inside ±15%.

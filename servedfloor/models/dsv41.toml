@@ -22,6 +22,17 @@ default_scenario = "fp8_attention"
 target = 40
 draft = 3
 
+# vLLM's SWA bounded replay, used only by `prefill --replay`: the target layers from L20 on (decoder layers, which read
+# the KV of source layers 2/8/14/20) run only the last 128 rows (the sliding window) of a prefill chunk.
+# A step of fewer than min_tokens tokens (a graph-captured one up to graph_max_tokens) runs every row. Each kv group's
+# replay_layers says how many of its layers are decoder layers (config.json compress_ratios: L2-L39 compressed;
+# index sources at L2/8/14 read half the context, L20/24/28/32/36 all of it).
+[prefill_replay]
+start_layer = 20
+rows = 128
+min_tokens = 768
+graph_max_tokens = 768
+
 [sections]
 '^mtp\.' = "draft"
 
@@ -196,6 +207,7 @@ q_heads = 64
 flops_per_head_token = 2048  # QK 2x512 + PV 2x512 (head_dim 512)
 attn_format = "bf16"
 layers = 43
+replay_layers = 20  # L20-L39
 bytes_per_token = 584
 span = 128
 per = "request"
@@ -207,12 +219,17 @@ q_heads = 64
 flops_per_head_token = 2048  # QK 2x512 + PV 2x512 (head_dim 512)
 attn_format = "bf16"
 layers = 38
+replay_layers = 20  # L20-L39
 bytes_per_token = 584
 span = 512
 per = "request"
 
 [[kv_groups]]
 name = "index-half"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 512  # keys each query keeps
+prefill_head_dim = 128  # for the prefill tables only (no decode microbenchmark for these groups)
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 kernels = 5.625  # 45 extra kernels on 8 compressed layers: compressor save/norm, index store, MQA logits, top-512 select, key list, candidate logits
@@ -227,6 +244,10 @@ per = "request"
 
 [[kv_groups]]
 name = "index-full"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 512  # keys each query keeps
+prefill_head_dim = 128  # for the prefill tables only (no decode microbenchmark for these groups)
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 kernels = 5.625  # same census mean as index-half (the trace does not say which layers read half the context)
@@ -235,5 +256,6 @@ q_heads_split = false  # indexer weights replicated
 flops_per_head_token = 256  # 2 x index_head_dim 128
 attn_format = "fp8"  # assumed FP8 logits, not verified
 layers = 5
+replay_layers = 5  # L20/24/28/32/36
 bytes_per_token = 132
 per = "request"

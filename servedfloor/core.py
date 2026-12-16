@@ -210,10 +210,14 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
 
 
 def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
-    """`moe`, `attn`, and `bmm` records -> `moe_table` / `attn_table` / `bmm_table` (keys exist only when records do)."""
+    """`moe`, `attn`, `bmm`, `prefill_indexer` and `prefill_topk` records -> `moe_table` / `attn_table` / `bmm_table` /
+    `prefill_indexer_table` / `prefill_topk_table` (keys exist only when records do)."""
     moe_by_key: dict[tuple, list] = {}
     attn_by_key: dict[tuple, list] = {}
     bmm_by_key: dict[tuple, list] = {}
+    pidx_by_key: dict[tuple, list] = {}
+    budgets: set[float] = set()
+    ptopk_by_key: dict[tuple, list] = {}
     moe_kind: dict[tuple, tuple] = {}
     for r in rows:
         if r.get("type") == "moe" and r.get("us", 0) > 0:
@@ -236,13 +240,36 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
         elif r.get("type") == "bmm" and r.get("us", 0) > 0:
             row = [r["b"], r["m"], r["n"], r["k"], r["us"]]
             bmm_by_key[(r["family"], r["b"], r["m"], r["n"], r["k"])] = row
+        elif r.get("type") == "prefill_indexer" and r.get("us", 0) > 0:
+            if r.get("max_logits_mb") is not None:
+                budgets.add(float(r["max_logits_mb"]))
+            clean = bool(r.get("clean_logits", True))
+            key = (r["family"], r["q_rows"], r["ctx"], r["q_heads"], r["head_dim"], clean)
+            pidx_by_key.setdefault(key, []).append(float(r["us"]))
+        elif r.get("type") == "prefill_topk" and r.get("us", 0) > 0:
+            kpq = r.get("keys_per_q")
+            key = (r["family"], r["q_rows"], r["ctx"], r["k"], round(float(kpq), 1) if kpq else None)
+            ptopk_by_key.setdefault(key, []).append(float(r["us"]))
     for (fam, *_), row in moe_by_key.items():
         out.setdefault("moe_table", {}).setdefault(fam, []).append(row)
     for (fam, *_), row in attn_by_key.items():
         out.setdefault("attn_table", {}).setdefault(fam, []).append(row)
     for (fam, *_), row in bmm_by_key.items():
         out.setdefault("bmm_table", {}).setdefault(fam, []).append(row)
-    for key in ("moe_table", "attn_table", "bmm_table"):
+    # prefill indexer: [q_rows, ctx, q_heads, head_dim, clean_logits, us]; prefill top-k: [q_rows, ctx, k, us,
+    # keys_per_q] (keys_per_q left out when not recorded: every row then sees ctx keys). A repeated point: its median.
+    if len(budgets) > 1:
+        raise ServedfloorError(f"prefill_indexer records mix logits budgets {sorted(budgets)} MiB: build them into "
+                               "separate profiles")
+    if budgets:  # the budget whose loop of calls the scoring points were timed through
+        out["prefill_logits_budget_mb"] = budgets.pop()
+    for (fam, q, ctx, qh, hd, clean), us in pidx_by_key.items():
+        out.setdefault("prefill_indexer_table", {}).setdefault(fam, []).append(
+            [q, ctx, qh, hd, clean, round(statistics.median(us), 3)])
+    for (fam, q, ctx, k, kpq), us in ptopk_by_key.items():
+        out.setdefault("prefill_topk_table", {}).setdefault(fam, []).append(
+            [q, ctx, k, round(statistics.median(us), 3)] + ([kpq] if kpq else []))
+    for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table"):
         for fam in out.get(key, {}):
             out[key][fam].sort(key=lambda x: [v if v is not None else -1 for v in x])
 
@@ -728,6 +755,72 @@ def attn_us(device: dict, family: str, batch: float, qrows: int, ctx: float, qh:
             fph: float) -> tuple[float, str] | None:
     rows = device.get("attn_table", {}).get(family)
     return attn_lookup(rows, device, family, batch, qrows, ctx, qh, kvh, hd, kv_bytes, fph) if rows else None
+
+
+def _grid_us(pts: list[tuple[float, float, float]], q: float, x: float) -> float | None:
+    """Time at (q, x) from measured (q, x, us) points, log-linear in both, only inside the measured points: x between
+    two points of the same q on each side of q (or at a measured q). None outside: nothing is extrapolated."""
+    by_q: dict[float, list[tuple[float, float]]] = defaultdict(list)
+    for pq, px, us in pts:
+        by_q[pq].append((px, us))
+
+    def along(arr: list[tuple[float, float]], t: float) -> float | None:
+        arr = sorted(arr)
+        if not arr[0][0] <= t <= arr[-1][0]:
+            return None
+        for (a0, u0), (a1, u1) in zip(arr, arr[1:] or arr):
+            if a0 <= t <= a1:
+                w = 0.0 if a1 == a0 else (math.log(t) - math.log(a0)) / (math.log(a1) - math.log(a0))
+                return math.exp(math.log(u0) * (1 - w) + math.log(u1) * w)
+        return None
+
+    at_q = [(pq, us) for pq, arr in by_q.items() if (us := along(arr, x)) is not None]
+    return along(at_q, q) if at_q else None
+
+
+def _calls(queries: float, ctx: float, budget_mb: float | None, logits_bytes: float) -> int:
+    """Calls vLLM makes for `queries` rows over `ctx` keys: the logits budget splits the query axis (_logits_traffic)."""
+    if not budget_mb or ctx <= 0:
+        return 1
+    return math.ceil(queries / max(1, int(budget_mb * 1024 * 1024 // logits_bytes // ctx)))
+
+
+def _split_us(pts: list[tuple[float, float, float, float]], queries: float, ctx: float, x: float,
+              budget_mb: float | None, logits_bytes: float) -> float | None:
+    """Time of `queries` rows from measured (rows, ctx, x, us) points, each timed through vLLM's logits-budget loop.
+
+    Inside the points: _grid_us. Above the most rows measured, only where that many rows and `queries` both run as
+    several calls of the same size (the budget splits them at every ctx used): time in proportion to rows, since the
+    loop runs more of the same calls. Anything else is None."""
+    hit = _grid_us([(q, px, us) for q, _, px, us in pts], queries, x)
+    if hit is not None or not pts:
+        return hit
+    qmax = max(q for q, *_ in pts)
+    top = [(px, us) for q, c, px, us in pts if q == qmax and _calls(q, c, budget_mb, logits_bytes) > 1]
+    if queries <= qmax or _calls(queries, ctx, budget_mb, logits_bytes) <= 1 or not top:
+        return None
+    one = _grid_us([(qmax, px, us) for px, us in top], qmax, x)
+    return None if one is None else one * queries / qmax
+
+
+def prefill_indexer_us(device: dict, family: str, queries: float, ctx: float, q_heads: int, head_dim: int,
+                       clean_logits: bool = True, budget_mb: float | None = None,
+                       logits_bytes: float = 4.0) -> float | None:
+    """One layer's prefill indexer scoring (scores of `queries` rows over `ctx` keys) from the device's measured
+    `prefill_indexer_table`, inside its measured points or above them in calls of the same size (_split_us); else None."""
+    rows = [r for r in device.get("prefill_indexer_table", {}).get(family, [])
+            if r[2] == q_heads and r[3] == head_dim and bool(r[4]) == clean_logits]
+    pts = [(float(r[0]), float(r[1]), float(r[1]), float(r[5])) for r in rows]
+    return _split_us(pts, queries, ctx, ctx, budget_mb, logits_bytes) if rows else None
+
+
+def prefill_topk_us(device: dict, family: str, queries: float, ctx: float, keys_per_q: float, k: int,
+                    budget_mb: float | None = None, logits_bytes: float = 4.0) -> float | None:
+    """One layer's prefill top-k (best `k` of `keys_per_q` scores on average, per row) from the device's measured
+    `prefill_topk_table`, inside its measured points or above them in calls of the same size (_split_us); else None."""
+    rows = [r for r in device.get("prefill_topk_table", {}).get(family, []) if r[2] == k]
+    pts = [(float(r[0]), float(r[1]), float(r[4] if len(r) > 4 else r[1]), float(r[3])) for r in rows]
+    return _split_us(pts, queries, ctx, keys_per_q, budget_mb, logits_bytes) if rows else None
 
 
 def kernel_selfcheck(device: dict) -> dict:
@@ -1261,13 +1354,25 @@ def _mean_capped(cached: int, chunk: int, span: int) -> float:
     return total / chunk
 
 
+def _q_split(g: dict, q_split: bool | None) -> bool:
+    """Whether a prefill chunk's queries of this group are split across the TP ranks (`prefill_q_split`).
+
+    Only a group whose heads are not split (`q_heads_split = false`, e.g. a replicated sparse-attention indexer) can
+    split its queries instead; `q_split` (the `prefill --prefill-q-split` switch) overrides the group's own field.
+    """
+    if g.get("q_heads_split", True):
+        return False
+    return bool(g.get("prefill_q_split", False)) if q_split is None else q_split
+
+
 def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
-               device: dict | None = None) -> tuple[float, list, float, float]:
+               device: dict | None = None, q_split: bool | None = None) -> tuple[float, list, float, float]:
     """KV/index bytes and attention FLOPs of one prefill chunk of `chunk` new tokens after `cached` cached tokens.
 
     Reads every cached key the chunk can see once (lower bound for tiled attention), writes the chunk's own rows, and
     charges causal attention: each new token attends to on average cached + (chunk + 1) / 2 keys, capped by the
-    group's span (window / top-k) or divided by ctx_div.
+    group's span (window / top-k) or divided by ctx_div. A group that splits its queries across the TP ranks
+    (`_q_split`) scores ceil(chunk / tp) of them per rank with all its heads, and still reads every visible key.
     """
     total, detail, flops, t_comp = 0.0, [], 0.0, 0.0
     for g in model.spec.get("kv_groups", []):
@@ -1287,19 +1392,27 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
             per_tok = 2 * heads_per_rank * int(g["head_dim"]) * float(g.get("kv_bytes", 2))
         else:
             per_tok = float(g["bytes_per_token"])
-        sc, rr, n_sub = _logits_traffic(g, chunk, keys_per_q, read_keys, per_tok, cached)
+        split_q = _q_split(g, q_split)
+        queries = math.ceil(chunk / tp) if split_q else chunk
+        sc, rr, n_sub = _logits_traffic(g, queries, keys_per_q, read_keys, per_tok, cached)
         b = int(g["layers"]) * ((read_keys + written) * per_tok + sc + rr)
         f = 0.0
         if "q_heads" in g:
             qh = int(g["q_heads"])
             heads = max(1, math.ceil(qh / tp)) if g.get("q_heads_split", True) else qh
             fpht = float(g.get("flops_per_head_token", 4 * int(g.get("head_dim", 0))))
-            f = chunk * int(g["layers"]) * keys_per_q * heads * fpht
+            f = queries * int(g["layers"]) * keys_per_q * heads * fpht
             if device is not None and f:
                 t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
-        detail.append({"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": keys_per_q,
-                       "readers": chunk, "bytes": b, "flops": f, "written_tokens": written,
-                       "score_bytes": int(g["layers"]) * sc, "logits_subchunks": n_sub})
+        d = {"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": keys_per_q,
+             "readers": chunk, "bytes": b, "flops": f, "written_tokens": written,
+             "score_bytes": int(g["layers"]) * sc, "logits_subchunks": n_sub,
+             # looked up in a measured prefill-indexer table by kernel_estimate; prefill_bytes / prefill_flops are the
+             # part such a lookup replaces once decode rows are merged into the group (_merge_kv)
+             "queries": queries, "read_keys": read_keys, "prefill_bytes": b, "prefill_flops": f}
+        if split_q:
+            d["q_split"] = True
+        detail.append(d)
         total += b
         flops += f
     return total, detail, flops, t_comp
@@ -1308,9 +1421,10 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
 def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, cached: int = 0,
                  decode_batch: int = 0, decode_rows: int = 1, decode_ctx: int | None = None,
                  decode_yield: float | None = None, kv_per: str | None = None, touch: float | None = None,
-                 ar_us: float | None = None) -> dict:
+                 ar_us: float | None = None, q_split: bool | None = None) -> dict:
     """One scheduler step that prefills `chunk` new tokens after `cached` cached tokens, optionally together with
     `decode_batch` requests each verifying `decode_rows` rows (chunked prefill mixes both in one forward).
+    `q_split` overrides every index group's `prefill_q_split` (prefill_kv).
 
     The draft model runs once over the same tokens; with decode rows, its later passes run over those rows only.
     The returned dict has the decode_step fields that kernel_estimate needs.
@@ -1324,7 +1438,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     touched = tgt.pop("_touch", None)
     for k, v in tgt.items():
         parts[k] += v
-    kv, det, af, at = prefill_kv(model, "target", chunk, cached, tp, device)
+    kv, det, af, at = prefill_kv(model, "target", chunk, cached, tp, device, q_split)
     if decode_batch:
         kv2, det2, af2, at2 = kv_bytes(model, "target", dctx, tp, decode_batch, decode_rows, kv_per, device)
         kv, det, af, at = kv + kv2, _merge_kv(det, det2), af + af2, at + at2
@@ -1351,7 +1465,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
             for k, v in pb.items():
                 parts[f"draft:{k}"] += v
             if i == 0:
-                kv, det, af, at = prefill_kv(model, "draft", chunk, cached, tp, device)
+                kv, det, af, at = prefill_kv(model, "draft", chunk, cached, tp, device, q_split)
                 if decode_batch:
                     kv2, det2, af2, at2 = kv_bytes(model, "draft", dctx, tp, decode_batch, decode_rows, kv_per, device)
                     kv, det, af, at = kv + kv2, _merge_kv(det, det2), af + af2, at + at2
@@ -1421,37 +1535,176 @@ def _merge_kv(a: list, b: list) -> list:
     return list(out.values())
 
 
+def _replay_cfg(model: Model) -> dict:
+    """The spec's `[prefill_replay]`, checked: vLLM's SWA bounded replay (DeepSeek-V4), off unless asked for."""
+    rp = model.spec.get("prefill_replay")
+    if not rp:
+        raise ServedfloorError(f"{model.spec['name']}: --replay needs a [prefill_replay] table in the model spec "
+                               "(docs/model-spec.md)")
+    n = int(model.spec["layers"]["target"])
+    if "start_layer" not in rp or "rows" not in rp:
+        raise ServedfloorError(f"{model.spec['name']}: [prefill_replay] needs start_layer and rows")
+    if not 0 < int(rp["start_layer"]) < n or int(rp["rows"]) < 1:
+        raise ServedfloorError(f"{model.spec['name']}: [prefill_replay] needs 0 < start_layer < {n} and rows >= 1")
+    for g in model.spec.get("kv_groups", []):
+        if not 0 <= int(g.get("replay_layers", 0)) <= int(g["layers"]):
+            raise ServedfloorError(f"kv group {g.get('name')}: replay_layers must lie in 0..layers ({g['layers']})")
+    return rp
+
+
+def _replay_active(rp: dict, chunk: int, step_tokens: int) -> bool:
+    """A step replays its later layers over its last `rows` rows only when the chunk is longer than that and the step
+    is not too small: at least `min_tokens` tokens, or more than `graph_max_tokens` (an eager step always trims)."""
+    if chunk <= int(rp["rows"]):
+        return False
+    gmax = rp.get("graph_max_tokens")
+    return step_tokens >= int(rp.get("min_tokens", 0)) or (gmax is not None and step_tokens > int(gmax))
+
+
+def _group_ms(ops: list[dict], sec: str = "target") -> dict:
+    out: dict[str, float] = defaultdict(float)
+    for d in ops:
+        if d["section"] == sec and d.get("pass", 0) == 0:
+            out[d["group"]] += d["us_each"] * d["layers"] / 1e3
+    return out
+
+
+def _replay_blend(model: Model, device: dict, rp: dict, a: tuple[dict, dict], b: tuple[dict, dict], *, tp: int,
+                  ep: int, logits_rows: int) -> dict:
+    """Blend a step run over every row (`a`) and the same step run over its last `rows` rows only (`b`, positioned at
+    the end of the chunk): target layers from `start_layer` on, and `replay_layers` of each attention group, take `b`.
+    The draft passes take `a`. Returns the step fields prefill_run reports."""
+    (ra, sa), (rb, sb) = a, b
+    spec = model.spec
+    f = 1.0 - int(rp["start_layer"]) / int(spec["layers"]["target"])
+    frac = {g.get("name", ""): int(g.get("replay_layers", 0)) / int(g["layers"]) for g in spec.get("kv_groups", [])
+            if g.get("section", "target") == "target"}
+
+    def lin_bytes(r):
+        return sum(v for k, v in r["bytes_per_rank"].items() if not k.startswith(("draft:", "kv:")))
+
+    def kv_by_group(r, key):
+        return {d["group"]: d.get(key, 0.0) for d in r["kv_groups"] if d["section"] == "target" and d.get("pass", 0) == 0}
+
+    draft_b = sum(v for k, v in ra["bytes_per_rank"].items() if k.startswith("draft:") or k == "kv:draft")
+    kva, kvb = kv_by_group(ra, "bytes"), kv_by_group(rb, "bytes")
+    total = ((1 - f) * lin_bytes(ra) + f * lin_bytes(rb) + draft_b
+             + sum((1 - frac[g]) * kva[g] + frac[g] * kvb.get(g, 0.0) for g in kva))
+    t_mem = total / (device["hbm_read_gbps"] * 1e9) * 1e3
+
+    def attn_ms(r):
+        out = {}
+        for d in r["kv_groups"]:
+            if d["section"] == "target" and d.get("pass", 0) == 0:
+                g = next(x for x in spec["kv_groups"] if x.get("name", "") == d["group"])
+                out[d["group"]] = d.get("flops", 0.0) / (
+                    device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e9)
+        return out
+
+    def lin_ms(r):
+        return _compute_s(model, device, "target", r["pass_tokens"][0], tp, ep, logits_rows=logits_rows)[1] * 1e3
+
+    ata, atb = attn_ms(ra), attn_ms(rb)
+    d_attn = sum(frac[g] * (atb.get(g, 0.0) - ata[g]) for g in ata)
+    t_comp = ra["t_compute_ms"] + f * (lin_ms(rb) - lin_ms(ra)) + d_attn
+    ar_t = _allreduce_count(spec)[0]
+    comm = ra["t_comm_ms"] + f * ar_t * ((rb["allreduce"]["us_each"] or 0.0) - (ra["allreduce"]["us_each"] or 0.0)) / 1e3
+
+    classes = {}
+    for c in sorted(set(sa["classes"]) | set(sb["classes"])):
+        ca, cb = sa["classes"].get(c, {"calls": 0.0, "ms": 0.0}), sb["classes"].get(c, {"calls": 0.0, "ms": 0.0})
+        if c == "draft":
+            classes[c] = dict(ca)
+        else:
+            classes[c] = {"calls": round((1 - f) * ca["calls"] + f * cb["calls"], 1),
+                          "ms": (1 - f) * ca["ms"] + f * cb["ms"]}
+    ga, gb = _group_ms(sa["attn_ops"]), _group_ms(sb["attn_ops"])
+    if "attention" in classes:
+        classes["attention"]["ms"] += sum((f - frac[g]) * (ga[g] - gb.get(g, 0.0)) for g in ga)
+    for c in classes:
+        classes[c]["ms"] = round(classes[c]["ms"], 4)
+    moe = defaultdict(float)
+    for w, ops in ((1 - f, sa["moe_ops"]), (f, sb["moe_ops"])):
+        for d in ops:
+            if d["section"] == "target":
+                moe[d["source"]] += w * d["us_each"] * d["layers"] / 1e3
+    for d in sa["moe_ops"]:
+        if d["section"] != "target":
+            moe[d["source"]] += d["us_each"] * d["layers"] / 1e3
+    roof = max(t_mem, t_comp)
+    return {"roofline_ms": roof, "binding": "memory" if t_mem >= t_comp else "compute", "t_mem_ms": t_mem,
+            "t_compute_ms": t_comp, "t_attention_compute_ms": ra["t_attention_compute_ms"] + d_attn, "comm_ms": comm,
+            "kernel_est_ms": sum(v["ms"] for v in classes.values()), "classes": classes,
+            "moe_ms_by_source": {k: round(v, 4) for k, v in sorted(moe.items())},
+            "gemm_measured_share": sa["gemm_measured_share"],
+            "attn_ops": [d | {"layers": d["layers"] * (1 - frac[d["group"]])} if d["section"] == "target" else d
+                         for d in sa["attn_ops"]]
+                        + [d | {"layers": d["layers"] * frac[d["group"]]} for d in sb["attn_ops"]
+                           if d["section"] == "target"]}
+
+
 def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk: int, cached: int = 0,
                 decode_batch: int = 0, decode_rows: int = 1, decode_ctx: int | None = None,
-                kv_per: str | None = None, ar_us: float | None = None) -> dict:
-    """Prefill `new` tokens after `cached` cached ones in chunks of `chunk`: per-chunk steps and the totals."""
+                kv_per: str | None = None, ar_us: float | None = None, q_split: bool | None = None,
+                replay: bool = False, indexer_tables: bool = False) -> dict:
+    """Prefill `new` tokens after `cached` cached ones in chunks of `chunk`: per-chunk steps and the totals.
+
+    `q_split` overrides the index groups' `prefill_q_split` (prefill_kv); `replay` applies the spec's
+    `[prefill_replay]` (vLLM's SWA bounded replay) to every step long enough to trim (_replay_active);
+    `indexer_tables` prices index groups from the device's measured prefill tables where they cover the step.
+    """
     _need_positive(tp=tp, ep=ep)
     if chunk < 1 or new < 1 or cached < 0 or decode_batch < 0 or decode_rows < 1:
         raise ServedfloorError(f"prefill needs chunk >= 1, new >= 1, cached >= 0, decode_batch >= 0, decode_rows >= 1 "
                          f"(got chunk={chunk}, new={new}, cached={cached}, decode_batch={decode_batch}, "
                          f"decode_rows={decode_rows})")
+    rp = _replay_cfg(model) if replay else None
+    kw = dict(tp=tp, ep=ep, decode_batch=decode_batch, decode_rows=decode_rows, decode_ctx=decode_ctx, kv_per=kv_per,
+              ar_us=ar_us, q_split=q_split)
     steps = []
     done = 0
     while done < new:
         c = min(chunk, new - done)
-        res = prefill_step(model, device, tp=tp, ep=ep, chunk=c, cached=cached + done, decode_batch=decode_batch,
-                           decode_rows=decode_rows, decode_ctx=decode_ctx, kv_per=kv_per, ar_us=ar_us)
+        res = prefill_step(model, device, chunk=c, cached=cached + done, **kw)
         st = kernel_estimate(model, device, res, tp=tp, ep=ep, batch=decode_batch, rows=decode_rows, ar_us=ar_us,
-                             tables=False, moe_measured_only=True)
-        steps.append({"cached": cached + done, "chunk": c, "roofline_ms": res["roofline_ms"], "binding": res["binding"],
-                      "t_mem_ms": res["t_mem_ms"], "t_compute_ms": res["t_compute_ms"],
-                      "t_attention_compute_ms": res["t_attention_compute_ms"], "comm_ms": res["t_comm_ms"],
-                      "kernel_est_ms": st["kernel_est_ms"], "classes": st["classes"],
-                      "moe_ms_by_source": st["moe_ms_by_source"],
-                      "gemm_measured_share": st["gemm_measured_share"]})
+                             tables=False, moe_measured_only=True, indexer_tables=indexer_tables)
+        step = {"cached": cached + done, "chunk": c, "roofline_ms": res["roofline_ms"], "binding": res["binding"],
+                "t_mem_ms": res["t_mem_ms"], "t_compute_ms": res["t_compute_ms"],
+                "t_attention_compute_ms": res["t_attention_compute_ms"], "comm_ms": res["t_comm_ms"],
+                "kernel_est_ms": st["kernel_est_ms"], "classes": st["classes"],
+                "moe_ms_by_source": st["moe_ms_by_source"],
+                "gemm_measured_share": st["gemm_measured_share"], "attn_ops": st["attn_ops"]}
+        if rp is not None:
+            step["replay_trimmed"] = _replay_active(rp, c, c + decode_batch * decode_rows)
+            if step["replay_trimmed"]:
+                r = int(rp["rows"])
+                res_b = prefill_step(model, device, chunk=r, cached=cached + done + c - r, **kw)
+                st_b = kernel_estimate(model, device, res_b, tp=tp, ep=ep, batch=decode_batch, rows=decode_rows,
+                                       ar_us=ar_us, tables=False, moe_measured_only=True,
+                                       indexer_tables=indexer_tables)
+                step |= _replay_blend(model, device, rp, (res, st), (res_b, st_b), tp=tp, ep=ep,
+                                      logits_rows=decode_batch * decode_rows + 1)
+        steps.append(step)
         done += c
+    attn_src: dict[str, float] = defaultdict(float)
+    for x in steps:
+        for d in x.pop("attn_ops"):
+            if "part" in d:
+                attn_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
     kernel_est = sum(x["kernel_est_ms"] for x in steps)
     roofline = sum(x["roofline_ms"] for x in steps)
-    return {"tp": tp, "ep": ep, "new": new, "chunk": chunk, "cached": cached, "decode_batch": decode_batch,
-            "steps": steps, "chunks": len(steps), "kernel_est_ms": kernel_est, "roofline_ms": roofline,
-            "ttft_kernel_est_s": kernel_est / 1e3,
-            "input_tok_per_s_kernel_est": new / (kernel_est / 1e3) if kernel_est else None,
-            "input_tok_per_s_roofline": new / (roofline / 1e3) if roofline else None}
+    out = {"tp": tp, "ep": ep, "new": new, "chunk": chunk, "cached": cached, "decode_batch": decode_batch,
+           "steps": steps, "chunks": len(steps), "kernel_est_ms": kernel_est, "roofline_ms": roofline,
+           "ttft_kernel_est_s": kernel_est / 1e3,
+           "input_tok_per_s_kernel_est": new / (kernel_est / 1e3) if kernel_est else None,
+           "input_tok_per_s_roofline": new / (roofline / 1e3) if roofline else None}
+    if attn_src:  # index groups priced from measured prefill tables, over the whole run (ms)
+        out["indexer_ms_by_source"] = {k: round(v, 3) for k, v in sorted(attn_src.items())}
+    if q_split is not None:
+        out["q_split"] = q_split
+    if rp is not None:
+        out["replay_trimmed_chunks"] = sum(1 for x in steps if x["replay_trimmed"])
+    return out
 
 
 def _allreduce_count(spec: dict) -> tuple[int, int]:
@@ -1532,6 +1785,44 @@ def _gemm_ops(model: Model, sec: str, tp: int, only_roles: set | None = None) ->
     return out
 
 
+def _prefill_indexer_parts(device: dict, spec_g: dict, g: dict, tp: int, bw: float, peak: float, kn: float,
+                           tau: float) -> list[tuple[str, float, str]] | None:
+    """One layer of an index group in a prefill step, priced from measured prefill tables: (part, us, source).
+
+    Used when the group names a `prefill_family` in the device's `prefill_indexer_table` and the step's scoring
+    (queries x visible keys) lies inside its measured points. Top-k comes from `prefill_topk_table` (family
+    `prefill_topk_family`, the group's `topk`) inside its points, else from the score read at the device's read rate;
+    the group's other kernels are charged the minimum kernel time; decode rows merged into the step stay analytical.
+    None when no table covers the scoring: the whole group keeps its formula.
+    """
+    pfam = spec_g.get("prefill_family")
+    hd = spec_g.get("prefill_head_dim", spec_g.get("attn_head_dim", spec_g.get("head_dim")))
+    if not pfam or "queries" not in g or "q_heads" not in spec_g or not hd:
+        return None
+    if spec_g.get("logits_budget_mb") != device.get("prefill_logits_budget_mb", spec_g.get("logits_budget_mb")):
+        return None  # timed through another budget's loop of calls
+    qh = int(spec_g["q_heads"])
+    heads = max(1, math.ceil(qh / tp)) if spec_g.get("q_heads_split", True) else qh
+    budget, lb = spec_g.get("logits_budget_mb"), float(spec_g.get("logits_bytes", 4))
+    score = prefill_indexer_us(device, pfam, g["queries"], g["read_keys"], heads, int(hd),
+                               bool(spec_g.get("clean_logits", True)), budget, lb)
+    if score is None:
+        return None
+    parts = [("scores", score + max(0.0, kn - 2) * tau, "measured")]
+    tfam, k = spec_g.get("prefill_topk_family"), spec_g.get("topk")
+    tk = prefill_topk_us(device, tfam, g["queries"], g["read_keys"], g["span"], int(k), budget, lb) if tfam and k \
+        else None
+    if tk is not None:
+        parts.append(("top-k", tk, "measured"))
+    elif spec_g.get("logits_bytes"):
+        parts.append(("top-k", max(g["queries"] * g["span"] * float(spec_g["logits_bytes"]) / bw, tau), "analytical"))
+    n_l = int(g["layers"])
+    rem_b, rem_f = (g["bytes"] - g["prefill_bytes"]) / n_l, (g.get("flops", 0.0) - g["prefill_flops"]) / n_l
+    if rem_b > 0 or rem_f > 0:
+        parts.append(("decode rows", max(rem_b / bw, rem_f / peak), "analytical"))
+    return parts
+
+
 def _ms_by_source(detail: list[dict]) -> dict:
     return {src: round(sum(d["layers"] * d["us_each"] for d in detail if d["source"] == src) / 1e3, 4)
             for src in sorted({d["source"] for d in detail})}
@@ -1539,7 +1830,7 @@ def _ms_by_source(detail: list[dict]) -> dict:
 
 def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, batch: int, rows: int,
                 ar_us: float | None = None, board: bool = False, tables: bool = True,
-                    moe_measured_only: bool = False) -> dict:
+                    moe_measured_only: bool = False, indexer_tables: bool = False) -> dict:
     """Kernel-level estimate (not a bound): sum over kernels of max(bytes / read, FLOPs / peak, measured kernel time).
 
     `res` is the decode_step / prefill_step result whose passes, bytes and KV details are priced; `board` divides
@@ -1550,6 +1841,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     `attn_family`; decode only, `tables=False` for prefill), else bytes, FLOPs and the device's minimum kernel time.
     `moe_measured_only` (prefill) keeps the MoE table on with `tables=False`, but takes a value only when it is
     ``measured``: the pass's expert pairs inside the measured range of the same shape, expert count and top-k;
+    `indexer_tables` (prefill) prices index groups from the device's measured prefill tables (_prefill_indexer_parts);
     small kernels are declared per layer in the spec ([kernels]) and charged the
     minimum kernel time; collectives use measured engine collectives when present, else RCCL.
     """
@@ -1694,7 +1986,16 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                               int(hd), per_tok, fph)
                 if hit:
                     us, src = hit
-            attn_detail.append({"section": sec, "group": g["group"], "layers": n_l, "us_each": round(us, 2), "source": src})
+            parts = _prefill_indexer_parts(device, spec_g, g, tp, bw, peaks[fam]["tflops"] * 1e6, kn, tau) \
+                if indexer_tables and res.get("prefill_tokens") else None
+            if parts:
+                us = sum(p_us for _, p_us, _ in parts)
+                for part, p_us, p_src in parts:
+                    attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "part": part,
+                                        "layers": n_l, "us_each": round(p_us, 2), "source": p_src})
+            else:
+                attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "layers": n_l,
+                                    "us_each": round(us, 2), "source": src})
             add("attention", kn * n_l, us * n_l, sec)
         small = float(kspec.get("small_per_layer" if sec == "target" else "small_per_draft_layer", 0))
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
@@ -1754,6 +2055,8 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                              for src in sorted({d["source"] for d in bmm_detail})},
         "moe_ms_by_source": _ms_by_source(moe_detail),
         "attn_ms_by_source": _ms_by_source(attn_detail),
+        "attn_ops": attn_detail,
+        "moe_ops": moe_detail,
         "activation_floor_ms": round(activation_floor_us / 1e3, 4),
         "sampling_ms": round(sampling_us / 1e3, 4),
         "host_bubble_ms": round(host_bubble_us / 1e3, 4),
@@ -2115,6 +2418,16 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--decode-ctx", type=int)
     pf.add_argument("--kv-per", choices=("row", "request"))
     pf.add_argument("--ar-us", type=float)
+    pf.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None,
+                    help="split each chunk's queries of replicated index groups across the TP ranks (a vLLM build with "
+                         "query-split indexers, not stock vLLM 0.34); "
+                         "default: each group's prefill_q_split, false unless the spec says so")
+    pf.add_argument("--replay", action="store_true",
+                    help="vLLM's SWA bounded replay: layers from [prefill_replay] start_layer run only the last rows "
+                         "of each chunk")
+    pf.add_argument("--indexer-tables", action="store_true",
+                    help="price index groups that name a prefill_family from the device's measured prefill indexer "
+                         "and top-k tables, inside their measured points")
     pf.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
     tq = sub.add_parser("throughput", help="closed-loop output tok/s, E2E and TPOT of a fixed-shape workload, "
@@ -2297,9 +2610,14 @@ def _run(a: argparse.Namespace) -> int:
         model, dev = Model(a.model, a.scenario), load_device(a.device)
         runs = [prefill_run(model, dev, tp=a.tp, ep=a.ep, new=new, chunk=a.chunk, cached=cached,
                             decode_batch=a.decode_batch, decode_rows=a.decode_rows, decode_ctx=a.decode_ctx,
-                            kv_per=a.kv_per, ar_us=a.ar_us) for cached in a.cached for new in a.new]
+                            kv_per=a.kv_per, ar_us=a.ar_us, q_split=a.prefill_q_split, replay=a.replay,
+                            indexer_tables=a.indexer_tables)
+                for cached in a.cached for new in a.new]
         print(f"{model.spec['name']}{_scenario_tag(model)}  TP{a.tp}/EP{a.ep}  chunk {a.chunk}"
-              + (f"  + {a.decode_batch} decode requests x {a.decode_rows} rows per step" if a.decode_batch else ""))
+              + (f"  + {a.decode_batch} decode requests x {a.decode_rows} rows per step" if a.decode_batch else "")
+              + ("  queries split across ranks" if a.prefill_q_split else "")
+              + (f"  replay from layer {model.spec['prefill_replay']['start_layer']}: last "
+                 f"{model.spec['prefill_replay']['rows']} rows" if a.replay else ""))
         print(f"{'cached':>8} {'new':>8} {'chunks':>6} | {'roofline s':>10} {'kernel est s':>12} {'in tok/s':>9} | "
               f"{'1st chunk ms':>12} {'last chunk ms':>13} {'last bind':>9} {'gemm/measured':>13}")
         for r in runs:
@@ -2314,6 +2632,17 @@ def _run(a: argparse.Namespace) -> int:
             print("last chunk moe, target and draft, priced from (ms): " + ", ".join(
                 f"{'measured table' if k == 'measured' else 'formula (no table covers this step)'} {v:.1f}"
                 for k, v in sorted(srcs.items(), reverse=True)))
+        idx = runs[-1].get("indexer_ms_by_source")
+        if a.indexer_tables and not idx:
+            print("note: --indexer-tables priced nothing: no index group names a prefill_family this device has a "
+                  "table for, at a matching budget, heads and head size, or no step falls inside the table")
+        if idx:
+            print("last run's index groups priced from prefill tables (ms): " + ", ".join(
+                f"{'measured' if k == 'measured' else 'formula (top-k or decode rows no table covers)'} {v:.1f}"
+                for k, v in sorted(idx.items(), reverse=True)))
+        if a.replay:
+            print("replay: " + ", ".join(f"{r['replay_trimmed_chunks']}/{r['chunks']}" for r in runs)
+                  + " chunks trimmed")
         print("kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are "
               "causal over cached + chunk/2 keys; an estimate, not a bound")
         if a.json:

@@ -567,7 +567,7 @@ class PublicRecords(unittest.TestCase):
         rec = ROOT / "examples/records-mi308x"
         built = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", 5325.0, "mi308x", base=ROOT,
                                 extra=[rec / "extra.jsonl", rec / "graph-replay.jsonl", rec / "moe-largem.jsonl",
-                                       rec / "moe-dsv-ep4.jsonl"])
+                                       rec / "moe-dsv-ep4.jsonl", rec / "prefill-indexer.jsonl"])
         self.assertEqual(built, sf.load_device("mi308x"))
 
 

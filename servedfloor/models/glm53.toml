@@ -180,6 +180,9 @@ per = "row"
 
 [[kv_groups]]
 name = "indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
@@ -212,6 +215,9 @@ per = "row"
 
 [[kv_groups]]
 name = "mtp-indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
@@ -252,6 +258,9 @@ per = "row"
 
 [[scenarios.rocm_stock.kv_groups]]
 name = "indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
@@ -284,6 +293,9 @@ per = "row"
 
 [[scenarios.rocm_stock.kv_groups]]
 name = "mtp-indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
+prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
 attn_family = "attn_indexer_fp8"
