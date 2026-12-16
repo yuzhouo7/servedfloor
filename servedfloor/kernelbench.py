@@ -17,8 +17,10 @@ import time
 BLOCK = 128
 
 
-def _skipped(section: str, what: str, reason: str) -> dict:
-    return {"type": "bench_skipped", "section": section, "what": what, "reason": str(reason)[:300]}
+def _skipped(section: str, what: str, reason: str, **fields) -> dict:
+    """`fields` (family/experts/n/k) identify the skipped unit so a table never has to parse `what`."""
+    return {"type": "bench_skipped", "section": section, "what": what, "reason": str(reason)[:300]} | {
+        k: v for k, v in fields.items() if v is not None}
 
 
 def _free_bytes(b) -> float:
@@ -245,6 +247,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
     budget = _Budget(cap_s, len(units))
     for shape, (fam, fmt, build) in units:
         tag = f"{fam} E={shape['experts']} n={shape['n']} k={shape['k']}"
+        ident = {"family": fam, "experts": shape["experts"], "n": shape["n"], "k": shape["k"]}
         w1 = w2 = None
         deadline = None
         try:
@@ -253,11 +256,11 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
             peak = w_bytes * (1 + (2 / 3 if fam.startswith("moe_aiter") else 0)) + (256 << 20)
             if peak > 0.5 * _free_bytes(b):
                 budget.skip()
-                put(_skipped("moe", tag, f"weights peak {peak / 2**30:.1f} GiB exceed half of free memory"))
+                put(_skipped("moe", tag, f"weights peak {peak / 2**30:.1f} GiB exceed half of free memory", **ident))
                 continue
             if budget.over():
                 budget.skip()
-                put(_skipped("moe", tag, "time cap"))
+                put(_skipped("moe", tag, "time cap", **ident))
                 continue
             w1, w2, s1, s2 = _moe_weights(b, shape, fmt)
             if fam.startswith("moe_aiter"):
@@ -269,7 +272,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
             shared_fused = int(shape.get("shared_fused", 0))
             for t in tokens:
                 if (ok > 0 and time.perf_counter() > deadline) or budget.over():
-                    put(_skipped("moe", f"{tag} T>={t}", "time cap"))
+                    put(_skipped("moe", f"{tag} T>={t}", "time cap", **ident))
                     break
                 try:
                     x = torch.randn(t, shape["k"], device=b.dev).to(torch.bfloat16)
@@ -285,7 +288,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                 except Exception as e:
                     dead = f"{'probe' if not ok else 'point'} failed at T={t}: {e!r}"
                     if ok:
-                        put(_skipped("moe", f"{tag} T={t}", dead))
+                        put(_skipped("moe", f"{tag} T={t}", dead, **ident))
                         dead = None
                         continue
                     break
@@ -310,11 +313,11 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                     rec["graph_replay"] = True
                 put(rec)
             if dead:
-                put(_skipped("moe", tag, dead))
+                put(_skipped("moe", tag, dead, **ident))
         except Exception as e:  # keep going with the next shape / implementation
             if deadline is None:
                 budget.skip()
-            put(_skipped("moe", tag, f"unit failed: {e!r}"))
+            put(_skipped("moe", tag, f"unit failed: {e!r}", **ident))
         finally:
             w1 = w2 = None
             if b.cuda:

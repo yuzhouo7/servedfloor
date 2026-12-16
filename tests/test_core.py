@@ -945,6 +945,30 @@ class KernelTables(unittest.TestCase):
         self.assertIn("bmm_table", mi)
         self.assertTrue({"moe:moe_aiter_fp8", "moe:moe_aiter_bf16", "attn:attn_aiter_mla_fp8", "attn:attn_indexer_fp8"} <= set(core.kernel_selfcheck(mi)))
 
+    def test_moe_skips_kept_with_reason(self):
+        out = {}
+        core._add_kernel_tables(out, [
+            {"type": "bench_skipped", "section": "moe", "what": "moe_vllm_fp8 E=384 n=576 k=5120 T=256",
+             "reason": "probe failed at T=256: n not divisible by group_size 128"},
+            {"type": "bench_skipped", "section": "moe", "what": "free text", "reason": "time cap",
+             "family": "moe_aiter_fp8", "experts": 999, "n": 576, "k": 5120},
+            {"type": "bench_skipped", "section": "moe", "what": "all", "reason": "no expert shape"},
+            {"type": "bench_skipped", "section": "attention", "what": "x", "reason": "ignored"},
+        ])
+        self.assertEqual(out["moe_skipped"], {
+            "moe_vllm_fp8": [{"experts": 384, "n": 576, "k": 5120,
+                              "reason": "probe failed at T=256: n not divisible by group_size 128"}],
+            "moe_aiter_fp8": [{"experts": 999, "n": 576, "k": 5120, "reason": "time cap"}]})
+        out = {}
+        core._add_kernel_tables(out, [{"type": "bench_skipped", "section": "attention", "what": "x", "reason": "r"}])
+        self.assertNotIn("moe_skipped", out)
+
+    def test_moe_skip_records_carry_identity(self):
+        from servedfloor import kernelbench
+        rec = kernelbench._skipped("moe", "t", "r", family="moe_torch", experts=8, n=None)
+        self.assertEqual(rec, {"type": "bench_skipped", "section": "moe", "what": "t", "reason": "r",
+                               "family": "moe_torch", "experts": 8})
+
     def test_selfcheck_and_device_build(self):
         dev = _dev_with_tables()
         res = core.kernel_selfcheck(dev)

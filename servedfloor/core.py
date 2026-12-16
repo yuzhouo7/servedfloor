@@ -211,7 +211,12 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
 
 def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     """`moe`, `attn`, `bmm`, `prefill_indexer` and `prefill_topk` records -> `moe_table` / `attn_table` / `bmm_table` /
-    `prefill_indexer_table` / `prefill_topk_table` (keys exist only when records do)."""
+    `prefill_indexer_table` / `prefill_topk_table`, and MoE `bench_skipped` records -> `moe_skipped` (keys exist only
+    when records do).
+
+    `moe_skipped` keeps "not run" apart from "cannot run": a family missing from `moe_table` may have been skipped, and
+    its reason (verbatim) says why. Structured fields (family/experts/n/k) win; older records fall back to the `what`
+    line (`<family> E=<experts> n=<n> k=<k>`)."""
     moe_by_key: dict[tuple, list] = {}
     attn_by_key: dict[tuple, list] = {}
     bmm_by_key: dict[tuple, list] = {}
@@ -250,6 +255,14 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
             kpq = r.get("keys_per_q")
             key = (r["family"], r["q_rows"], r["ctx"], r["k"], round(float(kpq), 1) if kpq else None)
             ptopk_by_key.setdefault(key, []).append(float(r["us"]))
+        elif r.get("type") == "bench_skipped" and r.get("section") == "moe":
+            m = re.match(r"(\S+)\s+E=(\d+)\s+n=(\d+)\s+k=(\d+)", str(r.get("what", "")))
+            fam = r.get("family") or (m and m.group(1))
+            if not fam:
+                continue
+            out.setdefault("moe_skipped", {}).setdefault(fam, []).append(
+                {f: r.get(f, int(m.group(i)) if m else None) for i, f in enumerate(("experts", "n", "k"), 2)}
+                | {"reason": r.get("reason", "")})
     for (fam, *_), row in moe_by_key.items():
         out.setdefault("moe_table", {}).setdefault(fam, []).append(row)
     for (fam, *_), row in attn_by_key.items():
@@ -272,6 +285,8 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table"):
         for fam in out.get(key, {}):
             out[key][fam].sort(key=lambda x: [v if v is not None else -1 for v in x])
+    for skips in out.get("moe_skipped", {}).values():
+        skips.sort(key=lambda e: [e[f] if e[f] is not None else -1 for f in ("experts", "n", "k")])
 
 
 def _loglog(pts: list, x: float) -> float:
