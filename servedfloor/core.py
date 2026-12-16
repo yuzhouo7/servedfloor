@@ -2430,6 +2430,21 @@ def main(argv: list[str] | None = None) -> int:
                          "and top-k tables, inside their measured points")
     pf.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
+    sp = sub.add_parser("steps", help="per-step times from an engine's iteration log (vLLM "
+                                      "--enable-logging-iteration-details): decode, prefill and mixed steps, slope over "
+                                      "position, and the estimate beside them")
+    sp.add_argument("log", type=Path)
+    sp.add_argument("--chunk", type=int, help="a full chunk (default: the largest context-token count in the log)")
+    sp.add_argument("--model", help="estimate every step that carries context tokens with this model")
+    sp.add_argument("--scenario")
+    sp.add_argument("--device", default=dev_default)
+    sp.add_argument("--tp", type=int, default=8)
+    sp.add_argument("--ep", type=int, default=1)
+    sp.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None)
+    sp.add_argument("--replay", action="store_true")
+    sp.add_argument("--indexer-tables", action="store_true")
+    sp.add_argument("--json", type=Path, metavar="PATH")
+
     tq = sub.add_parser("throughput", help="closed-loop output tok/s, E2E and TPOT of a fixed-shape workload, "
                                            "calibrated with measured cases (docs/throughput.md)")
     tq.add_argument("--model", required=True)
@@ -2650,6 +2665,9 @@ def _run(a: argparse.Namespace) -> int:
     elif a.cmd == "throughput":
         from . import throughput as tp_mod
         return tp_mod.run_cli(a)
+    elif a.cmd == "steps":
+        from . import steplog
+        return steplog.run_cli(a)
     elif a.cmd == "selfcheck":
         dev = load_device(a.device)
         res = gemm_selfcheck(dev)

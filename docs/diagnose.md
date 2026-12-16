@@ -82,6 +82,20 @@ servedfloor check --device node1.json case.json
 - **`export case`** writes a [validation case](validation-case.md). It divides per-rank class totals by the number of engine steps inside the profiled window. That count comes from the window's own step rate times `t0..t1` (or `--steps`), so `t0..t1` must be the period the tracer collected; `export case` warns when the traces span more than 20% longer or shorter, and when the window holds fewer than 20 steps, where one partial step moves every count past `COUNT_DRIFT`'s 10%. The *step time* comes from the neighbours (or `--step-ms`); a verdict with `NO_STEP_RATE`, `NEIGHBOURS_DIFFER` or `LOAD_NOT_STEADY` has no reference and is refused (a `SLOWDOWN` of the window itself is not a problem for the step time). `--engine` and `--engine-version` record the stack, so `check` can note a model whose counts were calibrated on another. Classes outside `check`'s own are mapped to `other`. Classes whose model counts you then calibrate from this case are not independent evidence for it.
 - A kernel-trace summary sums a whole trace file. It does not split decode from prefill or target from draft passes as `diagnose` does, so draft-pass kernels are booked under their own classes, not `draft`; profile a window of steady decode. For a model with draft passes (`--rows` > 1) `check` then shows `draft` with the model's calls and none measured, and the draft kernels inflate the other classes, so most classes are flagged `COUNT_DRIFT` with nothing wrong in the stack; compare such a case with `diagnose`, or read only the target-model classes with care.
 
+## 6b. Step times without a profiler: `steps`
+
+vLLM logs one line per engine step with `--enable-logging-iteration-details` (`Iteration(N): … context tokens, … generation requests, … generation tokens, iteration elapsed time: … ms`). Nothing is profiled, so these times are the engine's own. `servedfloor steps LOG` sorts the steps into pure decode, prefill and mixed (prefill and decode rows in one step). For the steps that carry context tokens it fits a line of step time over position, the context tokens of the steps before. It reports the intercept and the slope (ms per 1K positions) over the full chunks.
+
+The position is right for one long prompt prefilled chunk by chunk; it is wrong when several prompts interleave.
+
+With `--model`, every such step is also estimated at its own chunk, position and decode rows (generation tokens ÷ generation requests), with the `prefill` switches (`--prefill-q-split`, `--replay`, `--indexer-tables`). The same line and the median step in each tenth of the positions are then printed beside the measured ones:
+
+```bash
+servedfloor steps iter.log --model dsv41 --device mi308x --tp 4 --ep 4 --replay --indexer-tables
+```
+
+On a cold 980,662-token DeepSeek-V4.1-Flash prompt (vLLM 0.34, MI308X, a log that is not bundled), the measured slope is 0.818 ms per 1K positions and the estimate's 0.620. The same run with the indexer's queries split across ranks measured 0.333; the estimate with `--prefill-q-split` gives 0.141. The split moves both by the same 0.48. What the estimate lacks, top-k at k = 512 and two kernels that gather the indexed prefix again every step, is the same in both runs.
+
 ## 7. What was observed about the profilers
 
 Observed with vLLM 0.33 and 0.34 ROCm builds on AMD Instinct MI308X, tensor-parallel over eight GPUs; check them on your stack rather than taking them as general.
