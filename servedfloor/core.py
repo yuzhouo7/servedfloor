@@ -18,12 +18,14 @@ serves (online FP8, BF16 fallbacks, MXFP4) is declared per tensor role in a mode
 
 Two numbers per decode step and rank.  (1) The roofline bound is max(bytes the step must move / measured sustained read
 bandwidth, FLOPs / measured GEMM peak); bytes are the target pass plus draft passes: weights touched plus KV and index
-rows read.  It is a lower bound conditional on its inputs: no kernel reads faster than the measured read bandwidth or computes faster than the measured GEMM peak, and the byte count is not overstated (uniform routing overstates expert bytes; use measured routing).  (2) The kernel-level estimate sums, over every kernel,
-max(bytes / read, FLOPs / family peak, measured time of that GEMM family and shape or the minimum kernel duration), plus
-the engine's measured all-reduce time per call.  It is an estimate, not a bound: cold-cache GEMM micro-benchmark times can
-exceed in-graph ones.  Both assume perfect overlap inside a kernel, uniform independent top-k routing unless measured
-routing is injected, balanced EP ranks, one read of each touched expert per pass, and no activation traffic.  Neither
-predicts serving TPS.  Ratios: measured / roofline = roofline gap, measured / estimate = measured-to-model ratio.
+rows read.  It is a lower bound if no kernel reads faster than the measured read bandwidth or computes faster than the
+measured GEMM peak, and the byte count is not overstated (uniform routing overstates expert bytes; use measured
+routing).  (2) The kernel-level estimate sums, over every kernel, max(bytes / read, FLOPs / family peak, measured time
+of that GEMM family and shape or the minimum kernel duration), plus the engine's measured all-reduce time per call.  It
+is an estimate, not a bound: cold-cache GEMM micro-benchmark times can exceed in-graph ones.  Both assume perfect
+overlap inside a kernel, uniform independent top-k routing unless measured routing is injected, balanced EP ranks, one
+read of each touched expert per pass, and no activation traffic.  Neither predicts serving TPS.  Ratios: measured /
+roofline = roofline gap, measured / estimate = measured-to-model ratio.
 """
 
 from __future__ import annotations
@@ -422,7 +424,7 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
     tau = min(r[3] for r in table)
     sol = _gemm_sol_us(device, peak, family, m, n, k, wbytes)
 
-    def shape_points(nn, kk):  # one point per M (median of repeats, e.g. in a profile built before 0.3.0)
+    def shape_points(nn, kk):  # one point per M (median of repeats)
         by_m: dict[float, list[float]] = defaultdict(list)
         for r in table:
             if r[1] == nn and r[2] == kk:
@@ -588,7 +590,7 @@ def moe_lookup(rows: list, device: dict, family: str, pairs: float, distinct: fl
     sol = _moe_sol_us(device, family, pairs, distinct, n, k)
     p = pts(n, k)
     if p:
-        # Guard against interpolating strictly inside a non-monotonic kernel-regime cliff.
+        # Do not interpolate across a non-monotonic kernel-regime cliff.
         for a, b in zip(p, p[1:]):
             if a[0] < pairs < b[0] and b[3] < a[3] * 0.85:
                 key = (device.get("name"), family, experts, top_k, n, k, a[0], b[0])
@@ -2004,7 +2006,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             ok_src = ("measured", "extrapolated") if tables else ("measured",)
             dims = model.expert_dims(sec) if use_moe and mfam in device.get("moe_table", {}) else None
             shared_in_table = False
-            if dims:  # measured routed-expert layer; avoid double-counting shared experts when table already fuses them
+            if dims:  # measured routed-expert layer; shared experts the table already fuses are not counted again
                 exp_b = exp_pass / int(e["moe_layers"])
                 per_exp_rank = model.per_expert_bytes(sec) / (1 if ep > 1 else tp)
                 local_experts = max(1, int(e["num_experts"]) // (ep if ep > 1 else 1))
@@ -2946,7 +2948,7 @@ def _run(a: argparse.Namespace) -> int:
             except ServedfloorError as e:
                 print(json.dumps({"kernel": r.get("kernel"), "error": str(e)}))
                 continue
-            # Keep legacy rounding. Preserve sub-0.01 rates and reference precision in the new fields.
+            # Two decimals for these six; the other fields (sub-0.01 rates, reference figures) keep their precision.
             for key in ("gbps", "tflops", "mem_pct", "compute_pct", "roofline_us", "roofline_gap"):
                 if t[key] is not None:
                     t[key] = round(t[key], 2)

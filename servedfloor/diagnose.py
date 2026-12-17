@@ -1,9 +1,9 @@
-"""servedfloor diagnose: multi-rank Kineto trace bottleneck analysis against hardware roofline & measured kernel floor.
+"""servedfloor diagnose: rank the kernels of a multi-rank Kineto trace by time above the roofline and measured kernel floor.
 
-Stdlib only.  Ingests multi-rank PyTorch/ROCm Kineto traces (`*rank*.pt.trace.json[.gz]` or `rank*/step.pt.trace.json[.gz]`,
-plus optional `rocprofv3` PMC summaries), isolates pure-decode steps (dropping prefill chunks), separates profiler/host
-skew (`min_rank` wire collectives, `min_rank` host gaps, and fused-comm kernel arrival skew), and prints a ranked
-"Top-N ms above hardware roofline & measured kernel floor" bottleneck report.
+Stdlib only.  Reads PyTorch/ROCm Kineto traces (`*rank*.pt.trace.json[.gz]` or `rank*/step.pt.trace.json[.gz]`) and
+optional `rocprofv3` PMC summaries.  Keeps pure-decode steps (prefill chunks are dropped), removes profiler and host
+skew (`min_rank` wire collectives, `min_rank` host gaps, fused-comm kernel arrival skew), and prints the kernel families
+ranked by ms above the hardware roofline and the measured kernel floor.
 """
 
 from __future__ import annotations
@@ -365,7 +365,6 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
         target_thresh = max(1, int(0.7 * max_n))
         target_idxs = [i for i, x in enumerate(g_list) if x[2] >= target_thresh]
 
-        # Pre-sort glue eager timestamps for O(log N) per-step lookup.
         glue_eager.sort(key=lambda k: k["ts"])
         glue_ts = [k["ts"] for k in glue_eager]
 
@@ -522,12 +521,11 @@ def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, e
     kspec = model.spec.get("kernels", {})
     out: dict[str, float] = defaultdict(float)
 
-    # Target weights & KV bytes by class.
     moe_inc = set(kspec.get("moe_includes", []))
     for cls, nbytes in _class_bytes_per_rank(model, res).items():
         out[cls] += nbytes / bw
 
-    # Ensure compute-bound classes are floored by FLOPs / peak too.
+    # A compute-bound class is floored by FLOPs / peak.
     tok_t = batch * rows
     split = set(model.spec["parallel"]["tp_split"])
     for role, fmt in model.spec.get("compute_format", {}).items():
@@ -546,7 +544,7 @@ def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, e
         if f_ms > out[cls]:
             out[cls] = f_ms
 
-    # Comm roofline floor = 0 bytes HBM, uses measured wire AR floor from kernel_est (kept separate in table).
+    # Collectives read no HBM bytes; their floor is the measured all-reduce time in kernel_est, a separate column.
     out["comm"] = 0.0
     return {k: round(v, 4) for k, v in out.items()}
 
@@ -586,7 +584,7 @@ def diagnose_traces(
     prefill_dropped = max(r["prefill_chunks_dropped"] for r in per_rank)
     contaminated_dropped = max(r["contaminated_steps_dropped"] for r in per_rank)
 
-    # Align steps 0..n_steps-1 across all usable ranks and compute per-step min/median/max across ranks.
+    # Steps 0..n_steps-1 are aligned across the usable ranks: per-step min / median / max over ranks.
     all_families: set[str] = set()
     fam_class: dict[str, str] = {}
     for r in usable:
@@ -615,7 +613,7 @@ def diagnose_traces(
         max_ms = statistics.median(max_s)
         skew_ms = statistics.median(skew_s)
         calls = statistics.median(calls_s)
-        # Use min_rank for comm kernels and any kernel exhibiting strong cross-rank arrival skew (e.g. kernels with a fused all-reduce).
+        # min_rank for comm kernels and for kernels with strong cross-rank arrival skew (e.g. a fused all-reduce).
         is_skewed_sync = (cls == "comm") or (n_ranks > 1 and skew_ms >= 1.0 and max_ms > 1.35 * max(min_ms, 1e-6))
         deskewed_ms = min_ms if is_skewed_sync else med_ms
         fam_stats[fn] = {
@@ -641,7 +639,6 @@ def diagnose_traces(
     raw_kern_min = statistics.median(min(r["steps"][si]["kernel_sum_ms"] for r in usable) for si in range(n_steps))
     raw_kern_max = statistics.median(max(r["steps"][si]["kernel_sum_ms"] for r in usable) for si in range(n_steps))
 
-    # Per-class de-skewed aggregation (preserving target vs draft split).
     cls_meas: dict[str, dict] = {}
     class_keys = ("moe", "gemm", "attention", "comm", "other", "draft")
     for ck in class_keys:
@@ -677,7 +674,6 @@ def diagnose_traces(
     waiting_share = (min_host_gap + min_bubble) / deskewed_step_ms if deskewed_step_ms > 0 else 0.0
     profiler_dominated = waiting_share > WAITING_DOMINATED
 
-    # Compare against servedfloor roofline & measured kernel-level estimate when model + device are provided.
     tau = (device.get("kernel_min_us") or 0.0) if device else 0.0
     model_ref = None
     cls_roof: dict[str, float] = {}
@@ -726,7 +722,6 @@ def diagnose_traces(
             "kernel_min_us": tau,
         }
 
-    # Class comparison rows.
     class_rows = []
     for ck in class_keys:
         m_row = cls_meas[ck]
@@ -783,7 +778,7 @@ def diagnose_traces(
             step_reason = "incomplete_classes"
         step_compute = core._compute_metrics(work.get("step", {}), deskewed_step_ms, measured, board, step_reason)
 
-    # Ranked Top-N kernel families by ms above hardware roofline & kernel launch floor.
+    # Kernel families ranked by ms above the roofline and kernel launch floor.
     cls_tgt_tot_ms: dict[str, float] = defaultdict(float)
     draft_tot_ms = 0.0
     for v in fam_stats.values():
@@ -1042,7 +1037,7 @@ def diff_traces(
 
 
 def print_diff_report(diff: dict, top_n: int = 15) -> None:
-    """Print a concise de-skewed A/B ablation waterfall to stdout."""
+    """Print the de-skewed A/B waterfall to stdout."""
     s = diff["summary"]
     bref = diff["base"].get("model_reference")
     print(f"servedfloor diff: base ({diff['base']['ranks']}r, {diff['base']['steps_aligned']} steps) -> "
@@ -1099,7 +1094,7 @@ def _print_compute(report: dict) -> None:
 
 
 def print_report(report: dict, top_n: int = 15) -> None:
-    """Print a concise ranked bottleneck report to stdout."""
+    """Print the ranked bottleneck report to stdout."""
     ss = report["step_summary"]
     ref = report.get("model_reference")
     hdr = f"servedfloor diagnose: {report['ranks']} rank(s), {report['steps_aligned']} pure-decode step(s)"

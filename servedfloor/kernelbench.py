@@ -169,8 +169,8 @@ def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False,
 
 
 def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2):
-    """vLLM's Triton fused-experts entry point.  `fused_moe.fused_moe` (router inside) was removed; since 0.3x the
-    expert computation is `fused_experts(x, w1, w2, topk_weights, topk_ids, quant_config=...)` (routing done by us)."""
+    """vLLM's Triton fused-experts entry point, `fused_experts(x, w1, w2, topk_weights, topk_ids, quant_config=...)`.
+    It takes routed ids and weights: the routing is done here, not inside the call."""
     from vllm.model_executor.layers.fused_moe import fused_moe as fm
     if not hasattr(fm, "fused_experts"):
         raise RuntimeError("vllm fused_moe has no fused_experts")
@@ -265,8 +265,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
             w1, w2, s1, s2 = _moe_weights(b, shape, fmt)
             if fam.startswith("moe_aiter"):
                 w1, w2 = _aiter_shuffle(w1, w2)
-            # Assign the per-unit timing deadline after one-time weight setup/shuffle so first-unit setup does not
-            # starve the token sweep (T=6..192) on small shapes.
+            # The unit's deadline starts after weight setup and shuffle, so setup does not eat the token sweep.
             deadline = budget.unit()
             dead, ok = None, 0
             shared_fused = int(shape.get("shared_fused", 0))
@@ -615,8 +614,8 @@ def run_attn(b, shapes: list[dict], batches: list[int], ctxs: list[int], rows_li
                             continue
                         ok += 1
                         if ok == 1 and not budget.over():
-                            # First point may include one-time AITER/HIP JIT compilation (e.g. module_mla_metadata ~100s);
-                            # refresh the per-unit deadline so remaining (batch, rows, ctx) points are not starved.
+                            # The first point can include one-time AITER/HIP JIT compilation (module_mla_metadata:
+                            # ~100 s), so the unit's deadline is extended for the remaining (batch, rows, ctx) points.
                             deadline = max(deadline, time.perf_counter() + min(120.0, max(30.0, cap_s / max(len(units), 1))))
                         rec = {"type": "attn", "family": fam, "kind": shape["kind"], "batch": batch, "rows": rows,
                                "ctx": ctx, "q_heads": shape["q_heads"], "kv_heads": shape["kv_heads"],

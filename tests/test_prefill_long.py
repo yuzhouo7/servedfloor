@@ -24,7 +24,7 @@ class QuerySplit(unittest.TestCase):
         glm = sf.Model("glm53")
         base = _run(glm, tp=8, ep=1, new=971000)
         split = _run(glm, tp=8, ep=1, new=971000, q_split=True)
-        self.assertGreater(base["roofline_ms"] / 1e3, 233.5)  # 0.6.0: the bound sat above the measured 233.5 s
+        self.assertGreater(base["roofline_ms"] / 1e3, 233.5)  # without the split the bound sits above the measured 233.5 s
         self.assertLess(split["roofline_ms"] / 1e3, 233.5)
         self.assertNotIn("q_split", base)
         self.assertEqual(_run(glm, tp=8, ep=1, new=971000, q_split=False)["roofline_ms"], base["roofline_ms"])

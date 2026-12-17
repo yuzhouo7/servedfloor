@@ -17,12 +17,12 @@ from servedfloor import diagnose as D
 
 def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us: float,
                 include_prefill: bool = False, n_steps: int = 3, gemm_us: float = 0, draft_us: float = 200) -> dict:
-    """Build a realistic synthetic Kineto trace with target+draft graphs, optional prefill burst, and rank skew."""
+    """Synthetic Kineto trace: target and draft graphs, optional prefill burst, rank skew."""
     events = []
     t = 1_000_000.0
     corr = 100
     for step in range(n_steps):
-        # Optional prefill burst injected between step 0 and step 1 (should be dropped!).
+        # Optional prefill burst between step 0 and step 1; diagnose must drop it.
         if include_prefill and step == 1:
             t += 20_000.0
             for _ in range(120):
@@ -64,7 +64,7 @@ def _make_trace(rank: int, *, ar_dur_us: float, mono_dur_us: float, host_gap_us:
                            "ts": t, "dur": gemm_us, "args": {"correlation": corr}})
             t += gemm_us
 
-        # Host gap before draft graph (may contain single-rank profiler stall!)
+        # Host gap before the draft graph (a single-rank profiler stall goes here)
         t += host_gap_us
 
         # Draft graph (2 kernels)
@@ -184,7 +184,7 @@ class DiagnoseUnitTests(unittest.TestCase):
     def test_multirank_skew_separation_and_prefill_drop(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            # Rank 0 & 1 wait 500 ms inside AR and 20 ms inside the fused attention kernel for delayed rank 2 (which has 500 ms host stall)
+            # Ranks 0 and 1 wait 500 ms inside AR and 20 ms inside the fused attention kernel for rank 2, which has a 500 ms host stall
             specs = [
                 (0, 500_000.0, 20_000.0, 100.0),
                 (1, 500_000.0, 20_000.0, 100.0),
@@ -213,7 +213,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertEqual(rep["prefill_chunks_dropped"], 1)
 
             ss = rep["step_summary"]
-            # True wire AR is 2*15 us + 20 us = 0.05 ms (NOT 1000 ms!)
+            # Wire AR is 2*15 us + 20 us = 0.05 ms, not the 1000 ms the waiting ranks show
             self.assertAlmostEqual(ss["wire_comm_ms"], 0.05, places=2)
             self.assertGreater(ss["comm_rank_skew_ms"], 900.0)
             # Fused-sync attention-kernel skew (~39.5 ms) stripped out
@@ -221,7 +221,7 @@ class DiagnoseUnitTests(unittest.TestCase):
             # Host gap min_rank = 0.1 ms, max_rank = 500 ms
             self.assertAlmostEqual(ss["min_rank_host_gap_ms"], 0.1, places=2)
             self.assertAlmostEqual(ss["max_rank_host_gap_ms"], 500.0, places=1)
-            # De-skewed step should be ~4.9 ms (4.0 MoE + 0.5 mono + 0.05 AR + 0.05 quant + 0.2 draft + 0.1 host gap)
+            # De-skewed step: ~4.9 ms (4.0 MoE + 0.5 mono + 0.05 AR + 0.05 quant + 0.2 draft + 0.1 host gap)
             self.assertAlmostEqual(ss["deskewed_step_ms"], 4.9, delta=0.2)
 
             # PMC attached to MoE kernel
@@ -294,7 +294,7 @@ class DiagnoseUnitTests(unittest.TestCase):
                 )
             for r, ar_c, hg_c in ((0, 80.0, 50.0), (1, 400.0, 300.0)):
                 tr = _make_trace(r, ar_dur_us=ar_c, mono_dur_us=200.0, host_gap_us=hg_c)
-                # Drop dynamic_per_group_scaled_quant_kernel in cand to verify ELIMINATED status.
+                # cand has no dynamic_per_group_scaled_quant_kernel: status ELIMINATED.
                 tr["traceEvents"] = [
                     e for e in tr["traceEvents"]
                     if "dynamic_per_group_scaled_quant_kernel" not in e.get("name", "")

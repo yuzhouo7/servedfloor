@@ -1,6 +1,5 @@
-"""Unit tests: fused shared-expert MoE non-double-counting, regime-cliff diagnostics,
-BMM primitive, activation-traffic floor, sampling op, host/graph bubble floor, config SHA-256 provenance, and
-GLM-5.3 rocm_stock / rocm_tuned scenarios.
+"""Fused shared-expert MoE (counted once), regime-cliff diagnostics, BMM primitive, activation-traffic floor, sampling
+op, host/graph bubble floor, config SHA-256 provenance, and the GLM-5.3 rocm_stock / rocm_tuned scenarios.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ class FusedSharedExpertAndCliffs(unittest.TestCase):
         self.assertEqual(core.Model("dsv41").fused_shared_count("target"), 0)
 
         dev_fused = core.load_device("mi308x")
-        # Populate an exact E=257, top_k=9 fused-shared MoE table with 200 us flat
+        # An E=257, top_k=9 fused-shared MoE table, flat at 200 us
         dev_fused["moe_table"] = {
             "moe_aiter_fp8": [
                 [t, 9, 257, 256, 6144, core.expert_touch(256, 8, t) + 1.0, 200.0]
@@ -35,10 +34,10 @@ class FusedSharedExpertAndCliffs(unittest.TestCase):
         }
         res = core.decode_step(m, dev_fused, tp=8, ep=1, batch=1, ctx=8192, rows=6)
         st = core.kernel_estimate(m, dev_fused, res, tp=8, ep=1, batch=1, rows=6)
-        # 75 target MoE layers * 200 us = exactly 15.0 ms (NO extra shared bytes added on top!)
+        # 75 target MoE layers * 200 us = 15.0 ms, with no shared-expert bytes added on top
         self.assertAlmostEqual(st["classes"]["moe"]["ms"], 15.0, places=2)
 
-        # Contrast with legacy E=256, top_k=8 routed-only table: adds shared bytes / bw on top
+        # A routed-only E=256, top_k=8 table: shared bytes / bw are added on top
         dev_routed = core.load_device("mi308x")
         dev_routed["moe_table"] = {
             "moe_aiter_fp8": [
@@ -50,12 +49,12 @@ class FusedSharedExpertAndCliffs(unittest.TestCase):
         self.assertGreater(st_routed["classes"]["moe"]["ms"], 15.0)
 
     def test_regime_cliff_detection_and_lookup_guard(self):
-        # The live 2026-12-06 HIP-graph E=257 k=9 per_1x128 table in mi308x.json has ZERO non-monotonic cliffs.
+        # The bundled 2026-12-06 HIP-graph E=257 k=9 per_1x128 table in mi308x.json has no non-monotonic cliff.
         live_dev = core.load_device("mi308x")
         live_cliffs = core.moe_regime_cliffs(live_dev["moe_table"]["moe_aiter_fp8"], live_dev, "moe_aiter_fp8")
         self.assertEqual([c for c in live_cliffs if c["kind"] == "non-monotonic-drop"], [])
 
-        # Verify cliff detection and conservative guard against the archived buggy per_128x128 reference table.
+        # Cliff detection and the guard, on the archived per_128x128 reference table (which has a cliff).
         ref_path = Path(__file__).resolve().parents[1] / "examples/records-mi308x/moe-per128x128-reference.jsonl"
         ref_rows = [json.loads(line) for line in ref_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         dev = dict(live_dev)
@@ -69,13 +68,13 @@ class FusedSharedExpertAndCliffs(unittest.TestCase):
         self.assertTrue(non_mono)
         self.assertEqual((non_mono[0]["t0"], non_mono[0]["t1"]), (2, 6))
 
-        # Querying strictly inside the T=2..6 cliff triggers the conservative cliff guard & warning
+        # A query strictly inside the T=2..6 cliff triggers the guard and its warning
         core._CLIFF_WARNED.clear()
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             us, src = core.moe_us(dev, "moe_aiter_fp8", 4 * 8, core.expert_touch(256, 8, 4), 256, 6144, 256, 8)
         self.assertEqual(src, "extrapolated")
-        self.assertGreater(us, 400.0)  # holds conservative slower-side utilisation rather than optimistic 160 us interp
+        self.assertGreater(us, 400.0)  # the slower side's utilisation, not the 160 us an interpolation would give
         self.assertTrue(any("non-monotonic regime cliff" in str(x.message) for x in w))
 
 
@@ -100,7 +99,7 @@ class BmmActivationsSamplingAndScenarios(unittest.TestCase):
         self.assertIn("measured", st["bmm_ms_by_source"])
         bmm_names = {b["op"] for b in st["bmm_ops"]}
         self.assertEqual(bmm_names, {"mla_w_uk", "mla_w_uv", "mtp_mla_w_uk", "mtp_mla_w_uv"})
-        # kv_b_proj must NOT also appear in 2-D gemm_ops
+        # kv_b_proj must not also appear in the 2-D gemm_ops
         self.assertFalse(any("kv_b_proj" in g["op"] for g in st["gemm_ops"]))
 
     def test_activation_floor_scales_at_large_m_and_sampling_present(self):
@@ -110,7 +109,7 @@ class BmmActivationsSamplingAndScenarios(unittest.TestCase):
         est_dec = core.kernel_estimate(m, dev, dec, tp=8, ep=1, batch=1, rows=6)
         pre = core.prefill_step(m, dev, tp=8, ep=1, chunk=8192, cached=0)
         est_pre = core.kernel_estimate(m, dev, pre, tp=8, ep=1, batch=0, rows=1)
-        # Small decode is launch-floor bound (activation_floor_ms == 0); large prefill chunk hits activation BW floor!
+        # Small decode is launch-floor bound (activation_floor_ms == 0); a large prefill chunk hits the activation BW floor.
         self.assertEqual(est_dec["activation_floor_ms"], 0.0)
         self.assertGreater(est_pre["activation_floor_ms"], 5.0)
         self.assertGreater(est_dec["sampling_ms"], 0.0)
@@ -273,7 +272,7 @@ class ConfigProvenanceAndGraphReplay(unittest.TestCase):
             dev = core.build_device(rec, None, None, "x")
             self.assertEqual(dev["gemm_table"]["bf16"], [[16, 1024, 1024, 12.0], [256, 1024, 1024, 30.0]])
             old = dict(dev, gemm_table={"bf16": [[16, 1024, 1024, 10.0], [16, 1024, 1024, 14.0], [256, 1024, 1024, 30.0]]})
-            self.assertEqual(core.gemm_us(old, "bf16", 16, 1024, 1024, None), (12.0, "measured"))  # a pre-0.3.0 profile
+            self.assertEqual(core.gemm_us(old, "bf16", 16, 1024, 1024, None), (12.0, "measured"))  # a profile with repeated points
 
     def test_build_device_extra_overrides_gemm_and_dedups_tables(self):
         with tempfile.TemporaryDirectory() as d:

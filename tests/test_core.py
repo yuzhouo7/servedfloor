@@ -431,7 +431,7 @@ class Prefill(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_kv_and_attention_math(self):
-        # group "rows": 2 layers, 10 B/token, full context, 2 q heads? no q_heads in TINY_SPEC -> bytes only
+        # group "rows": 2 layers, 10 B/token, full context; TINY_SPEC has no q_heads, so bytes only
         b, det, f, _ = core.prefill_kv(self.m, "target", chunk=100, cached=300, tp=1)
         g = {x["group"]: x for x in det}
         self.assertEqual(g["rows"]["bytes"], 2 * ((300 + 100) + 100) * 10)  # read every visible key once + write

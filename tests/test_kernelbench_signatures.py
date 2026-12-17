@@ -1,8 +1,8 @@
 """Call-signature conformance of the AITER / vLLM entry points that kernelbench calls (no torch, no GPU needed).
 
-The fakes below copy the parameter lists read from the AITER and vLLM sources the bundled profiles were measured with (aiter fused_moe.py,
-mla.py, ops/attention.py, ops/shuffle.py; vllm fused_moe.fused_experts and config.fp8_w8a8_moe_quant_config).  A call
-that does not bind to them raises TypeError, as it would on the real package.
+The fakes copy the parameter lists of the AITER and vLLM sources the bundled profiles were measured with (aiter
+fused_moe.py, mla.py, ops/attention.py, ops/shuffle.py; vllm fused_moe.fused_experts and
+config.fp8_w8a8_moe_quant_config).  A call that does not bind to them raises TypeError, as it would on the real package.
 """
 import sys
 import types
@@ -98,10 +98,10 @@ class Signatures(unittest.TestCase):
         shape = {"experts": 8, "n": 256, "k": 256, "top_k": 2}
         ids = mock.MagicMock()
         fn = K._aiter_moe(self.b, shape, "fp8", "x", "lg", ids, "w", "w1", "w2", "s1", "s2")
-        self.assertEqual(ids.to.call_count, 1)  # pre-converted outside timed lambda
+        self.assertEqual(ids.to.call_count, 1)  # converted once, outside the timed lambda
         fn()
         fn()
-        self.assertEqual(ids.to.call_count, 1)  # zero extra cast kernels inside timed loop
+        self.assertEqual(ids.to.call_count, 1)  # no cast inside the timed loop
         K._aiter_moe(self.b, shape, "bf16", "x", "lg", mock.MagicMock(), "w", "w1", "w2", "s1", "s2")()
         K._aiter_moe(self.b, shape, "fp8", "x", "lg", mock.MagicMock(), "w", "w1", "w2", "s1", "s2",
                      quant_type="per_128x128")()
@@ -135,7 +135,7 @@ class Signatures(unittest.TestCase):
         aiter_mod.get_mla_metadata_v1 = lambda *a, **kw: meta_calls.append((len(a), kw.get("max_seqlen_qo")))
         try:
             fn = K._aiter_mla_fp8_fn(self.b, shape, 2, 1, 2048)
-            self.assertEqual(meta_calls, [(12, 1)])  # computed ONCE outside timed lambda
+            self.assertEqual(meta_calls, [(12, 1)])  # computed once, outside the timed lambda
             fn()
             fn()
             self.assertEqual(meta_calls, [(12, 1)])
@@ -157,7 +157,7 @@ class Signatures(unittest.TestCase):
         self.assertEqual(len(ws_inits), 1)
         self.assertEqual(rocm_fp8_paged_mqa_logits.calls, [(8192, 1, "NORMAL")])
         self.assertEqual(top_k_per_row_decode.calls, [(1, 2048)])
-        # Verify 1D seq_lens shape (batch,) passed to torch.full
+        # torch.full gets the 1-D seq_lens shape (batch,)
         full_shapes = [c.args[0] for c in self.b.torch.full.call_args_list]
         self.assertIn((2,), full_shapes)
 

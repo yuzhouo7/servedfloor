@@ -1,4 +1,4 @@
-"""Collector robustness (incremental records, fair time budget, one shuffle) and table / CLI behaviours: no torch needed."""
+"""Collector (incremental records, fair time budget, one shuffle) and table / CLI behaviours: no torch needed."""
 
 import contextlib
 import io
@@ -138,7 +138,7 @@ class Tables(unittest.TestCase):
         # an expert count the table never saw cannot be called measured
         c = core.moe_us(dev, fam, 6 * 6, core.expert_touch(384, 6, 6), 256, 6144, 384, 6)
         self.assertEqual(c[1], "nearest-shape")
-        # without experts / top_k the old behaviour (all rows) is kept
+        # without experts / top_k all rows are used
         self.assertEqual(core.moe_us(dev, fam, 6 * 8, core.expert_touch(256, 8, 6), 256, 6144)[1], "measured")
 
     def test_dsv41_spec_names_the_moe_family_and_target_draft_use_their_own_expert_counts(self):
@@ -150,7 +150,7 @@ class Tables(unittest.TestCase):
         m = core.Model("dsv41", "fp8_attention_mono")
         dev_ep1 = core.load_device("mi308x")
         fam = "moe_aiter_fp8"
-        # Populate only unsharded EP1 (E=384) rows: EP4 must NOT treat them as "measured"
+        # Only unsharded EP1 (E=384) rows: EP4 must not call them "measured"
         dev_ep1["moe_table"] = {
             fam: [[t, 6, 384, 2304, 5120, core.expert_touch(384, 6, t), 400.0 * t] for t in (1, 6, 24, 48, 96)]
         }
@@ -159,7 +159,7 @@ class Tables(unittest.TestCase):
         self.assertNotIn("measured", st_ep1["moe_ms_by_source"])
         self.assertIn("nearest-shape", st_ep1["moe_ms_by_source"])
 
-        # Populate true EP4 local-expert (E=96 target, E=32 draft) rows: EP4 matches as "measured"
+        # EP4 local-expert rows (E=96 target, E=32 draft): EP4 is "measured"
         dev_ep4 = core.load_device("mi308x")
         rows = []
         for e_loc, tk in ((96, 6), (32, 3)):
