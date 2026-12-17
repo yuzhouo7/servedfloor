@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-17
 
 Long-context prefill. Three switches, all off by default: without them every bound and estimate of 0.6.0 is unchanged (the prefill and validate snapshot holds; `decode --json` gains `kernel_est.attn_ops`, `kernel_est.moe_ops` and `kv_groups[].compute_family`, `check --json` the first two). The measured figures quoted below come from profiled runs of vLLM 0.34 on MI308X that are not bundled; they are what the switches were checked against, not inputs to them.
 
