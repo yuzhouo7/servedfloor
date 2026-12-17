@@ -77,7 +77,7 @@ On this node the torch profiler (Kineto, CUDA activities only) slowed graph repl
 Kernel durations are timed on the GPU. Whether they stay usable when the GPU sits idle most of the time (a lower clock would lengthen every kernel) was checked two ways:
 
 - **Inside a graph replay the stall is a few long pauses, not slow kernels.** More than 99% of graph kernels start back to back; 0.4% start after a pause of more than 1 ms. The first kernel after a pause runs 1.19–1.37× the median of the same kernel started back to back, the kernels after it are back within a few percent by the second or third, and the extra time is at most 0.7% of any class, against class changes of 13–47% ([`examples/case-study/idle_check.py`](../examples/case-study/idle_check.py) on the slices).
-- **The stock B1 classes are no higher than in a window that did not stall.** The bundled census was profiled at 97% of its unprofiled rate (earlier vLLM 0.33 build, another node): `moe` 11.01 against 11.05 ms, `gemm` 8.00 against 8.47 ms, `attention` 3.33 against 3.57 ms.
+- **The stock B1 classes are no higher than in a window that did not stall.** The bundled census was profiled at 97% of its unprofiled rate (earlier vLLM 0.33 build, another node): `moe` 11.01 against 11.05 ms, `gemm` 8.00 against 8.47 ms, `attention` 3.33 against 3.59 ms.
 
 A clock lowered evenly for the whole window would pass the first check; the second argues against it, across builds. Anything that contains waiting is not usable: collectives (they absorb cross-rank skew), the draft loop, host gaps and in-graph bubbles. `servedfloor diff` on the B1 trace slices:
 

@@ -37,7 +37,7 @@ No row is a prediction written before its measurement.
 - **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes, which is why these rows are not an independent test.
 - **DeepSeek-V4.1-Flash is farther** because its packed sparse attention has no measured table and is priced analytically. Pricing its EP4 experts from a table (0.6.0) brought the four cases from 1.57–2.38 to 1.33–1.88.
 - **A roofline alone misses a step by 3–8×** on MI308X. At GLM-5.3 B1 the bound is 4.0 ms against a 32.7 ms step.
-- **On the A30 the estimate is 5–10% above the engine** at decode. A dense model with 145 GEMMs, no MoE and no collectives is what the method handles best.
+- **On the A30 the engine measures 5–9% below the estimate** at decode (0.91–0.95). A dense model with 145 GEMMs, no MoE and no collectives is what the method handles best.
 - The figure is drawn by [`img/make_validation_svg.py`](img/make_validation_svg.py) from `validate --json`.
 
 ```text
@@ -156,6 +156,13 @@ decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median 
 
 Times are ms per verify step (decode) or per prompt (prefill). GLM-5.3 B1 appears twice: once as a client chunk gap (the case with a kernel census) and once as engine steps/s.
 
+## Pre-registered step estimates
+
+Two sets of step predictions were pushed with their pass lines before the measurement ([protocol](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/)). Neither is in the table above.
+
+- **A30, Qwen3-1.7B** (a model not measured before): 21 of 22 claims held. Decode at B16 came out 22% above the estimate against a 20% line ([results](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-a30/results/)).
+- **MI308X, Qwen3-4B, vLLM 0.34 ROCm** (nothing measured on that stack before): 16 of 19 held by the registered scorer, two of the B1 passes being artefacts of a scorer defect. Decode at B1 came out 24% below the estimate, because the engine switched GEMM kernels at small batch, and prefill at 2,048 tokens 15% below ([results](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-4b-mi308x/results/)).
+
 ## Reading the class table
 
 The total hides errors of both signs. Read the classes.
@@ -197,7 +204,7 @@ Cascade attention is off because the model reads every request's KV. With it on,
 - Anything between steps: scheduler, CPU, sampling outside the graph, host copies. A step is one verify round, not one token; use `yield` to convert.
 - Overlap between kernels or streams: kernels are summed.
 - Other software versions: a profile is one node and one stack, and each spec's kernel counts come from one trace.
-- Work split differently from the stack the spec describes. In GLM-5.3 the sparse-attention indexer is replicated: every rank scores every new token against every cached key. At long context that term dominates prefill (211.6 of the 262.4 s roofline for a cold 971,000-token prompt at TP8). A stack that splits the indexer's queries across ranks does an eighth of that work per rank, so its measured time can sit below this bound. Compare such a stack against a spec that describes it.
+- Work split differently from the stack the spec describes. In GLM-5.3 the sparse-attention indexer is replicated: every rank scores every new token against every cached key. At long context that term dominates prefill (211.6 of the 262.4 s roofline for a cold 971,000-token prompt at TP8). A stack that splits the indexer's queries across ranks does an eighth of that work per rank, so its measured time can sit below this bound. Price such a stack with `prefill --prefill-q-split`, which has each rank score ceil(chunk ÷ TP) of the chunk's queries, or with a spec that sets `prefill_q_split` ([model-spec.md](model-spec.md)).
 
 ## Per-model outputs
 
