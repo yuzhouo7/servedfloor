@@ -1,13 +1,13 @@
 # Validation against measured runs
 
-`servedfloor validate` runs the cases in [`examples/validation/`](../examples/validation/): sixteen measured steps and prefills, for which it prints the roofline bound and the kernel-level estimate next to the measured time, and nine closed-loop throughput benchmarks (40 cells), scored as described in [throughput.md](throughput.md#backtest). Each case is one JSON file ([format](validation-case.md)) holding a layout, optional measured routing, the measured step or time to first token, and for some cases measured kernel time per class. The measured numbers are copied from the runs; nothing in a case is fitted.
+`servedfloor validate` runs the cases in [`examples/validation/`](../examples/validation/). Sixteen are measured steps and prefills, printed with the roofline bound and the kernel-level estimate next to the measured time. Nine are closed-loop throughput benchmarks (40 cells), scored as described in [throughput.md](throughput.md#backtest). Each case is one JSON file ([format](validation-case.md)) holding a layout, optional measured routing, the measured step or time to first token, and for some cases measured kernel time per class. The measured numbers are copied from the runs; nothing in a case is fitted.
 
-Two inputs of the bundled `mi308x` profile are **not independent** of the cases:
+Two inputs of the bundled `mi308x` profile are not independent of the cases:
 
-- Its read bandwidth, 4,924 GB/s, is a marginal read rate fitted to 208 batch-8 decode steps of a MoE serving trace on this node type; the trace may be the run behind `dsv41-hot50k-b8-fp8attn`, so treat that row's roofline bound as not independent.
+- Its read bandwidth, 4,924 GB/s, is a marginal read rate fitted to 208 batch-8 decode steps of a MoE serving trace on this node type. The trace may be the run behind `dsv41-hot50k-b8-fp8attn`, so treat that row's roofline bound as not independent.
 - Its MoE, attention and BMM tables were measured at exactly the GLM-5.3 TP8 shapes on the same type of node. The GLM-5.3 decode rows are not an independent test.
 
-The A30 profile was also collected on the GPU that ran the Qwen3-4B cases.
+The A30 profile was collected on the GPU that ran the Qwen3-4B cases.
 
 ```bash
 servedfloor validate                    # all cases
@@ -34,8 +34,8 @@ The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs you
 No row is a prediction written before its measurement.
 
 - **The estimate is below every MI308X step.** What is left (1.08–2.05×) is time the model does not explain: per-kernel efficiency, graph gaps, scheduling. It is not an error bar.
-- **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes (see above: not independent).
-- **DeepSeek-V4.1-Flash is farther** because its packed sparse attention has no measured table and is priced analytically. Its EP4 experts are priced from a table since 0.6.0, which brought the four cases from 1.57–2.38 to 1.33–1.88.
+- **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes, which is why these rows are not an independent test.
+- **DeepSeek-V4.1-Flash is farther** because its packed sparse attention has no measured table and is priced analytically. Pricing its EP4 experts from a table (0.6.0) brought the four cases from 1.57–2.38 to 1.33–1.88.
 - **A roofline alone misses a step by 3–8×** on MI308X. At GLM-5.3 B1 the bound is 4.0 ms against a 32.7 ms step.
 - **On the A30 the estimate is 5–10% above the engine** at decode. A dense model with 145 GEMMs, no MoE and no collectives is what the method handles best.
 - The figure is drawn by [`img/make_validation_svg.py`](img/make_validation_svg.py) from `validate --json`.
@@ -162,8 +162,8 @@ The total hides errors of both signs. Read the classes.
 
 - **GEMM is below the estimate** (GLM-5.3 0.77, A30 0.84–0.85, flag `BELOW_ESTIMATE`). Cold-weight micro-benchmark GEMMs are slower than the same GEMMs in a warm graph.
 - **Small kernels are above it** (2.3–3.4×). Their count is declared in the spec, and larger batches add launches the spec does not know (A30: 295 at B1, 331 at B8, 367 at B16; `COUNT_DRIFT` from B8). At B16 the A30 attention also runs half the declared calls (36 against 72): the split-KV combine kernel is gone.
-- **GLM-5.3 B1**: attention 1.68, communication 1.47, MoE 1.62, draft pass 1.79. Within attention the MLA kernels are 1.11× their estimate and the indexer's logits and top-k 3.2× their table (71 against 22 µs a layer); before 0.3.0 a utilisation-only lookup doubled the six-row MLA call and hid that. GEMM launches match the trace (514 vs 514) from the fusion rules alone; the other counts were calibrated on the same trace, and two classes still miss (`COUNT_DRIFT`). Attention measures 265 calls against 219: the census books 46 index-metadata kernels a step (0.25 ms) as attention, and the model has no kernel for them. The draft passes measure 239 calls against 216.
-- **DeepSeek-V4.1-Flash 8K cases** use piecewise-graph bucket times, whose sum is 1.2–2.2× the full-graph step. Read them as direction only. `calls meas` is 0 because buckets have no counts. The `moe` row compares different things: its bucket holds the routed-expert GEMM kernels only, while the table it is priced from times the whole fused-MoE call; the sort, the two activation quantisations and the finalize step are in the bucket booked under `other`. At B8 the GEMM bucket (8.1 ms, rank mean) is also about the time the declared expert bytes take at the board's full 5,325 GB/s (8.4 ms), which no kernel reaches: the routing in these cases was recorded in another run and probably overstates the distinct experts of this one. So the `BELOW_ESTIMATE` flags at B4 and B8 do not show that the table is high, and these rows do not validate it either.
+- **GLM-5.3 B1**: attention 1.68, communication 1.47, MoE 1.62, draft pass 1.79. Within attention the MLA kernels are 1.11× their estimate and the indexer's logits and top-k 3.2× their table (71 against 22 µs a layer). GEMM launches match the trace (514 vs 514) from the fusion rules alone. The other counts were calibrated on the same trace, and two classes still miss (`COUNT_DRIFT`). Attention measures 265 calls against 219: the census books 46 index-metadata kernels a step (0.25 ms) as attention, and the model has no kernel for them. The draft passes measure 239 calls against 216.
+- **DeepSeek-V4.1-Flash 8K cases** use piecewise-graph bucket times, whose sum is 1.2–2.2× the full-graph step. Read them as direction only. `calls meas` is 0 because buckets have no counts. The `moe` row compares different things. Its bucket holds only the routed-expert GEMM kernels, while the table it is priced from times the whole fused-MoE call; the sort, the two activation quantisations and the finalize step are in the bucket booked under `other`. At B8 the GEMM bucket (8.1 ms, rank mean) is also about the time the declared expert bytes take at the board's full 5,325 GB/s (8.4 ms), which no kernel reaches. The routing in these cases was recorded in another run and probably overstates the distinct experts of this one. The `BELOW_ESTIMATE` flags at B4 and B8 therefore do not show that the table is high, and these rows do not validate it either.
 - **A30 attention** is 2.4× the estimate at B1 (split-KV launch cost) and 0.75–0.80 at B8/B16. The low side is untested: all requests share one prompt, so pages may come partly from cache.
 
 ## How each number was measured
@@ -197,7 +197,7 @@ Cascade attention is off because the model reads every request's KV. With it on,
 - Anything between steps: scheduler, CPU, sampling outside the graph, host copies. A step is one verify round, not one token; use `yield` to convert.
 - Overlap between kernels or streams: kernels are summed.
 - Other software versions: a profile is one node and one stack, and each spec's kernel counts come from one trace.
-- Work split differently from the stack the spec describes. In GLM-5.3 the sparse-attention indexer is replicated: every rank scores every new token against every cached key. At long context that term dominates prefill (211.6 of the 262.4 s roofline for a cold 971,000-token prompt at TP8). A stack that splits the indexer's queries across ranks does an eighth of that work per rank, so its measured time can sit below this bound without contradicting it; compare such a stack against a spec that describes it.
+- Work split differently from the stack the spec describes. In GLM-5.3 the sparse-attention indexer is replicated: every rank scores every new token against every cached key. At long context that term dominates prefill (211.6 of the 262.4 s roofline for a cold 971,000-token prompt at TP8). A stack that splits the indexer's queries across ranks does an eighth of that work per rank, so its measured time can sit below this bound. Compare such a stack against a spec that describes it.
 
 ## Per-model outputs
 

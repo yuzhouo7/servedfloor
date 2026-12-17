@@ -1,12 +1,10 @@
 # Case study: a 1M-token cold prefill on MI308X, and where servedfloor misses it
 
-**Result.** For a cold 980,662-token DeepSeek-V4.1-Flash prompt on MI308X (TP4/EP4, 8K chunks), servedfloor 0.6.0 estimated 139.0 s of prefill steps against 112.8 s measured. That looked close, but it was errors that cancelled. It priced every layer at every row, although the engine runs half of them on 128 rows (`--replay`). It under-priced the indexer's scoring and left out top-k and the prefix-gather kernels, whose cost grows with position. Correcting the first error alone halved the estimate to 56.6 s. With measured tables for scoring, top-k and the gathers (`--indexer-tables`), the estimate is 84.6 s. The per-position slope is 0.770 against a measured 0.818 ms per 1K positions (6% low), on a run that was not used to build anything. Most of what remains does not grow with position: about 210 ms per 8K step, which this page does not attribute. GLM-5.3 at 971K is still 25% under its measurement, and without a trace that gap cannot be split.
-
-This page records how the numbers moved and the parts the tool still misses.
+**Result.** For a cold 980,662-token DeepSeek-V4.1-Flash prompt on MI308X (TP4/EP4, 8K chunks), servedfloor 0.6.0 estimated 139.0 s of prefill steps against 112.8 s measured. That looked close because errors cancelled. It priced every layer at every row, although the engine runs half of them on 128 rows (`--replay`). It under-priced the indexer's scoring and left out top-k and the prefix-gather kernels, whose cost grows with position. Correcting the first error alone cut the estimate to 56.6 s. With measured tables for scoring, top-k and the gathers (`--indexer-tables`), the estimate is 84.6 s. The per-position slope is 0.770 against a measured 0.818 ms per 1K positions (6% low), on a run that was not used to build anything. Most of what remains does not grow with position: about 210 ms per 8K step, which this page does not attribute. GLM-5.3 at 971K is still 25% under its measurement, and without a trace that gap cannot be split.
 
 ## Setup
 
-- One node, 4 of 8 AMD Instinct MI308X, DeepSeek-V4.1-Flash, TP4/EP4, a locally patched vLLM 0.34 ROCm build with SWA bounded replay and a fused decode kernel, chunked prefill at 8,192 tokens, one cold 980,662-token request with nothing cached. What this page says about the engine's kernels holds for this build; another build may not run the same gathers.
+- One node, 4 of 8 AMD Instinct MI308X, DeepSeek-V4.1-Flash, TP4/EP4, a locally patched vLLM 0.34 ROCm build with SWA bounded replay and a fused decode kernel, chunked prefill at 8,192 tokens, one cold 980,662-token request with nothing cached. The kernel findings below hold for this build; another build may not run the same gathers.
 - **Scenario.** The estimates use `dsv41`'s default `fp8_attention`. The fused kernel these runs enabled is a decode path; prefill steps run the projections as separate GEMMs. With `--scenario fp8_attention_mono` the slope is the same and the intercept 298 instead of 331 ms.
 - **Profiled run.** Kineto traces of requests re-sent with 0, 262K, 524K, 786K and 946K tokens cached (each window holds that request's first two prefill steps), plus vLLM's per-step iteration log (`--enable-logging-iteration-details`). The layer counts of the gathers below come from this run.
 - **Held-out run.** Another cold 980,662-token run with two arms on one image: the indexer unsplit, and a build that splits each chunk's indexer queries across the 4 ranks (`--prefill-q-split`). It has only iteration logs, and `servedfloor steps LOG` reads them. Nothing on this page was fitted to it.
@@ -28,7 +26,7 @@ The traces and logs are not bundled [measured, not bundled].
 
 The split-query column always adds `--prefill-q-split`; the 0.6.0 release had no such switch and charged every rank every query. In that column the 5 full-context layers score 128 replayed rows ÷ 4 ranks = 32 queries, fewer than any measured point, so with the tables they keep their formula (the run reports them as `off-table`). Priced from the table without the split, the slope would be 0.305. `steps` sums the log's 121 prefill steps; `prefill` prices 120 chunks, so it gives 56.5 and 84.5 s for the two `--replay` rows.
 
-The 0.6.0 row fails in an instructive way. Its total is within 23% for the stock arm and within 3% for the split arm, yet its slope is 44% too high on one arm and 11% too low on the other. The total was right for the wrong reasons. Comparing only totals would have hidden this; the slope over position separates the costs that grow with the prefix from the costs that do not.
+The 0.6.0 row's total is within 23% on the unsplit arm and within 3% on the split arm, yet its slope is 44% too high on one and 11% too low on the other. Totals alone would have hidden this. The slope over position separates the costs that grow with the prefix from the costs that do not.
 
 ## Per kernel, at 946K
 
@@ -56,7 +54,7 @@ In this build the gathers re-read the request's cached prefix in every step, onc
 
 ## Lessons
 
-- **Check the slope, not just the total.** A long prefill's total time mixes a per-step constant with a per-position slope. Two arms that differ in one mechanism, here query splitting, show which parts of the estimate move: the split changed the measured slope by 0.49 and the estimated one by 0.49 ms per 1K positions, so the missing cost was not in the split.
+- **Check the slope, not just the total.** A long prefill's total mixes a per-step constant with a per-position slope. Two arms that differ in one mechanism, here query splitting, show which parts of the estimate move. The split changed both the measured and the estimated slope by 0.49 ms per 1K positions, so the missing cost was not in the split.
 - **Measure the missing kernels instead of fitting constants.** One constant fitted to the profiled run would have closed its gap and taught nothing about another run. The top-k and gather points were timed in isolation, and the result was checked against arms that never touched them.
 - **A per-step gather turns a cheap kernel into a long-context cost.** Each call is under 5 ms, but the calls run every step, once per layer, over the prefix. At 946K they take 117 ms per 8K step, more than top-k does.
 
