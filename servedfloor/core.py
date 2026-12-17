@@ -159,6 +159,8 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
         "note": info.get("note") or "Best measured cases from the measurement records (single-card stream read, GEMM by family and "
                                     "shape, collectives); not datasheet peaks.",
     }
+    if info.get("board_peak_tflops"):
+        out["board_peak_tflops"] = info["board_peak_tflops"]
     if info.get("configs"):
         out["configs"] = info["configs"]
     if info.get("graph_replay"):
@@ -1191,6 +1193,7 @@ def kv_bytes(model: Model, sec: str, ctx: int, tp: int, requests: int, rows: int
             if device is not None and f:
                 t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
         detail.append({"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": span,
+                       "compute_family": COMPUTE_FAMILY[g.get("attn_format", "bf16")] if f else None,
                        "readers": readers, "bytes": b, "flops": f, "score_bytes": int(g["layers"]) * sc})
         total += b
         flops += f
@@ -1237,11 +1240,27 @@ def _logits_roles(model: Model) -> set:
     return set(model.spec.get("logits_roles", ["lm_head"]))
 
 
-def _compute_s(model: Model, device: dict, sec: str, tokens: float, tp: int, ep: int,
-               logits_rows: float | None = None) -> tuple[float, float]:
-    peaks = device["gemm_peak_tflops"]
+def _matmul_work(model: Model, sec: str, tokens: float, tp: int, ep: int, logits_rows: float | None, *,
+                 decode: bool = False):
+    """Yield role, modeled compute family and useful FLOPs for one rank and pass."""
     split = set(model.spec["parallel"]["tp_split"])
-    flops = t = 0.0
+    # Absorbed MLA: two BF16 BMMs replace a single FP8 kv_b_proj. Only transfer work when the
+    # declared replacement covers the exact per-rank shape. An incomplete scenario retains the role format.
+    replacements = defaultdict(lambda: defaultdict(float))
+    if decode and model.spec.get("bmm_ops"):
+        ops = [op for op in _bmm_ops(model, sec, tp) if op["replaces"]]
+        for group in model.groups:
+            if group["sec"] != sec or group["is_scale"] or len(group["shape"]) != 2 or group["role"] == "expert":
+                continue
+            matched = [op for op in ops if re.search(op["replaces"], group["template"])]
+            if not matched:
+                continue
+            role = group["role"]
+            original = _elems(group["shape"], group["factor"]) * group["n"] / (tp if role in split else 1)
+            sizes = [op["b"] * op["n"] * op["k"] * op["calls"] for op in matched]
+            if sum(sizes) == original and all(op["dtype"] in COMPUTE_FAMILY for op in matched):
+                for op, size in zip(matched, sizes):
+                    replacements[role][COMPUTE_FAMILY[op["dtype"]]] += size
     for role, fmt in model.spec.get("compute_format", {}).items():
         el = model.matmul_elems(role, sec)
         if not el:
@@ -1252,9 +1271,20 @@ def _compute_s(model: Model, device: dict, sec: str, tokens: float, tp: int, ep:
         elif role in split:
             el /= tp
         rows = logits_rows if (logits_rows is not None and role in _logits_roles(model)) else tokens
-        f = 2.0 * rows * el
+        for family, size in replacements.get(role, {}).items():
+            el -= size
+            yield role, family, 2.0 * rows * size
+        if el:
+            yield role, COMPUTE_FAMILY[fmt], 2.0 * rows * el
+
+
+def _compute_s(model: Model, device: dict, sec: str, tokens: float, tp: int, ep: int,
+               logits_rows: float | None = None, *, decode: bool = False) -> tuple[float, float]:
+    peaks = device["gemm_peak_tflops"]
+    flops = t = 0.0
+    for _, family, f in _matmul_work(model, sec, tokens, tp, ep, logits_rows, decode=decode):
         flops += f
-        t += f / (peaks[COMPUTE_FAMILY[fmt]]["tflops"] * 1e12)
+        t += f / (peaks[family]["tflops"] * 1e12)
     return flops, t
 
 
@@ -2284,7 +2314,60 @@ def _print_validate(res: dict) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ kernel tag
-def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str = "bf16",
+def _board_reference(device: dict) -> tuple[dict, str | None]:
+    """Display only. Keep arithmetic upper limits out of the measured device and cost model."""
+    if "board_peak_tflops" in device:
+        board = device["board_peak_tflops"]
+        references = {fmt: rate for fmt, rate in board.items()
+                      if type(rate) in (int, float) and math.isfinite(rate) and rate > 0} if isinstance(board, dict) else {}
+        return references, "device profile" if references else None
+    if device.get("device") == "AMD Instinct MI308X" and device.get("cu") == 80:
+        # Clock assumption from docs/bundled-data.md, dense operations/CU/cycle from the AMD table in docs/diagnose.md.
+        return {"fp8": 80 * 1420 * 4096 / 1e6, "bf16": 80 * 1420 * 2048 / 1e6}, "CDNA 3 dense estimate, 80 CU at 1420 MHz"
+    return {}, None
+
+
+def _weighted_peak(work: dict, rates: dict) -> float | None:
+    """Harmonic mean weighted by FLOPs. Every active format must have a reference."""
+    if not work or not isinstance(rates, dict):
+        return None
+    for family, flops in work.items():
+        if not math.isfinite(flops) or flops <= 0:
+            return None
+        value = rates.get(family)
+        if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+            return None
+    return sum(work.values()) / sum(f / rates[k] for k, f in work.items())
+
+
+def _compute_metrics(work: dict, ms: float, measured: dict, board: dict, reason: str | None = None) -> dict:
+    """Per rank. Expert routing changes modeled reads independently of useful top-k FLOPs."""
+    total = sum(work.values())
+    peak = _weighted_peak(work, measured)
+    theoretical = _weighted_peak(work, board)
+    rate = None
+    if not work:
+        reason = "no_modeled_flops"
+    elif not reason:
+        if not math.isfinite(ms) or ms <= 0:
+            reason = "missing_duration"
+        elif peak is None:
+            reason = "missing_compute_reference"
+        elif theoretical is not None and total / (ms * 1e9) > theoretical:
+            reason = "above_theoretical_peak"
+        else:
+            rate = total / (ms * 1e9)
+    return {
+        "flops_per_rank": total if work else None, "flops_by_format": work,
+        "useful_tflops": rate, "measured_peak_tflops": peak, "board_peak_tflops": theoretical,
+        "pct_of_measured_peak": 100 * rate / peak if rate is not None else None,
+        "pct_of_board_peak": 100 * rate / theoretical if rate is not None and theoretical else None,
+        "above_measured_reference": rate > peak if rate is not None else None,
+        "withheld_reason": reason,
+    }
+
+
+def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str | None = None,
                latency_pct: float = 10.0) -> dict:
     """Binding tag for one kernel: share of the measured stream-read and GEMM ceilings it reached.
 
@@ -2292,27 +2375,43 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str = 
     device's minimum kernel time: the kernel is too small or too serial to load the machine, so bandwidth or FLOP
     work will not move it; launch count, fusion or occupancy will.
     """
-    s = us * 1e-6
+    for key, value in (("us", us), ("bytes", nbytes), ("flops", flops)):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (key == "us" and value == 0):
+            raise ServedfloorError(f"invalid {key}: {value!r}")
+    if fmt is not None and not isinstance(fmt, str):
+        raise ServedfloorError(f"unknown compute format {fmt!r}")
     fam = COMPUTE_FAMILY.get(fmt, fmt)
     have = sorted(device["gemm_peak_tflops"])
-    if fam not in COMPUTE_FAMILY.values() and fam not in have:
+    if fam is not None and fam not in COMPUTE_FAMILY.values() and fam not in have:
         raise ServedfloorError(f"unknown compute format {fmt!r}; use one of {sorted(COMPUTE_FAMILY)} or a peak family "
                                f"in the device ({have})")
-    if fam not in have:
+    if fam is not None and fam not in have:
         raise ServedfloorError(f"device {device.get('name')} has no measured {fam} peak (has: {', '.join(have)})")
-    peak = device["gemm_peak_tflops"][fam]["tflops"]
-    gbps = nbytes / s / 1e9 if s else 0.0
-    tflops = flops / s / 1e12 if s else 0.0
+
+    # A FLOP count and time suffice for throughput. A reference comparison also needs an explicit format.
+    board, source = _board_reference(device)
+    measured = {k: v["tflops"] for k, v in device["gemm_peak_tflops"].items()}
+    metrics = _compute_metrics({fam: flops} if flops and fam else {}, us / 1e3, measured, board)
+    if flops and fam is None:
+        metrics.update(flops_per_rank=flops, useful_tflops=flops / (us * 1e6), withheld_reason="missing_dtype")
+    gbps = nbytes / (us * 1e3)
     mem_pct = 100 * gbps / device["hbm_read_gbps"]
-    comp_pct = 100 * tflops / peak
-    roofline_us = max(nbytes / (device["hbm_read_gbps"] * 1e9), flops / (peak * 1e12)) * 1e6
-    tau = device.get("kernel_min_us") or 0.0
-    if max(mem_pct, comp_pct) < latency_pct or (tau and roofline_us < 2 * tau):
-        tag = "latency"
+    comp_pct = metrics["pct_of_measured_peak"] if flops else 0.0
+    if flops and comp_pct is None:
+        tag, roofline_us = "unknown", None
     else:
-        tag = "memory" if mem_pct >= comp_pct else "compute"
-    return {"gbps": gbps, "tflops": tflops, "mem_pct": mem_pct, "compute_pct": comp_pct, "tag": tag,
-            "roofline_us": roofline_us, "roofline_gap": us / roofline_us if roofline_us else None}
+        compute_us = flops / (metrics["measured_peak_tflops"] * 1e6) if flops else 0.0
+        roofline_us = max(nbytes / (device["hbm_read_gbps"] * 1e3), compute_us)
+        tau = device.get("kernel_min_us") or 0.0
+        if max(mem_pct, comp_pct or 0.0) < latency_pct or (tau and roofline_us < 2 * tau):
+            tag = "latency"
+        else:
+            tag = "memory" if mem_pct >= (comp_pct or 0.0) else "compute"
+    return {"gbps": gbps, "tflops": flops / (us * 1e6),
+            "mem_pct": mem_pct, "compute_pct": comp_pct, "tag": tag,
+            "roofline_us": roofline_us, "roofline_gap": us / roofline_us if roofline_us else None,
+            "compute_family": fam, "board_peak_source": source if metrics["board_peak_tflops"] else None,
+            **metrics}
 
 
 # --------------------------------------------------------------------------------------------------------- CLI
@@ -2783,15 +2882,18 @@ def _run(a: argparse.Namespace) -> int:
         _need_file(a.inp, "kernel records")
         for r in _read_jsonl(a.inp, "kernel records file"):
             try:
-                t = kernel_tag(dev, r["us"], r.get("bytes", 0), r.get("flops", 0), r.get("dtype", "bf16"))
+                t = kernel_tag(dev, r["us"], r.get("bytes", 0), r.get("flops", 0), r.get("dtype"))
             except KeyError as e:
                 print(json.dumps({"kernel": r.get("kernel"), "error": f"missing field {e}"}))
                 continue
             except ServedfloorError as e:
                 print(json.dumps({"kernel": r.get("kernel"), "error": str(e)}))
                 continue
-            print(json.dumps({"kernel": r.get("kernel")} | {k: round(v, 2) if isinstance(v, float) else v
-                                                           for k, v in t.items()}))
+            # Keep legacy rounding. Preserve sub-0.01 rates and reference precision in the new fields.
+            for key in ("gbps", "tflops", "mem_pct", "compute_pct", "roofline_us", "roofline_gap"):
+                if t[key] is not None:
+                    t[key] = round(t[key], 2)
+            print(json.dumps({"kernel": r.get("kernel")} | t))
     elif a.cmd == "diagnose":
         from . import diagnose as diag_mod
         dev = load_device(a.device) if a.device else None

@@ -344,6 +344,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
             "target_graph_ms": sum(x["dur"] for x in target_ks) / 1e3,
             "draft_graph_ms": draft_us / 1e3,
             "draft_calls": draft_calls,
+            "draft_graphs": len(draft_gs),
             "eager_glue_ms": sum(x["dur"] for x in glue_ks) / 1e3,
             "in_graph_bubble_ms": in_graph_bubble_us / 1e3,
             "host_gap_ms": host_gap_us / 1e3,
@@ -491,6 +492,26 @@ def _class_bytes_per_rank(model: core.Model, res: dict) -> dict[str, float]:
         else:
             out["other"] += float(nbytes)
     return dict(out)
+
+
+def _class_work(model: core.Model, res: dict) -> dict[str, dict[str, float]]:
+    """Partition decode_step's useful work by trace class and model compute family."""
+    work = defaultdict(lambda: defaultdict(float))
+    moe = {"expert", *model.spec.get("kernels", {}).get("moe_includes", [])}
+    classes = model.spec.get("gemm_class", {})
+    for i, tokens in enumerate(res["pass_tokens"]):
+        section = "draft" if i else "target"
+        for role, family, flops in core._matmul_work(model, section, tokens, res["tp"], res["ep"], res["logits_rows"][i], decode=True):
+            cls = "draft" if i else "moe" if role in moe else classes.get(role, "gemm")
+            work[cls][family] += flops
+    for group in res["kv_groups"]:
+        if group["flops"]:
+            cls = "draft" if group["section"] == "draft" else "attention"
+            work[cls][group["compute_family"]] += group["flops"]
+    for formats in list(work.values()):
+        for family, flops in formats.items():
+            work["step"][family] += flops
+    return {key: dict(values) for key, values in work.items()}
 
 
 def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, ep: int, batch: int, rows: int) -> dict[str, float]:
@@ -668,6 +689,9 @@ def diagnose_traces(
                                  touch=expert_touch, rank_touch=rank_touch)
         k_est = core.kernel_estimate(model, device, d_res, tp=tp, ep=ep, batch=batch, rows=rows)
         cls_bytes = _class_bytes_per_rank(model, d_res)
+        work = _class_work(model, d_res)
+        measured = {k: v["tflops"] for k, v in device["gemm_peak_tflops"].items()}
+        board, board_source = core._board_reference(device)
         cls_roof = _class_roofline_ms(model, device, d_res, tp=tp, ep=ep, batch=batch, rows=rows)
         cls_est = {k: v["ms"] for k, v in k_est["classes"].items()}
         # A faster kernel does not tell us how many experts the router selected.
@@ -681,6 +705,7 @@ def diagnose_traces(
         achieved_step_gbps = round(tot_bytes / (deskewed_step_ms * 1e6), 1) if step_ok else None
         model_ref = {
             "model": model.spec["name"],
+            "gemm_peak_tflops": measured, "board_peak_tflops": board, "board_peak_source": board_source,
             "scenario": model.scenario,
             "device": device["name"],
             "layout": f"TP{tp}/EP{ep}",
@@ -729,6 +754,34 @@ def diagnose_traces(
             "above_roofline_ms": round(dm - r_ms, 3) if r_ms is not None else None,
             "above_kernel_est_ms": round(dm - e_ms, 3) if e_ms is not None else None,
         })
+
+    step_compute = None
+    if model_ref is not None:
+        # An eager trace blends draft work into its target classes. A partial final graph can also miss passes.
+        passes = len(d_res["draft_rows"])
+        eager_draft = passes and any(r["mode"] != "graph" for r in usable)
+        draft_mismatch = any(st["draft_graphs"] != passes for r in usable for st in r["steps"][:n_steps])
+        covered = set()
+        for c in class_rows:
+            key = c["class"]
+            reason = None
+            if eager_draft:
+                reason = "unseparated_draft"
+            elif key == "draft" and profiler_dominated:
+                reason = "profiler_dominated"
+            elif key == "draft" and draft_mismatch:
+                reason = "draft_pass_mismatch"
+            elif not c["calls"]:
+                reason = "missing_kernels"
+            c["compute"] = core._compute_metrics(work.get(key, {}), c["deskewed_ms"], measured, board, reason)
+            if c["compute"]["useful_tflops"] is not None:
+                covered.add(key)
+        step_reason = None
+        if profiler_dominated:
+            step_reason = "profiler_dominated"
+        elif draft_mismatch or set(work) - {"step"} - covered:
+            step_reason = "incomplete_classes"
+        step_compute = core._compute_metrics(work.get("step", {}), deskewed_step_ms, measured, board, step_reason)
 
     # Ranked Top-N kernel families by ms above hardware roofline & kernel launch floor.
     cls_tgt_tot_ms: dict[str, float] = defaultdict(float)
@@ -838,6 +891,7 @@ def diagnose_traces(
         "prefill_chunks_dropped": prefill_dropped,
         "contaminated_steps_dropped": contaminated_dropped,
         "step_summary": {
+            "compute": step_compute,
             "waiting_share": waiting_share,
             "profiler_dominated": profiler_dominated,
             "raw_span_min_rank_ms": round(raw_span_min, 3),
@@ -1019,6 +1073,31 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
         print(f"  {k['status']:<10} {k['class']:<9} {k['base_ms']:>7.2f} {k['cand_ms']:>7.2f} {k['delta_ms']:>+8.2f}  {k['kernel'][:56]}")
 
 
+def _print_compute(report: dict) -> None:
+    ref = report["model_reference"]
+    rates = ref["gemm_peak_tflops"]
+    board = ref.get("board_peak_tflops") or {}
+
+    def value(x):
+        return "-" if x is None else f"{x:.2f}"
+
+    print("\nEstimated useful TFLOP/s per rank (model FLOPs / de-skewed time, including class auxiliaries)")
+    print("  model precision | measured GEMM / theoretical dense TFLOP/s: " +
+          ", ".join(f"{fmt} {value(rate)} / {value(board.get(fmt))}" for fmt, rate in sorted(rates.items())))
+    if ref.get("board_peak_source"):
+        print(f"  theory source: {ref['board_peak_source']}")
+    print(f"  {'class':<10} {'format':<10} {'useful':>8} {'GEMM ref':>9} {'% ref':>7} {'theory':>9} {'% theory':>9}")
+    rows = [(c["class"], c["compute"]) for c in report["classes"]]
+    rows.append(("step", report["step_summary"]["compute"]))
+    for name, metrics in rows:
+        formats = "+".join(sorted(metrics["flops_by_format"])) or "-"
+        fields = ("useful_tflops", "measured_peak_tflops", "pct_of_measured_peak", "board_peak_tflops", "pct_of_board_peak")
+        values = " ".join(f"{value(metrics[k]):>{w}}" for k, w in zip(fields, (8, 9, 7, 9, 9)))
+        status = "above measured reference" if metrics["above_measured_reference"] else metrics["withheld_reason"]
+        print(f"  {name:<10} {formats:<10} {values}  {status or ''}".rstrip())
+    print("  Mixed references use modeled time at each format's peak. These ratios are independent of HBM estimates.")
+
+
 def print_report(report: dict, top_n: int = 15) -> None:
     """Print a concise ranked bottleneck report to stdout."""
     ss = report["step_summary"]
@@ -1039,13 +1118,13 @@ def print_report(report: dict, top_n: int = 15) -> None:
             print(f"  gap {ref['roofline_gap']}x ({ref['roofline_eff_pct']:.1f}% roof{extra}) | "
                   f"meas/model {ref['measured_to_model']}x | estimated read {ref['achieved_step_gbps']:.0f} GB/s")
         elif ref.get("below_model_floor"):
-            print("  step below model floor, step ratios withheld")
+            print("  step below model floor, roofline ratios withheld")
         print("  Roof percentages and read rates use model work and bytes. Hardware counters are separate.")
         if ref.get("moe_routing") == "uniform":
             print("  MoE assumes uniform routing. Use --rank-touch or --expert-touch for measured routing.")
         mismatches = [c["class"] for c in report["classes"] if c.get("below_model_floor")]
         if mismatches:
-            print(f"  below model floor: {', '.join(mismatches)}. Step ratios withheld. Check shapes, routing and classification.")
+            print(f"  below model floor: {', '.join(mismatches)}. Roofline ratios withheld. Check shapes, routing and classification.")
     else:
         print(f"  de-skewed step {ss['deskewed_step_ms']:.2f} ms (kernels {ss['deskewed_kernel_ms']:.2f} ms + "
               f"min_rank host gap {ss['min_rank_host_gap_ms']:.2f} ms + in-graph bubble {ss['in_graph_bubble_ms']:.2f} ms)")
@@ -1069,6 +1148,9 @@ def print_report(report: dict, top_n: int = 15) -> None:
         ae = "-" if c["above_kernel_est_ms"] is None else f"{c['above_kernel_est_ms']:+.2f}"
         print(f"  {c['class']:<10} {c['calls']:>6.0f} {c['deskewed_ms']:>8.2f} {c['skew_ms']:>6.2f} "
               f"{rf:>7} {ef:>6} {gb:>7} {ke:>9} {ar:>7} {ae:>7}")
+
+    if ss.get("compute"):
+        _print_compute(report)
 
     gw = report.get("gap_waterfall")
     if gw:
