@@ -57,7 +57,7 @@ Output: achieved GB/s and TFLOP/s, their share of the device's measured read ban
 
 Use `servedfloor kernel --device mi308x --in examples/kernels.jsonl` to compare individual kernels with [the same two references as diagnose](diagnose.md#useful-tflops-per-rank). For positive FLOPs, `useful_tflops` is the supplied work divided by time. With explicit `dtype`, `measured_peak_tflops` and `pct_of_measured_peak` use the matching GEMM measurement, and `board_peak_tflops`, `pct_of_board_peak` and `board_peak_source` describe the optional dense theoretical reference. A rate above the measurement sets `above_measured_reference` and can exceed 100% of that reference. A rate above the theoretical limit is withheld with `above_theoretical_peak`: `useful_tflops`, `compute_pct` and the roofline fields are null, the tag is `unknown`, and `tflops` still gives the raw FLOPs ÷ time.
 
-A record with no FLOPs keeps `compute_pct` 0 and its memory or latency tag. Without `dtype`, a positive FLOP count still gives a rate, while precision-specific comparisons and the compute-dependent roofline remain null. The tag is `unknown` in that case and when the theoretical limit is exceeded. Memory-only records retain the bandwidth and latency tests. Invalid durations or negative work produce a per-line error.
+A record with no FLOPs keeps `compute_pct` 0, its bandwidth and latency tests, and its memory or latency tag. Without `dtype`, a positive FLOP count still gives a rate, but the precision-specific comparisons and the compute-dependent roofline are null and the tag is `unknown`. Invalid durations or negative work produce a per-line error.
 
 ## Many cases at once (`servedfloor validate`)
 

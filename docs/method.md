@@ -7,7 +7,7 @@ Per GPU rank, for one decode step, prefill chunk or mixed chunked-prefill step:
 - **Roofline bound**: max(bytes ÷ read bandwidth, FLOPs ÷ GEMM peak). Bytes are the weights the step touches, taken from the safetensors headers and re-priced in the served format, split under TP/EP, plus KV and index rows, for the target pass and every draft pass. It is a lower bound only if its inputs are ceilings: the read bandwidth and peak are not exceeded by any kernel, and the bytes are not overstated (uniform routing overstates expert bytes). `--board` uses the nominal board bandwidth for a strict bound.
 - **Kernel-level estimate**: sum over kernels of max(bytes ÷ read bandwidth, FLOPs ÷ family peak, measured time for that family and shape, or the minimum kernel duration), plus measured all-reduce time and the declared host, activation and sampling floors. It is not a bound: cold micro-benchmark GEMMs can be slower than the same GEMMs in a warm graph.
 
-Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither number predicts tokens per second on its own; [throughput.md](throughput.md) calibrates them into one.
+Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither predicts tokens per second; [throughput.md](throughput.md) calibrates the estimate into one.
 
 The bound grows with batch; the estimate adds the fixed per-kernel cost that dominates decode when a step is a thousand-plus small kernels.
 
@@ -96,7 +96,7 @@ regime cliffs detected in moe_table (5 transitions — check FMoE CSV / quant_ty
 
 - Within a measured shape, decode sizes are accurate: median error 0.5–2.5% at M ≤ 128.
 - Borrowing from another shape has median errors of 6–22% and p90 errors of 54–132%. It cannot see kernel-selection cliffs: one block-scale shape takes 111 µs at M ≤ 8 and 27 µs at M = 16, and borrowing from it overpredicts others by up to 6×. Measure the shapes you serve.
-- Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8. Keeping a fixed per-call time (0.3.0) brought the BF16 median from 29% to 8%; the p90 is kernel-selection cliffs, which no fit sees.
+- Extrapolation is the least reliable: p90 163–174% for BF16 and hipBLASLt FP8. Keeping a fixed per-call time brought the BF16 median from 29% to 8%; the p90 is kernel-selection cliffs, which no fit sees.
 - MoE and attention tables are small (8–20 points per shape), so their numbers are rough: FP8 MoE 4%, MLA attention 4%, indexer 19% median within range, 3–45% when extrapolated. The fixed per-call time took MLA extrapolation from 70% to 3%; the indexer's in-range error rose from 11% to 19% while its extrapolation fell from 32% to 19%. On the MLA table t0 is set by its cap (0.92× the fastest point), a constant chosen on these same tables: with the cap anywhere from 0.80 to 0.98 MLA extrapolation is 2–10%, so the gain does not depend on it, but the 3% does.
 - A **regime cliff** is a jump in utilisation of more than 1.5× between adjacent points, usually a kernel-configuration switch. The lookup holds the conservative side and warns.
 
@@ -124,7 +124,7 @@ A decode step is one verify round: the target pass over `--rows` rows per reques
 - The bundled `mi308x` has MoE tables at the GLM-5.3 TP8 and DeepSeek-V4.1-Flash EP4 shapes (target and draft experts) and attention tables only at GLM-5.3 TP8 shapes. The GLM-5.3 table reaches 16,384 tokens per call, so an 8K chunk is priced from it with or without decode rows in the same step; the DeepSeek-V4.1-Flash tables reach 8,192 tokens on one rank's experts, which is a 32K-token step at EP4 with uniform routing. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
 - Collectives: measured engine all-reduce up to 4× the largest measured size, the RCCL table beyond (it can jump at that boundary).
 - A profile is one node and one software stack. Re-measure after a driver, ROCm/CUDA or kernel-library change.
-- Never use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations, and unprofiled totals.
+- Do not use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations and unprofiled totals.
 
 ## Network use
 

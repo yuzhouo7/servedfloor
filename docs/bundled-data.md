@@ -20,7 +20,7 @@ gfx942, 80 CU, max 1.42 GHz; torch 2.13.0+rocm10.0.0, AITER 0.1.30.dev. Measured
 - **Minimum kernel duration** 2.323 µs (device side, in a graph).
 - **All-reduce per call**: vLLM's AITER custom all-reduce in a graph (TP8 74 KB ≈ 9.4 µs; TP4 61–492 KB ≈ 6.8–11.4 µs), and eager RCCL by size.
 
-Archived reference records, **not** used by the profile:
+Archived reference records, not used by the profile:
 
 | File | What | Why not used |
 |---|---|---|
@@ -35,7 +35,7 @@ Archived reference records, **not** used by the profile:
 
 sm80, in a shared VM; records in [`examples/records-a30/`](../examples/records-a30/). Stream read 875 GB/s (board 933), best BF16 GEMM 119 TFLOP/s (datasheet 165), minimum kernel duration 1.18 µs, BF16 GEMMs from M = 1 to 16,384 on generic and Ergo-at-TP8 shapes. No FP8 (sm80), no collectives (one GPU).
 
-**What measuring buys over datasheet constants.** Tools without measured data for a GPU often fall back to datasheet constants; NVIDIA AIConfigurator, for example, does for GPUs it has no silicon data for. As an illustration, not a test of any tool, we applied one such rule, latency = max(2mnk ÷ 165 TFLOP/s, 2(mn + mk + nk) ÷ (0.8 × 933 GB/s)) + 3 µs, to the 221 BF16 GEMM points of `a30`. It is a median 10% too fast at M ≤ 64 and 34% too fast above (26–47% by M; individual points up to 62%).
+**What measuring buys over datasheet constants.** Tools without measured data for a GPU often fall back to datasheet constants; NVIDIA AIConfigurator does for GPUs it has no silicon data for. As an illustration, not a test of any tool, we applied one such rule, latency = max(2mnk ÷ 165 TFLOP/s, 2(mn + mk + nk) ÷ (0.8 × 933 GB/s)) + 3 µs, to the 221 BF16 GEMM points of `a30`. It is a median 10% too fast at M ≤ 64 and 34% too fast above (26–47% by M; individual points up to 62%).
 
 ### `example-synthetic`
 
