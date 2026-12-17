@@ -36,7 +36,7 @@ The rest of this page is the measurement record, including where the tool was wr
 
 Most of what a trace books as `comm` is a rank waiting inside a collective for the slowest rank. `diagnose` separates wire all-reduce from that skew, but on the traces of this case study even the separated figure is unusable ([the profiler lesson](#the-profiler-lesson)).
 
-**Bandwidth, and bytes per token.** The roofline bound is far below the measured step at B1: 4.0 ms against 33.84 ms in the bundled census (8.50×, at the fitted 4,924 GB/s read; 5.4× at the 3,124 GB/s stream micro-benchmark), and 4.61 ms against 34.11 ms in this case study's stock B1 case (7.40×). A step that far above its byte bound is not waiting for memory.
+**Bandwidth, and bytes per token.** The roofline bound is far below the measured step at B1: 4.0 ms against 33.84 ms in the bundled census (8.50×, at the fitted 4,924 GB/s read; 5.4× at the 3,124 GB/s stream micro-benchmark, 9.2× at the 5,325 GB/s board figure), and 4.61 ms against 34.11 ms in this case study's stock B1 case (7.40×). A step that far above its byte bound is not waiting for memory.
 
 Batch says the same. On the stock stack, eight concurrent requests take a 48.53 ms step against 34.11 ms for one, so most of the B1 step is a cost paid once per step, not per request. The bundled unprofiled step-rate cases for the earlier vLLM 0.33 stock path have the same shape (32.7, 38.6 and 51.1 ms at B1, B4, B8; `servedfloor validate`).
 
