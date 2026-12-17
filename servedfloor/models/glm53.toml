@@ -182,6 +182,7 @@ per = "row"
 name = "indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
 prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]  # the request's whole indexer K, gathered again every prefill step (GLM-5.3: one call per index layer seen in a trace; its length is assumed)
 topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
@@ -217,6 +218,7 @@ per = "row"
 name = "mtp-indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
 prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]  # the request's whole indexer K, gathered again every prefill step (GLM-5.3: one call per index layer seen in a trace; its length is assumed)
 topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
@@ -260,6 +262,7 @@ per = "row"
 name = "indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
 prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]  # the request's whole indexer K, gathered again every prefill step (GLM-5.3: one call per index layer seen in a trace; its length is assumed)
 topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it
@@ -295,6 +298,7 @@ per = "row"
 name = "mtp-indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"  # prefill scoring: measured prefill_indexer_table of the device
 prefill_topk_family = "top_k_per_row_prefill"  # prefill top-k: measured prefill_topk_table
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]  # the request's whole indexer K, gathered again every prefill step (GLM-5.3: one call per index layer seen in a trace; its length is assumed)
 topk = 2048  # keys each query keeps
 logits_bytes = 4  # fp32 scores, written by the logits kernel and read by top-k (vLLM)
 logits_budget_mb = 512  # MiB, VLLM_SPARSE_INDEXER_MAX_LOGITS_MB default: query-axis split above it

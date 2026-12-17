@@ -89,15 +89,19 @@ class IndexerTables(unittest.TestCase):
         self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 64, 131072, 32, 128, True))
         self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 1024, 4096, 32, 128, True))
         self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 1024, 131072, 64, 128, True))
-        self.assertAlmostEqual(core.prefill_topk_us(DEV, "top_k_per_row_prefill", 1024, 32768, 16400.4, 2048), 249.75)
-        self.assertIsNone(core.prefill_topk_us(DEV, "top_k_per_row_prefill", 1024, 32768, 16400.4, 512))
+        self.assertAlmostEqual(core.prefill_topk_us(DEV, "top_k_per_row_prefill", 1024, 32768, 32256.5, 2048), 323.52)
+        self.assertAlmostEqual(core.prefill_topk_us(DEV, "top_k_per_row_prefill", 1024, 32768, 32256.5, 512), 199.17)
+        self.assertIsNone(core.prefill_topk_us(DEV, "top_k_per_row_prefill", 1024, 32768, 32256.5, 1024))
 
     def test_more_rows_than_measured_scale_only_where_the_budget_splits_both_into_calls(self):
         t2048 = core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 2048, 491520, 32, 128, True, 512, 4)
         t8192 = core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 8192, 491520, 32, 128, True, 512, 4)
         self.assertAlmostEqual(t8192, 4 * t2048, places=6)
-        # 8192 x 8192 fp32 scores fit the 512 MiB budget in one call: not a loop of measured calls, so no table
-        self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 8192, 8192, 32, 128, True, 512, 4))
+        # 8192 rows are measured up to 131K keys; past that, the 2048-row points scale (4096 stop at 131K too)
+        self.assertAlmostEqual(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 8192, 8192, 32, 128, True, 512, 4),
+                               1566.26)
+        # 16384 x 8192 fp32 scores fit the 512 MiB budget in one call: not a loop of measured calls, so no table
+        self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 16384, 8192, 32, 128, True, 512, 4))
         self.assertIsNone(core.prefill_indexer_us(DEV, "flydsl_fp8_mqa_logits", 8192, 491520, 32, 128, True))
 
     def test_records_build_both_tables_and_repeats_take_their_median(self):
@@ -113,15 +117,62 @@ class IndexerTables(unittest.TestCase):
         dsv = sf.Model("dsv41", "fp8_attention_mono")
         self.assertNotIn("indexer_ms_by_source", _run(dsv, new=16384))
         on = _run(dsv, new=980655, replay=True, indexer_tables=True)
-        self.assertGreater(on["indexer_ms_by_source"]["measured"], 10 * on["indexer_ms_by_source"]["analytical"])
+        src = on["indexer_ms_by_source"]
+        self.assertGreater(src["measured"], 100 * sum(v for k, v in src.items() if k != "measured"))
+        # past the most keys measured (983,040) the tables stop, and the run says how much fell outside them
+        past = _run(sf.Model("glm53"), tp=8, ep=1, new=8192, cached=983040, indexer_tables=True)
+        self.assertGreater(past["indexer_ms_by_source"]["off-table"], 0)
         # A profiled 983K run spent about 561 ms more in the scoring kernel on an 8192 step at 946K than at 0;
         # the tables give the 3 half-context layers at every row and the 5 replayed layers at 128 rows.
-        res = sf.prefill_step(dsv, DEV, tp=4, ep=4, chunk=8192, cached=946 * 1024)
+        res = sf.prefill_step(dsv, DEV, tp=4, ep=4, chunk=8192, cached=946176)
         st = sf.kernel_estimate(dsv, DEV, res, tp=4, ep=4, batch=0, rows=1, tables=False, moe_measured_only=True,
                                 indexer_tables=True)
         half = sum(d["us_each"] * d["layers"] for d in st["attn_ops"]
                    if d["group"] == "index-half" and d.get("part") == "scores")
         self.assertTrue(450e3 < half < 600e3, half)
+
+
+class PrefixGathers(unittest.TestCase):
+    def test_table_lookup_scales_only_past_the_top(self):
+        rows = [{"type": "prefill_gather", "family": "g", "tokens": n, "block_size": 64, "us": u}
+                for n, u in ((1024, 30.0), (4096, 30.0), (4096, 50.0), (65536, 400.0))]
+        out: dict = {}
+        core._add_kernel_tables(out, rows)
+        self.assertEqual(out["prefill_gather_table"], {"g": [[1024, 64, 30.0], [4096, 64, 40.0], [65536, 64, 400.0]]})
+        self.assertEqual(core.prefill_gather_us(out, "g", 4096), (40.0, "measured"))
+        self.assertEqual(core.prefill_gather_us(out, "g", 131072), (800.0, "scaled"))
+        self.assertIsNone(core.prefill_gather_us(out, "g", 512))
+        self.assertIsNone(core.prefill_gather_us(out, "g", 4096, block_size=128))
+
+    def test_dsv_946k_step_against_the_profiled_increments(self):
+        # A profiled 983K run: an 8K step at 946K spent 88 ms more in the compressed-K gather and 29 ms more in the
+        # indexer-K gather than one at 0 (one call per layer; 38 and 8 layers). Off without --indexer-tables.
+        dsv = sf.Model("dsv41")
+
+        def gathers(cached, on=True):
+            res = sf.prefill_step(dsv, DEV, tp=4, ep=4, chunk=8192, cached=cached)
+            st = sf.kernel_estimate(dsv, DEV, res, tp=4, ep=4, batch=0, rows=1, tables=False,
+                                    moe_measured_only=True, indexer_tables=on)
+            out = {}
+            for d in st["attn_ops"]:
+                if d.get("part") == "gather":
+                    out[d["family"]] = out.get(d["family"], 0.0) + d["us_each"] * d["layers"] / 1e3
+            return out
+
+        self.assertEqual(gathers(946176, on=False), {})
+        a, b = gathers(0), gathers(946176)
+        self.assertAlmostEqual(b["dequantize_and_gather_k_cache"] - a["dequantize_and_gather_k_cache"], 88, delta=9)
+        # 3 half-prefix and 5 whole-prefix calls; each call in the trace is 13-15% slower than the table's (4.42 / 3.86 ms)
+        self.assertAlmostEqual(b["cp_gather_indexer_k_quant_cache"] - a["cp_gather_indexer_k_quant_cache"], 25, delta=1)
+        self.assertNotIn("gather_ms_by_source", _run(dsv, new=16384))
+
+    def test_draft_passes_after_the_first_carry_no_gather(self):
+        glm = sf.Model("glm53")
+        res = sf.prefill_step(glm, DEV, tp=8, ep=1, chunk=8192, cached=131072, decode_batch=8, decode_rows=6)
+        st = sf.kernel_estimate(glm, DEV, res, tp=8, ep=1, batch=8, rows=6, tables=False, moe_measured_only=True,
+                                indexer_tables=True)
+        passes = {d["pass"] for d in st["attn_ops"] if d.get("part") == "gather" and d["section"] == "draft"}
+        self.assertEqual(passes, {0})
 
 
 class Guards(unittest.TestCase):

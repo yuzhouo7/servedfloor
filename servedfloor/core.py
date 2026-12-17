@@ -212,9 +212,9 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
 
 
 def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
-    """`moe`, `attn`, `bmm`, `prefill_indexer` and `prefill_topk` records -> `moe_table` / `attn_table` / `bmm_table` /
-    `prefill_indexer_table` / `prefill_topk_table`, and MoE `bench_skipped` records -> `moe_skipped` (keys exist only
-    when records do).
+    """`moe`, `attn`, `bmm`, `prefill_indexer`, `prefill_topk` and `prefill_gather` records -> `moe_table` /
+    `attn_table` / `bmm_table` / `prefill_indexer_table` / `prefill_topk_table` / `prefill_gather_table`, and MoE
+    `bench_skipped` records -> `moe_skipped` (keys exist only when records do).
 
     `moe_skipped` keeps "not run" apart from "cannot run": a family missing from `moe_table` may have been skipped, and
     its reason (verbatim) says why. Structured fields (family/experts/n/k) win; older records fall back to the `what`
@@ -225,6 +225,7 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     pidx_by_key: dict[tuple, list] = {}
     budgets: set[float] = set()
     ptopk_by_key: dict[tuple, list] = {}
+    pgather_by_key: dict[tuple, list] = {}
     moe_kind: dict[tuple, tuple] = {}
     for r in rows:
         if r.get("type") == "moe" and r.get("us", 0) > 0:
@@ -257,6 +258,8 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
             kpq = r.get("keys_per_q")
             key = (r["family"], r["q_rows"], r["ctx"], r["k"], round(float(kpq), 1) if kpq else None)
             ptopk_by_key.setdefault(key, []).append(float(r["us"]))
+        elif r.get("type") == "prefill_gather" and r.get("us", 0) > 0:
+            pgather_by_key.setdefault((r["family"], r["tokens"], r.get("block_size")), []).append(float(r["us"]))
         elif r.get("type") == "bench_skipped" and r.get("section") == "moe":
             m = re.match(r"(\S+)\s+E=(\d+)\s+n=(\d+)\s+k=(\d+)", str(r.get("what", "")))
             fam = r.get("family") or (m and m.group(1))
@@ -284,7 +287,10 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     for (fam, q, ctx, k, kpq), us in ptopk_by_key.items():
         out.setdefault("prefill_topk_table", {}).setdefault(fam, []).append(
             [q, ctx, k, round(statistics.median(us), 3)] + ([kpq] if kpq else []))
-    for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table"):
+    for (fam, n, block), us in pgather_by_key.items():  # prefill gather: [tokens, block_size, us]
+        out.setdefault("prefill_gather_table", {}).setdefault(fam, []).append([n, block, round(statistics.median(us), 3)])
+    for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table",
+                "prefill_gather_table"):
         for fam in out.get(key, {}):
             out[key][fam].sort(key=lambda x: [v if v is not None else -1 for v in x])
     for skips in out.get("moe_skipped", {}).values():
@@ -806,18 +812,18 @@ def _split_us(pts: list[tuple[float, float, float, float]], queries: float, ctx:
               budget_mb: float | None, logits_bytes: float) -> float | None:
     """Time of `queries` rows from measured (rows, ctx, x, us) points, each timed through vLLM's logits-budget loop.
 
-    Inside the points: _grid_us. Above the most rows measured, only where that many rows and `queries` both run as
-    several calls of the same size (the budget splits them at every ctx used): time in proportion to rows, since the
-    loop runs more of the same calls. Anything else is None."""
+    Inside the points: _grid_us. Otherwise from the most rows measured below `queries` whose points cover x, only
+    where those rows and `queries` both run as several calls of the same size (the budget splits them at every ctx
+    used): time in proportion to rows, since the loop runs more of the same calls. Anything else is None."""
     hit = _grid_us([(q, px, us) for q, _, px, us in pts], queries, x)
-    if hit is not None or not pts:
+    if hit is not None or _calls(queries, ctx, budget_mb, logits_bytes) <= 1:
         return hit
-    qmax = max(q for q, *_ in pts)
-    top = [(px, us) for q, c, px, us in pts if q == qmax and _calls(q, c, budget_mb, logits_bytes) > 1]
-    if queries <= qmax or _calls(queries, ctx, budget_mb, logits_bytes) <= 1 or not top:
-        return None
-    one = _grid_us([(qmax, px, us) for px, us in top], qmax, x)
-    return None if one is None else one * queries / qmax
+    for qm in sorted({q for q, *_ in pts if q < queries}, reverse=True):
+        top = [(px, us) for q, c, px, us in pts if q == qm and _calls(q, c, budget_mb, logits_bytes) > 1]
+        one = _grid_us([(qm, px, us) for px, us in top], qm, x) if top else None
+        if one is not None:
+            return one * queries / qm
+    return None
 
 
 def prefill_indexer_us(device: dict, family: str, queries: float, ctx: float, q_heads: int, head_dim: int,
@@ -838,6 +844,27 @@ def prefill_topk_us(device: dict, family: str, queries: float, ctx: float, keys_
     rows = [r for r in device.get("prefill_topk_table", {}).get(family, []) if r[2] == k]
     pts = [(float(r[0]), float(r[1]), float(r[4] if len(r) > 4 else r[1]), float(r[3])) for r in rows]
     return _split_us(pts, queries, ctx, keys_per_q, budget_mb, logits_bytes) if rows else None
+
+
+def prefill_gather_us(device: dict, family: str, tokens: float, block_size: int | None = None
+                      ) -> tuple[float, str] | None:
+    """One call of a kernel that gathers a request's whole cached prefix (`tokens` of it) from the paged cache, from
+    the device's measured `prefill_gather_table`: ("measured", log-log between points) inside its points; above the
+    most tokens measured, in proportion to tokens ("scaled": the kernel walks the prefix block by block, and the
+    bundled points grow at least linearly at their top end); below the fewest, None. With `block_size`, only points
+    of that cache block size; without, all of the family's points (their median where two block sizes share a count).
+    """
+    rows = [r for r in device.get("prefill_gather_table", {}).get(family, [])
+            if block_size is None or r[1] == block_size]
+    by_n: dict[float, list[float]] = defaultdict(list)
+    for n, _, us in rows:
+        by_n[float(n)].append(float(us))
+    pts = sorted((n, statistics.median(v)) for n, v in by_n.items())
+    if not pts or tokens < pts[0][0]:
+        return None
+    if tokens > pts[-1][0]:
+        return pts[-1][1] * tokens / pts[-1][0], "scaled"
+    return _loglog(pts, tokens), "measured"
 
 
 def kernel_selfcheck(device: dict) -> dict:
@@ -1732,9 +1759,12 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
         steps.append(step)
         done += c
     attn_src: dict[str, float] = defaultdict(float)
+    gather_src: dict[str, float] = defaultdict(float)
     for x in steps:
         for d in x.pop("attn_ops"):
-            if "part" in d:
+            if d.get("part") == "gather":
+                gather_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
+            elif "part" in d:
                 attn_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
     kernel_est = sum(x["kernel_est_ms"] for x in steps)
     roofline = sum(x["roofline_ms"] for x in steps)
@@ -1745,6 +1775,8 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
            "input_tok_per_s_roofline": new / (roofline / 1e3) if roofline else None}
     if attn_src:  # index groups priced from measured prefill tables, over the whole run (ms)
         out["indexer_ms_by_source"] = {k: round(v, 3) for k, v in sorted(attn_src.items())}
+    if gather_src:  # prefix gathers priced from the measured gather table, over the whole run (ms)
+        out["gather_ms_by_source"] = {k: round(v, 3) for k, v in sorted(gather_src.items())}
     if q_split is not None:
         out["q_split"] = q_split
     if rp is not None:
@@ -2038,10 +2070,27 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                 for part, p_us, p_src in parts:
                     attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "part": part,
                                         "layers": n_l, "us_each": round(p_us, 2), "source": p_src})
+            elif indexer_tables and res.get("prefill_tokens") and spec_g.get("prefill_family"):
+                # Asked for tables, but none covers this step (fewer queries or more keys than measured): say so.
+                attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "part": "all",
+                                    "layers": n_l, "us_each": round(us, 2), "source": "off-table"})
             else:
                 attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "layers": n_l,
                                     "us_each": round(us, 2), "source": src})
             add("attention", kn * n_l, us * n_l, sec)
+            if indexer_tables and res.get("prefill_tokens") and pass_i == 0 and spec_g.get("prefill_gather"):
+                # Kernels that gather the request's cached prefix again in every prefill step (the sparse MLA and
+                # indexer paths of the profiled vLLM build): priced per layer from the measured gather table.
+                seen = res["cached"] + res["prefill_tokens"]
+                for gx in spec_g["prefill_gather"]:
+                    n_g = int(gx.get("layers", n_l))
+                    hit = prefill_gather_us(device, gx["family"], math.ceil(seen / int(gx.get("ctx_div", 1))),
+                                            gx.get("block_size"))
+                    if hit:
+                        attn_detail.append({"section": sec, "group": g["group"], "pass": pass_i, "part": "gather",
+                                            "family": gx["family"], "layers": n_g, "us_each": round(hit[0], 2),
+                                            "source": hit[1]})
+                        add("attention", n_g, hit[0] * n_g, sec)
         small = float(kspec.get("small_per_layer" if sec == "target" else "small_per_draft_layer", 0))
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
         act_bpt = float(act_spec.get("bytes_per_token_layer" if sec == "target" else "draft_bytes_per_token_layer", 0))
@@ -2541,7 +2590,8 @@ def main(argv: list[str] | None = None) -> int:
                          "of each chunk")
     pf.add_argument("--indexer-tables", action="store_true",
                     help="price index groups that name a prefill_family from the device's measured prefill indexer "
-                         "and top-k tables, inside their measured points")
+                         "and top-k tables, inside their measured points, and the prefix gathers a group lists under "
+                         "prefill_gather from the gather table")
     pf.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
     sp = sub.add_parser("steps", help="per-step times from an engine's iteration log (vLLM "
@@ -2766,9 +2816,15 @@ def _run(a: argparse.Namespace) -> int:
             print("note: --indexer-tables priced nothing: no index group names a prefill_family this device has a "
                   "table for, at a matching budget, heads and head size, or no step falls inside the table")
         if idx:
-            print("last run's index groups priced from prefill tables (ms): " + ", ".join(
-                f"{'measured' if k == 'measured' else 'formula (top-k or decode rows no table covers)'} {v:.1f}"
-                for k, v in sorted(idx.items(), reverse=True)))
+            names = {"measured": "measured", "analytical": "formula (top-k or decode rows no table covers)",
+                     "off-table": "formula (whole group: the step is outside the tables)"}
+            print("last run's index groups priced (ms): " + ", ".join(
+                f"{names.get(k, k)} {v:.1f}" for k, v in sorted(idx.items(), key=lambda kv: kv[0] != "measured")))
+        gat = runs[-1].get("gather_ms_by_source")
+        if gat:
+            print("last run's prefix gathers (ms): " + ", ".join(
+                f"{'measured' if k == 'measured' else 'scaled past the largest point'} {v:.1f}"
+                for k, v in sorted(gat.items())))
         if a.replay:
             print("replay: " + ", ".join(f"{r['replay_trimmed_chunks']}/{r['chunks']}" for r in runs)
                   + " chunks trimmed")
@@ -2781,6 +2837,7 @@ def _run(a: argparse.Namespace) -> int:
         return tp_mod.run_cli(a)
     elif a.cmd == "steps":
         from . import steplog
+        _need_file(a.log, "iteration log")
         return steplog.run_cli(a)
     elif a.cmd == "selfcheck":
         dev = load_device(a.device)

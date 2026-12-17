@@ -101,7 +101,7 @@ servedfloor check --device node1.json case.json
 
 vLLM logs one line per engine step with `--enable-logging-iteration-details` (`Iteration(N): … context tokens, … generation requests, … generation tokens, iteration elapsed time: … ms`). Nothing is profiled, so these times are the engine's own. `servedfloor steps LOG` sorts the steps into pure decode, prefill and mixed (prefill and decode rows in one step). For the steps that carry context tokens it fits a line of step time over position, the context tokens of the steps before. It reports the intercept and the slope (ms per 1K positions) over the full chunks.
 
-The position is right for one long prompt prefilled chunk by chunk; it is wrong when several prompts interleave.
+The position is the sum of the context tokens of every earlier step in the log, so it is right for one long prompt prefilled chunk by chunk from an empty cache, and wrong when prompts interleave, when the log holds several prompts one after another, or when a prompt starts on a cached prefix.
 
 With `--model`, every such step is also estimated at its own chunk, position and decode rows (generation tokens ÷ generation requests), with the `prefill` switches (`--prefill-q-split`, `--replay`, `--indexer-tables`). The same line and the median step in each tenth of the positions are then printed beside the measured ones:
 
@@ -109,7 +109,7 @@ With `--model`, every such step is also estimated at its own chunk, position and
 servedfloor steps iter.log --model dsv41 --device mi308x --tp 4 --ep 4 --replay --indexer-tables
 ```
 
-On a cold 980,662-token DeepSeek-V4.1-Flash prompt (vLLM 0.34, MI308X, a log that is not bundled), the measured slope is 0.818 ms per 1K positions and the estimate's 0.620. The same run with the indexer's queries split across ranks measured 0.333; the estimate with `--prefill-q-split` gives 0.141. The split moves both by the same 0.48. What the estimate lacks, top-k at k = 512 and two kernels that gather the indexed prefix again every step, is the same in both runs.
+On a cold 980,662-token DeepSeek-V4.1-Flash prompt (a locally patched vLLM 0.34 ROCm build, MI308X, a log that is not bundled), the measured slope is 0.818 ms per 1K positions and the estimate's 0.770. The same run with the indexer's queries split across ranks measured 0.333; the estimate with `--prefill-q-split` gives 0.276. The split moves both by 0.49. See the [case study](case-study-long-prefill.md) for what the estimate still misses.
 
 ## 7. What was observed about the profilers
 
