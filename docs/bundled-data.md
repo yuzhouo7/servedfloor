@@ -43,13 +43,14 @@ A made-up device for docs and tests ([`examples/records-synthetic/`](../examples
 
 ## Models
 
-Each inventory's byte total equals the checkpoint index `total_size`; the `glm53`, `dsv41` and `qwen3-4b` inventories also record the index and config sha256 ([model-spec.md](model-spec.md#bundled-models)).
+Each inventory's byte total equals the checkpoint index `total_size`; the `glm53`, `dsv41`, `qwen3-4b` and `qwen3-1.7b` inventories also record the index and config sha256 ([model-spec.md](model-spec.md#bundled-models)).
 
 | Name | Checkpoint | Size | Notes |
 |---|---|---|---|
 | `glm53` | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), FP8 block-128 | 753.3B params, 40.9B active | TP8, MTP5. Scenarios `rocm_stock`, `rocm_tuned`. Kernel counts from one vLLM trace on MI308X |
 | `dsv41` | [deepseek-ai/DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) | 763.2B params, 17.1B active per decode token; 197.8B (Engram table, vision) never read | TP4/EP4, DSpark5. Scenarios `fp8_attention` (default), `fp8_attention_mono`, `bf16_attention`. Kernel counts from one FP8-attention trace on MI308X |
 | `qwen3-4b` | [Qwen/Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), BF16 | 4.0B params | TP1, no speculative decoding. Kernel counts from one vLLM 0.16 profile on an A30 |
+| `qwen3-1.7b` | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), BF16 | 2.0B params, 1.7B active (the tied `lm_head.weight` copy is unread) | TP1, no speculative decoding. Nothing measured on it; kernel counts are `qwen3-4b`'s per layer |
 | `ergo` | [Amazon-FMR/Ergo](https://huggingface.co/Amazon-FMR/Ergo) at `5700ec7d`, MXFP4 experts | 1.1T params | No kernel counts |
 
 Format: [model-spec.md](model-spec.md).
