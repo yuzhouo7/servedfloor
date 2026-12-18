@@ -3878,8 +3878,8 @@ def _run(a: argparse.Namespace) -> int:
         dev, cdir = load_device(a.device), a.cases or _validation_dir()
         if not cdir.is_dir():
             if a.cases is not None or os.environ.get("SERVEDFLOOR_CASES"):
-                raise ServedfloorError(f"no validation-case directory {str(cdir)!r}")
-            raise ServedfloorError(f"no validation-case directory {str(cdir)!r} (nor ./examples/validation); run from a "
+                raise ServedfloorError(f"no validation-case directory '{cdir}'")
+            raise ServedfloorError(f"no validation-case directory '{cdir}' (nor ./examples/validation); run from a "
                                    "clone root, set SERVEDFLOOR_CASES, or pass --cases DIR (the cases ship in a clone "
                                    "or sdist, not in the wheel)")
         cases = sorted(cdir.glob("*.json"))
