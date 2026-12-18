@@ -994,5 +994,209 @@ class KernelTables(unittest.TestCase):
         self.assertEqual(core._attn_defaults(prof["attn_table"]["attn_sdpa"][0]), (4.0 * 2 * 32, 4.0 * 32))
 
 
+class RobustnessAndFixes(unittest.TestCase):
+    def test_collective_extrapolates_linearly_above_largest_point(self):
+        dev = {"collectives": [
+            {"op": "allreduce", "ranks": 8, "bytes": 1000, "us": 10.0},
+            {"op": "allreduce", "ranks": 8, "bytes": 2000, "us": 30.0},
+            {"op": "allreduce", "ranks": 8, "bytes": 2000, "us": 30.0},  # duplicate bytes deduplicated
+        ]}
+        self.assertEqual(core.collective_us(dev, "allreduce", 8, 500), (10.0, "measured"))
+        self.assertEqual(core.collective_us(dev, "allreduce", 8, 2000), (30.0, "measured"))
+        us, src = core.collective_us(dev, "allreduce", 8, 3000)
+        self.assertEqual(src, "extrapolated")
+        self.assertAlmostEqual(us, 50.0, places=6)
+        # Single-point table clamps flat but still tags extrapolated above the point.
+        single = {"collectives": [{"op": "allreduce", "ranks": 8, "bytes": 1000, "us": 12.0}]}
+        self.assertEqual(core.collective_us(single, "allreduce", 8, 2000), (12.0, "extrapolated"))
+        # Bundled MI308X 96 MiB (GLM-5.3 8K prefill) extrapolates above 64 MiB (425.178 us) instead of clamping.
+        mi = sf.load_device("mi308x")
+        us96, src96 = core.collective_us(mi, "allreduce", 8, 8192 * 6144 * 2)
+        self.assertEqual(src96, "extrapolated")
+        self.assertAlmostEqual(us96, 425.178 + (425.178 - 223.653), places=3)
+        # Past 4x the largest measured point (256 MiB), stay on the extrapolated engine curve when RCCL has no larger
+        # measured point (avoids a non-monotonic drop/jump on MI308X where both tables stop at 64 MiB).
+        for ranks in (2, 4, 8):
+            at_256, s256 = core.collective_us(mi, "allreduce", ranks, 256 * 1024 * 1024)
+            past_256, spast = core.collective_us(mi, "allreduce", ranks, 256 * 1024 * 1024 + 1024)
+            self.assertEqual((s256, spast), ("extrapolated", "extrapolated"))
+            self.assertGreaterEqual(past_256, at_256)
+
+    def test_scenario_compute_format_and_dsv41_bf16_attention(self):
+        mi = sf.load_device("mi308x")
+        fp8 = sf.Model("dsv41", "fp8_attention")
+        bf16 = sf.Model("dsv41", "bf16_attention")
+        self.assertEqual(fp8.compute_format("attn_split", "target"), "fp8")
+        self.assertEqual(fp8.compute_format("attn_split", "draft"), "bf16")
+        self.assertEqual(fp8.compute_format("attn_repl", "draft"), "bf16")
+        self.assertEqual(bf16.compute_format("attn_split", "target"), "bf16")
+        self.assertEqual(bf16.compute_format("attn_repl", "target"), "bf16")
+        r_fp8 = sf.decode_step(fp8, mi, tp=4, ep=4, batch=8, ctx=8192, rows=6)
+        r_bf16 = sf.decode_step(bf16, mi, tp=4, ep=4, batch=8, ctx=8192, rows=6)
+        self.assertAlmostEqual(r_fp8["t_compute_ms"], 1.5833, places=3)
+        self.assertAlmostEqual(r_bf16["t_compute_ms"], 1.9273, places=3)
+        self.assertGreater(r_bf16["t_compute_ms"], r_fp8["t_compute_ms"])
+        from servedfloor import diagnose
+        # Dotted section.role key (draft.attn_split) must not break or override target roofline computation.
+        cr = diagnose._class_roofline_ms(fp8, mi, r_fp8, tp=4, ep=4, batch=8, rows=6)
+        self.assertIn("attention", cr)
+
+    def test_analytical_moe_includes_fused_shared_flops(self):
+        # Compute-bound analytical MoE (huge bandwidth, modest compute, no moe_table): shared FLOPs must add to time.
+        mi = sf.load_device("mi308x")
+        dev = json.loads(json.dumps(mi))
+        dev["hbm_read_gbps"] = 1e9
+        dev["moe_table"] = {}
+        dev["kernel_min_us"] = 0.0
+        m_with = sf.Model("glm53")
+        m_without = sf.Model("glm53")
+        m_without.spec["kernels"]["moe_includes"] = []
+        r1 = sf.prefill_step(m_with, dev, tp=8, ep=1, chunk=8192, cached=0)
+        r2 = sf.prefill_step(m_without, dev, tp=8, ep=1, chunk=8192, cached=0)
+        k1 = sf.kernel_estimate(m_with, dev, r1, tp=8, ep=1, batch=0, rows=1, tables=False)
+        k2 = sf.kernel_estimate(m_without, dev, r2, tp=8, ep=1, batch=0, rows=1, tables=False)
+        self.assertEqual(k1["moe_ops"][0]["source"], "analytical")
+        # GLM-5.3 has 8 routed + 1 shared expert of identical size -> 9/8 = 1.125x FLOPs.
+        self.assertAlmostEqual(k1["classes"]["moe"]["ms"] / k2["classes"]["moe"]["ms"], 9 / 8, places=3)
+        # Unfused routed-only moe_table hit (E=256, top_k=8) when compute-bound must also charge shared-expert FLOPs.
+        dev["moe_table"] = {"moe_aiter_fp8": [[8192, 8, 256, 256, 6144, 256, 100.0]]}
+        k_unfused = sf.kernel_estimate(m_with, dev, r1, tp=8, ep=1, batch=0, rows=1, tables=False, moe_measured_only=True)
+        self.assertEqual(k_unfused["moe_ops"][0]["source"], "measured")
+        self.assertFalse(k_unfused["moe_ops"][0]["shared_in_table"])
+        shared_only_ms = k1["classes"]["moe"]["ms"] - k2["classes"]["moe"]["ms"]
+        self.assertGreater(k_unfused["classes"]["moe"]["ms"], 75 * 0.1 + 0.9 * shared_only_ms)
+
+    def test_boundary_inputs_and_bad_json_or_paths_are_clean_errors(self):
+        import contextlib
+        import io
+        import subprocess
+        import sys
+
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+        def run(*args):
+            return subprocess.run([sys.executable, "-B", "-m", "servedfloor", *args],
+                                  capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
+
+        for argv, needle in [
+            (["decode", "--model", "ergo", "--device", "mi308x", "--ar-us", "-5"], "--ar-us"),
+            (["decode", "--model", "ergo", "--device", "mi308x", "--ar-us", "inf"], "--ar-us"),
+            (["decode", "--model", "ergo", "--device", "mi308x", "--rows", "6", "--yield", "0"], "--yield"),
+            (["decode", "--model", "ergo", "--device", "mi308x", "--rows", "6", "--yield", "7"], "--yield"),
+            (["decode", "--model", "ergo", "--device", "mi308x", "--rows", "6", "--yield", "nan"], "--yield"),
+            (["decode", "--model", "ergo", "--device", "mi308x", "--expert-touch", "0"], "--expert-touch"),
+            (["prefill", "--model", "ergo", "--device", "mi308x", "--new", "1024", "--ar-us", "-1"], "--ar-us"),
+            (["prefill", "--model", "ergo", "--device", "mi308x", "--new", "1024", "--decode-batch", "0", "--decode-ctx", "-1"], "--decode-ctx"),
+            (["throughput", "--model", "glm53", "--device", "mi308x", "--concurrency", "1", "--input", "8192", "--output", "1024", "--rows", "0"], "--rows"),
+            (["device", "--records", str(ROOT / "examples/records-synthetic/records.jsonl"),
+              "--name", "x", "--board-hbm-gbps", "0"], "--board-hbm-gbps"),
+        ]:
+            with self.subTest(argv=argv):
+                r = run(*argv)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("servedfloor:", r.stderr)
+                self.assertIn(needle, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bad = d / "bad.json"
+            bad.write_text("{broken", encoding="utf-8")
+            arr = d / "arr.json"
+            arr.write_text("[]", encoding="utf-8")
+            empty = d / "empty.json"
+            empty.write_text("{}", encoding="utf-8")
+            missing_out = d / "no_such_dir" / "out.json"
+            for name, payload in [
+                ("c1.json", '{"model": "glm53", "layout": {}}'),
+                ("c2.json", '{"model": "glm53", "kind": "prefill", "layout": {}}'),
+                ("c3.json", '{"kind": "throughput"}'),
+                ("c4.json", '{"model": "glm53", "layout": {"tp": 8, "ep": 1, "batch": 1, "ctx": 100, "rows": 1}, "measured_classes": [{}]}'),
+                ("c5.json", '{"model": "glm53", "layout": {"tp": true, "ep": 1, "batch": 1, "ctx": 100, "rows": 1}}'),
+                ("c6.json", '{"model": "glm53", "layout": {"tp": "8", "ep": 1, "batch": 1, "ctx": 100, "rows": 1}}'),
+                ("c7.json", '{"model": "glm53", "layout": {"tp": 8, "ep": 1, "batch": 1, "ctx": 100, "rows": 1}, "routing": "bad"}'),
+                ("c8.json", '{"model": "glm53", "layout": {"tp": 8, "ep": 1, "batch": 1, "ctx": 100, "rows": 1}, "measured_step_ms": -5}'),
+                ("raw_bad.json", '{"shards": {"a": []}}'),
+            ]:
+                (d / name).write_text(payload, encoding="utf-8")
+            (d / "m.toml").write_text("inventory = 'empty.json'\nroles = {}\nparallel = {}\nhidden_size = 1\n", encoding="utf-8")
+            st_dir = d / "st"
+            st_dir.mkdir()
+            (st_dir / "a.safetensors").write_bytes(b"x")
+            log_ok = d / "iter.log"
+            log_ok.write_text("Iteration(1): 0 context requests, 0 context tokens, 1 generation requests, 1 generation tokens, iteration elapsed time: 10.0 ms\n", encoding="utf-8")
+            for argv in [
+                ["decode", "--model", "ergo", "--device", str(bad)],
+                ["decode", "--model", "ergo", "--device", str(arr)],
+                ["decode", "--model", "ergo", "--device", str(empty)],
+                ["decode", "--model", str(d / "m.toml"), "--device", "mi308x"],
+                ["selfcheck", "--device", str(empty)],
+                ["check", "--device", "mi308x", str(bad)],
+                ["check", "--device", "mi308x", str(arr)],
+                *([["check", "--device", "mi308x", str(d / f"c{i}.json")] for i in range(1, 9)]),
+                ["throughput", "--model", "glm53", "--device", "mi308x", "--concurrency", "1",
+                 "--input", "8192", "--output", "1024", "--calibrate", str(bad)],
+                ["throughput", "--model", "glm53", "--device", "mi308x", "--concurrency", "1",
+                 "--input", "8192", "--output", "1024", "--calibrate", str(empty)],
+                ["decode", "--model", "ergo", "--device", "mi308x", "--json", str(missing_out)],
+                ["decode", "--model", "ergo", "--device", "mi308x", "--json", str(d)],
+                ["selfcheck", "--device", "example-synthetic", "--json", str(missing_out)],
+                ["window", "sample", "--url", "http://127.0.0.1:1/m", "--seconds", "0.1", "--out", str(missing_out)],
+                ["steps", str(log_ok), "--chunk", "-1"],
+                ["inventory", "--raw", str(d / "raw_bad.json"), "--out", str(d / "o.json")],
+                ["inventory", "--weights-dir", str(st_dir), "--out", str(d / "o.json")],
+            ]:
+                with self.subTest(argv=argv):
+                    with self.assertRaises(SystemExit) as cm:
+                        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                            core.main(argv)
+                    self.assertIn("servedfloor:", str(cm.exception))
+            # Verify actual subprocess exit code and lack of Traceback on bad JSON and bad --json path.
+            for argv in [
+                ["check", "--device", "mi308x", str(bad)],
+                ["decode", "--model", "ergo", "--device", "mi308x", "--json", str(missing_out)],
+            ]:
+                r = run(*argv)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("servedfloor:", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+            # Bad PMC JSON -> ServedfloorError rather than raw JSONDecodeError.
+            from servedfloor import diagnose
+            with self.assertRaises(core.ServedfloorError):
+                diagnose.load_pmc_summary(bad)
+            # Prefill case omitting optional 'cached' works in validate_cases just as in check_case.
+            pf_dir = d / "pf"
+            pf_dir.mkdir()
+            (pf_dir / "pf.json").write_text('{"model": "glm53", "kind": "prefill", "layout": {"tp": 8, "ep": 1, "new": 1024}}', encoding="utf-8")
+            vr = sf.validate_cases([pf_dir / "pf.json"], sf.load_device("mi308x"))
+            self.assertEqual(vr["cases"][0]["ctx"], 1024)
+            # Incomplete throughput case fails cleanly in validate_cases.
+            tp_dir = d / "tp"
+            tp_dir.mkdir()
+            (tp_dir / "t.json").write_text('{"kind": "throughput"}', encoding="utf-8")
+            with self.assertRaises(core.ServedfloorError):
+                sf.validate_cases([tp_dir / "t.json"], sf.load_device("mi308x"))
+            # Explicit --cases DIR does not falsely mention "(nor ./examples/validation)".
+            with self.assertRaises(SystemExit) as cm:
+                core.main(["validate", "--cases", str(d / "nope")])
+            self.assertNotIn("./examples/validation", str(cm.exception))
+
+        # --ar-us 0 is valid (ignore collective time).
+        r0 = sf.decode_step(sf.Model("ergo"), DEVICE, tp=8, ep=8, batch=1, ctx=1024, ar_us=0.0)
+        self.assertEqual(r0["t_comm_ms"], 0.0)
+        # check_case exposes roofline_plus_comm_ms and gap; CLI prints +AR and source line when non-measured.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            core.main(["check", "--device", "mi308x", str(ROOT / "examples/validation/glm53-hot8k-b1-census.json")])
+        out = buf.getvalue()
+        self.assertIn("(+AR 5.52 ms, gap 6.13)", out)
+        self.assertIn("attention source (all passes):", out)
+        # Prefill check past 64 MiB notes extrapolated all-reduce source.
+        pbuf = io.StringIO()
+        with contextlib.redirect_stdout(pbuf):
+            core.main(["check", "--device", "mi308x", str(ROOT / "examples/validation/glm53-cold8k-prefill.json")])
+        self.assertIn("all-reduce source: measured engine all-reduce (extrapolated)", pbuf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

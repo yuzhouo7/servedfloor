@@ -2,6 +2,8 @@
 
 **Result.** For a cold 980,662-token DeepSeek-V4.1-Flash prompt on MI308X (TP4/EP4, 8K chunks), servedfloor 0.6.0 estimated 139.0 s of prefill steps against 112.8 s measured. That looked close because errors cancelled. It priced every layer at every row, although the engine runs half of them on 128 rows (`--replay`). It under-priced the indexer's scoring and left out top-k and the prefix-gather kernels, whose cost grows with position. Correcting the first error alone cut the estimate to 56.6 s. With measured tables for scoring, top-k and the gathers (`--indexer-tables`), the estimate is 84.6 s. The per-position slope is 0.770 against a measured 0.818 ms per 1K positions (6% low), on a run that was not used to build anything. Most of what remains does not grow with position: about 210 ms per 8K step, which this page does not attribute. GLM-5.3 at 971K is still 25% under its measurement, and without a trace that gap cannot be split.
 
+*Estimates on this page are from servedfloor 0.7.0 unless a version is named; what 0.8.0 changes is in the [version note](#reproduce).*
+
 ## Setup
 
 - One node, 4 of 8 AMD Instinct MI308X, DeepSeek-V4.1-Flash, TP4/EP4, a locally patched vLLM 0.34 ROCm build with SWA bounded replay and a fused decode kernel, chunked prefill at 8,192 tokens, one cold 980,662-token request with nothing cached. The kernel findings below hold for this build; another build may not run the same gathers.
@@ -65,3 +67,5 @@ servedfloor prefill --model dsv41 --device mi308x --tp 4 --ep 4 --new 980662 --c
 servedfloor prefill --model glm53 --device mi308x --tp 8 --new 971000 --chunk 8192 --prefill-q-split --indexer-tables
 servedfloor steps ITERATION_LOG --model dsv41 --device mi308x --tp 4 --ep 4 --replay --indexer-tables
 ```
+
+*Version note:* the table above records `0.7.0` numbers (when the `steps` logs were evaluated and engine all-reduce above 64 MiB was clamped to the 64 MiB point). With linear last-segment extrapolation above 64 MiB, `dsv41 --replay` gives 57.8 s (was 56.5 s), the two `prefill` commands above give 85.8 s (was 84.5 s) and 177.9 s (was 174.2 s; 24% under 233.5 s, was 25%), and under `--indexer-tables` GLM-5.3 cold 128K moves from 1.99× to 1.50× while the throughput backtest median moves from 2.7% to 4.0% (37/40 inside `[0.85P, 1.15P]`, was 2.6% to 4.6%).

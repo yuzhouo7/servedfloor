@@ -180,6 +180,72 @@ class Validate(unittest.TestCase):
             run_cli("validate", "--cases", str(Path(d) / "nope"))
         self.assertIn("no validation-case directory", str(cm.exception))
 
+    def test_validation_dir_falls_back_to_cwd_for_non_editable_install(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as fake_pkg:
+            fake_file = Path(fake_pkg) / "servedfloor" / "core.py"
+            fake_file.parent.mkdir()
+            fake_file.write_text("", encoding="utf-8")
+            with mock.patch.object(core, "__file__", str(fake_file)):
+                with mock.patch.object(Path, "cwd", return_value=ROOT):
+                    self.assertEqual(core._validation_dir(), CASES)
+                with mock.patch.object(Path, "cwd", return_value=Path(fake_pkg)):
+                    self.assertFalse(core._validation_dir().is_dir())
+
+    def test_validation_svg_groups_cover_every_step_case(self):
+        import importlib.util
+        script = ROOT / "docs" / "img" / "make_validation_svg.py"
+        if not script.is_file():
+            self.skipTest("docs/img/make_validation_svg.py not present")
+        spec = importlib.util.spec_from_file_location("make_validation_svg", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        listed = [k for _, rows in mod.GROUPS for k, _ in rows]
+        self.assertEqual(len(listed), len(set(listed)), "duplicate case in make_validation_svg.GROUPS")
+        self.assertEqual(set(listed), {r["case"] for r in self.res["cases"]})
+
+    def test_reproduce_script_offline_and_readme_check_snippet(self):
+        import contextlib
+        import importlib.util
+        import io
+        import os
+        import re
+        import shutil
+        import subprocess
+        import sys
+        rep = ROOT / "examples" / "reproduce.py"
+        if rep.is_file():
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+            r = subprocess.run([sys.executable, "-B", "-O", str(rep), "--skip-validate"],
+                               capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("M/P - 1: median -4.9%, min -14.8%", r.stdout)
+            # A tampered score.json must report FAILED (not "verified") and record an error.
+            spec = importlib.util.spec_from_file_location("reproduce_mod", rep)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            with tempfile.TemporaryDirectory() as td:
+                fake_root = Path(td)
+                src = ROOT / "examples" / "independent" / "glm53-mi308x-8k1k"
+                dst = fake_root / "examples" / "independent" / "glm53-mi308x-8k1k"
+                shutil.copytree(src, dst)
+                sc_p = dst / "score.json"
+                sc = json.loads(sc_p.read_text(encoding="utf-8"))
+                sc["scores"]["nospec"]["cold8k-c6"]["interval_tok_s"][0] += 1.0
+                sc_p.write_text(json.dumps(sc), encoding="utf-8")
+                errs: list[str] = []
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    mod.check_independent(errs, root=fake_root)
+                self.assertTrue(errs)
+                self.assertIn("FAILED", buf.getvalue())
+                self.assertNotIn("20 cells verified", buf.getvalue())
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"## Reading a check.*?```text\n(.*?)```", readme, flags=re.S)
+        self.assertIsNotNone(m)
+        _, out = run_cli("check", "--device", "mi308x", str(CASES / "glm53-hot8k-b1-census.json"))
+        self.assertEqual(out.lstrip("\n"), m.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

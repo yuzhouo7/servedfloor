@@ -1,6 +1,7 @@
 {
  "kind": "throughput",
  "model": "glm53",
+ "session": "glm53-c8-fixed-yield",
  "label": "GLM-5.3 TP8 MTP5, vLLM 0.34 (pre-release) ROCm, stock path: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8, fixed yield, run A",
  "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},
  "measured_basis": "client output tok/s, closed loop, unprofiled",

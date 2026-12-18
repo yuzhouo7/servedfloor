@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [Unreleased]
+
+### Added
+
+- `servedfloor/constants.py`: single source of truth for calibration bands, bundled backtest summary/quantiles, uncalibrated ratio range, and prior independent-set bias references (verified against live outputs by `scripts/gen_docs.py --check` and tests).
+- `scripts/gen_docs.py` and `Makefile` (`docs`, `check-docs`, `repro`, `test`, `lint`): regenerate the three-tier evidence cards, validation/throughput/LOSO/negative-transfer tables, exact CLI snippets, and `docs/img/validation.svg` from live code and JSON; CI fails on drift.
+- Three-tier evidence cards in `README.md` and `docs/validation.md` separating in-sample bundled (with LOSO), prospective public pre-registrations (15 cells; A30 and MI308X separate), and node-transfer throughput (20 cells), demoting claim tallies (`21/22`, `16/19`; 15/41 roofline) to a footnote.
+- Unified throughput error/band helpers (`band_error_bounds`, `error_in_band`, `error_from_rates`, `log_error_from_rates`, `error_quantiles`), empirical asymmetric P10/P50/P90/max quantiles, interval/bias provenance metadata, optional `--bias` (prior-fitted bias-adjusted output beside raw), repeated `--decode-ratio` / `--prefill-ratio` spread tracking and propagation into tok/s and TPOT, `--yield-range` propagation into TPOT, `--yield-grid` (`by_yield`), calibration cost line, and 3-tier side-by-side summary.
+- Leave-one-session-out cross-validation (`servedfloor validate --loso` / `throughput.loso_throughput`), with `session` tags on the 9 bundled throughput arms (7 sessions) and `glm53-cold8k-prefill.json` (`glm53-8k1k`).
+- Dev vs. sealed evaluation protocol (`docs/sealed-eval.md`, `docs/sealed-ledger.json`, `scripts/eval_sealed.py`, `.github/workflows/sealed-eval.yml`) for external sealed labels: a protocol scaffold (the once-per-release ledger rule is an honour system, the workflow is a tag-only dry-run, and no sealed evaluation has been run yet).
+- Pre-registration freeze/verify helper and template (`scripts/prereg_freeze.py`, `docs/prereg-template.md`) enforcing a single primary endpoint and post-freeze SHA256 integrity.
+- First-class error budget in `check` / `validate`: `gemm_measured_share`, `nearest_share`, `analytical_share`, `gemm_shares`, per-class `error_ms`, `cancellation_factor`, `gemm%` column in `validate`, and automatic CLI warnings (`gemm_measured_share == 0`, cancellation > 2×, missing measured MoE/attention tables, target routing without draft routing).
+- Regime-aware piecewise spec support for `small_per_layer`, `small_per_draft_layer`, `small_per_step`, `kv_groups[].kernels` (batch-keyed), and `[gemm]` / `[gemm_overrides]` families (M-keyed, expanded by `servedfloor-collect`), `servedfloor check --trace-census` to derive batch-keyed tables from multi-batch decode cases, plus `REGIME_SHIFT` step-growth divergence checks across decode batches (`check_step_growth`).
+- `decode --stream` (strict micro-benchmark read rate), `roofline_by_bandwidth` (stream / fitted / board) in `check`, `draft_touch` / `draft_rank_touch` routing arguments (`--draft-expert-touch`, `--draft-rank-touch`), and `SERVEDFLOOR_CASES` env var for `validate`.
+- `docs/negative-results.md` (reproducible stock-on-tuned `node2` negative transfer: −31.6% to −12.2%, median −19.5%; tuned case-study step checks; and explicit status for unbundled historical negative runs), `REPRODUCING.md`, and capability comparison table in `docs/related-work.md`.
+- `examples/reproduce.py` (offline verification of 20 independent cells, 15 pre-registered timing cells from raw logs, bundled `validate`, LOSO, and SVG coverage), mathematical invariant tests (`tests/test_invariants.py`), and deterministic CLI fuzz tests (`tests/test_fuzz_cli.py`).
+
+### Fixed
+
+- Single-batch `attn_table` lookup no longer labels a different batch size as `measured` when `batch * ctx` happens to fall inside the table's single-batch range (now tagged `extrapolated`).
+- `dsv41` `bf16_attention` scenario compute format override and `draft.attn_split` / `draft.attn_repl` (`bf16`): `dsv41` `bf16_attention` B8 `t_compute_ms` `1.562 -> 1.927 ms` (+23%); `fp8_attention` B8 `t_compute_ms` `1.56 -> 1.58 ms`.
+- Analytical MoE (and unfused `moe_table` hits) now include fused shared-expert FLOPs.
+- Engine all-reduce above the largest measured size (64 MiB on MI308X) extrapolates linearly with the last-segment slope and is tagged `extrapolated` instead of clamping flat (and stays on the extrapolated curve past 4× when RCCL has no larger measured points): GLM-5.3 cold 8K prefill `865.5 -> 897.4 ms` (`1.72× -> 1.66×`), cold 128K `17,892.0 -> 18,401.4 ms` (`2.05× -> 1.99×`), 8K chunk comm `66.3 -> 97.8 ms`; DeepSeek-V4.1-Flash 8K prefill `585.3 -> 605.3 ms`; bundled throughput backtest median `|error|` `2.6% -> 2.7%`, max `13.2% -> 14.1%`, positive errors `29/40 -> 32/40`.
+- `validate` default path falls back to `./examples/validation` (for non-editable `pip install .`) and honors `$SERVEDFLOOR_CASES`; `MANIFEST.in` includes `examples` scripts/logs/READMEs, `scripts/*.py`, `REPRODUCING.md`, and `Makefile`.
+- CLI input validation rejects `expert_touch > num_experts`, `rank_touch > local_experts`, `touch_pairs > layers * num_experts`, routing on non-MoE models, `prefill` runs of more than 100,000 chunks, negative/NaN/Inf numeric flags, and malformed JSON/output paths with one-line `servedfloor:` errors.
+- `docs/validation.md` A30 B1 kernel sum corrected from `12.52 ms` to `12.54 ms` (exact `12.5384 ms`); `examples/prereg/README.md` includes commit `9458f96`; `make_validation_svg.py` includes `glm53-cold8k-prefill` (16/16 rows) and supports explicit `EXCLUDED`.
+
 ## [0.7.0] - 2026-12-17
 
 Long-context prefill. Three switches, all off by default: without them every bound and estimate of 0.6.0 is unchanged (the prefill and validate snapshot holds; `decode --json` gains `kernel_est.attn_ops`, `kernel_est.moe_ops` and `kv_groups[].compute_family`, `check --json` the first two). The measured figures quoted below come from profiled runs of vLLM 0.34 on MI308X that are not bundled; they are what the switches were checked against, not inputs to them.

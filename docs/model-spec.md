@@ -28,10 +28,10 @@ Sources: `--hf REPO --revision SHA` (reads only each shard's header), `--weights
 | `[section_alias]` | Inventory section name → `target` / `draft`. |
 | `[packed]` | Regex → elements per stored element (2 for FP4 packed in `U8`/`I8`). Applied to the last axis. |
 | `[served]` | Role or `section.role` → served format: `checkpoint` (default), `bf16`, `fp8_block128` (F32 scale per 128×128), `fp8_block32_e8m0` (E8M0 per 32×32), `mxfp4` (E8M0 per 32 along K), `skip`. |
-| `[scenarios.<name>.served]` | `[served]` overrides, chosen with `--scenario`. `extends = "<other>"` applies the parent first. `[scenarios.<name>.gemm]`, `.gemm_overrides`, `.fold`, `.parallel`, `.kernels`, `.activations`, `.sampling` merge keys into the spec's table; `[[scenarios.<name>.kv_groups]]` and `.bmm_ops` replace the lists. |
+| `[scenarios.<name>.served]` | `[served]` overrides, chosen with `--scenario`. `extends = "<other>"` applies the parent first. `[scenarios.<name>.compute_format]`, `.gemm`, `.gemm_overrides`, `.fold`, `.parallel`, `.kernels`, `.activations`, `.sampling` merge keys into the spec's table; `[[scenarios.<name>.kv_groups]]` and `.bmm_ops` replace the lists. |
 | `[experts.target]`, `[experts.draft]` | `num_experts`, `top_k`, `moe_layers` for tensors with role `expert` in that section. |
 | `[draft]` | `passes`; `first_rows` (`"target"` = the target pass's rows, or a number); `rows` for later passes; `reread` roles read again by every draft pass (for example a shared LM head); `logits_rows = "request"` when a pass drafts one token per request (sequential MTP), so its LM head runs over one row per request instead of every row of the pass. |
-| `[compute_format]` | Role → `bf16`, `fp8`, `a16w4` (BF16 peak), `a8w4` (FP8 peak) for the compute side of the roofline bound. |
+| `[compute_format]` | Role or `section.role` → `bf16`, `fp8`, `a16w4` (BF16 peak), `a8w4` (FP8 peak) for the compute side of the roofline bound. |
 | `[parallel]` | `tp_split` (bytes ÷ TP), `replicated`, `lookup` (row reads only, e.g. embeddings), `unread` (not touched by decode), `allreduce_per_layer`, optional `target_allreduce_per_layer` (target layers only). Every role needs a class; experts divide by EP when `ep > 1`, else are TP-sharded. |
 | `[[kv_groups]]` | Per group: `layers`; either `kv_heads` + `head_dim` + `kv_bytes` (GQA, heads split by TP) or `bytes_per_token` (replicated rows such as MLA latents or index keys); `span` (fixed window or top-k), `ctx_div` (compressed context) or full context; `per = "row"` (each verified query reads) or `"request"` (reused across a request's query block); optional `section`. |
 
@@ -39,7 +39,7 @@ Sources: `--hf REPO --revision SHA` (reads only each shard's header), `--weights
 
 | Key | Meaning |
 |---|---|
-| `[gemm]` | Role → GEMM family in the device's `gemm_table`. Each 2-D weight tensor of these roles is one GEMM kernel. |
+| `[gemm]` | Role → GEMM family in the device's `gemm_table` (a string, or a piecewise M-dependent table `{"1": "wvsplitk_bf16", "4": "bf16"}` / `[[1, "wvsplitk_bf16"], [4, "bf16"]]` picking the largest threshold ≤ M). Each 2-D weight tensor of these roles is one GEMM kernel. `servedfloor-collect` expands all families listed in a regime table. |
 | `[gemm_class]` | Role → class the GEMM is reported under (default `gemm`), e.g. attention projections under `attention` to match a profiler's buckets. |
 | `[fuse]` | Regex → fused kernel name: groups matching the same name run as one kernel, N summed. |
 | `[fold]` | Section → regexes of 2-D weights that run inside another kernel (e.g. attention projections inside a fused attention kernel). A folded GEMM has no launch and no per-kernel floor; it is charged the speed of light of its bytes and FLOPs. Usually set in a scenario. |
@@ -47,12 +47,12 @@ Sources: `--hf REPO --revision SHA` (reads only each shard's header), `--weights
 | `[[bmm_ops]]` | Batched GEMMs that are not weight tensors, e.g. absorbed-MLA `W_UK` / `W_UV`: `name`, `batch_heads` (÷ TP unless `split_heads = false`), `n`, `k`, `dtype` (`bf16`), `family` in `bmm_table` (`bmm_<dtype>`), `layers` (calls per pass), `class` (`gemm`), `section`, and `replaces` (regex of weights whose GEMMs they replace). |
 | `split_k` (top level) | Regexes of row-parallel weights: TP splits K instead of N. |
 | `[kernels_per_tensor]` | Regex → kernels per tensor (e.g. 2 for an absorbed-MLA `kv_b` used as two batched GEMMs). |
-| `[kernels]` | `moe_per_layer` (1), `moe_includes` (roles inside the MoE kernel, e.g. a fused shared expert), `small_per_layer`, `small_per_draft_layer`, `small_per_step` (quant, norm, TopK, copies; `kernel_min_us` each). Take counts from a kernel census of a real step, or leave them out. Host floor per decode step, in `other`: `graphs_per_step` × `graph_launch_us` + `host_bubble_ms` (not added to a step that carries a prefill chunk, which runs eagerly). |
+| `[kernels]` | `moe_per_layer` (1), `moe_includes` (roles inside the MoE kernel, e.g. a fused shared expert), `small_per_layer`, `small_per_draft_layer`, `small_per_step` (quant, norm, TopK, copies; `kernel_min_us` each; each accepts a scalar or a piecewise batch-keyed lookup `{"1": 7.94, "8": 8.94, "16": 9.94}` / `[[1, 7.94], [8, 8.94]]`). Take counts from a kernel census of a real step (or derive batch-keyed tables from multi-batch decode cases with `servedfloor check --trace-census <cases>`), or leave them out. Host floor per decode step, in `other`: `graphs_per_step` × `graph_launch_us` + `host_bubble_ms` (not added to a step that carries a prefill chunk, which runs eagerly). |
 | `[activations]` | `bytes_per_token_layer` (and `draft_bytes_per_token_layer`): activation traffic of the small kernels, a floor at the read bandwidth; matters at large batch and in prefill. |
 | `[sampling]` | Sampling outside the decode graph: `vocab_size`, `kernels`, `dtype_bytes`, `per_draft_pass`; or a measured `us_each`. Charged to `other`. |
 | `[calibrated_on]` | Where the declared `[kernels]` counts come from: `engine`, `version`, `device` (a device profile `name`) and free-text `trace`. `check` and `validate` print a note for a case whose `stack` or device differs. A scenario that re-declares counts may carry its own `[scenarios.<name>.calibrated_on]`, which replaces the model's whole. |
 | `moe_family` in `[kernels]` | Family in the device's `moe_table` for the routed-expert layer (e.g. `moe_aiter_fp8`); ignored without a table. Rows are keyed by experts, top-k, n and k. |
-| `kernels` in `[[kv_groups]]` | Attention kernels per layer for that group (e.g. 2 for MLA main + reduce). |
+| `kernels` in `[[kv_groups]]` | Attention kernels per layer for that group (e.g. 2 for MLA main + reduce; accepts a scalar or a piecewise batch-keyed lookup such as `{"1": 2, "16": 1}`). |
 
 Measured attention: a kv group may set `attn_family` (family in the device's `attn_table`). Its shape is `kv_heads` + `head_dim`, or for latent and indexer groups `attn_head_dim`, `attn_kind` (`mla` or `indexer`) and `attn_v_dim` (value width). `servedfloor-collect --model` uses the same keys to choose what to time; a group without them is not benchmarked.
 

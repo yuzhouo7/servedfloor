@@ -14,11 +14,14 @@ Both directories were revised between the first commit and the push. Every revis
 | UTC (2026-12-09) | Commit | Change |
 |---|---|---|
 | 07:56:27 | `8f36228` | predictions, pass lines and protocols for both directories |
-| 08:02:10 | `23b2808` | the scorer: `diagnose` fixes (CUDA kernel classes, eager kernels counted in two steps) |
-| 08:03:12 | `5cb80f9` | protocols pin `scored_with` = `23b2808`; the MI308X count claim narrowed from "in at least one cell" to "at B1", and B16 dropped from its profiled cells |
+| 08:00:33 | `9458f96` | the scorer: `diagnose` fixes (CUDA GEMM/FlashAttention classes, count each eager kernel in one step instead of two) |
+| 08:02:10 | `23b2808` | review fixes before the push (stack-note handling for versionless scenarios, CHANGELOG/README wording) |
+| 08:03:12 | `5cb80f9` | protocols pin `scored_with` = `23b2808` (which includes `9458f96`); MI308X `D6` narrowed from B1/B16 to B1 (`D3–D5` still profile both) and gained a `window ≥ 2 s` gate; A30 window gate lowered from 3 s to 2 s |
 | 08:04:19 | `4a8c669` | a decode window shorter than 2 s only because the steps ran faster than predicted is scored from the per-request step instead of being INCONCLUSIVE, so a fast miss counts as a miss |
 | 08:29:19 | push | head `4a8c669` |
 | 08:29:40 | — | A30 measurement starts |
 | 15:02:32 | — | MI308X measurement starts |
 
-The last two protocol changes came 25–26 minutes before the first measurement. Both make a pass harder, not easier: a claim restricted to B1 cannot be met by another cell, and a fast window that would have been set aside is scored. They mattered: all five MI308X B1 windows were short because the steps ran fast, and D2-B1 is scored as a fast miss under `4a8c669`. Under the protocol of `8f36228` it would have been INCONCLUSIVE.
+The last two protocol changes came 25–26 minutes before the first measurement. `5cb80f9` made the MI308X drift claim (`D6`) narrower (B1 only, not B16), added the `window ≥ 2 s` gate to MI308X (absent in `8f36228`), and lowered A30's window gate from 3 s to 2 s (all A30 decode windows were 3.39–12.40 s, so unaffected). `4a8c669` removed an asymmetry where fast steps were dropped as INCONCLUSIVE instead of scored — which lets a fast cell produce **either** a miss or a pass, so calling it strictly "harder to pass" is incomplete. All five MI308X B1 timed windows were under 2 s (1.60–1.61 s) because B1 ran fast; under `4a8c669` that produced 16 pass / 3 miss / 0 inconclusive (registered, and also with `wvSplitK` as `gemm`). Under `5cb80f9` (immediately before `4a8c669`), dropping only the two timed B1 claims (`D1-B1`, `D2-B1`) would have yielded 15 pass / 2 miss / 2 inconclusive; if the failed B1 cell gate also voided the four profiled B1 claims (`D3–D6`), the tally would have been 12 pass / 1 miss / 6 inconclusive.
+
+From the repo root, `python3 examples/reproduce.py` re-scores all 15 timing cells (30 timing claims) directly from `results/raw/*.log` against `predictions.json` and `score.json` without writing files (the 11 trace-only claims need the sanitized traces attached to the `v0.5.0` release).

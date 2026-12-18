@@ -5,17 +5,33 @@
 Two inputs of the bundled `mi308x` profile are not independent of the cases:
 
 - Its read bandwidth, 4,924 GB/s, is a marginal read rate fitted to 208 batch-8 decode steps of a MoE serving trace on this node type. The trace may be the run behind `dsv41-hot50k-b8-fp8attn`, so treat that row's roofline bound as not independent.
-- Its MoE, attention and BMM tables were measured at exactly the GLM-5.3 TP8 shapes on the same type of node. The GLM-5.3 decode rows are not an independent test.
+- Its MoE, indexer and BMM tables were measured at the GLM-5.3 TP8 shapes on the same type of node; its MLA attention table matches GLM-5.3's `(q_heads, kv_heads, head_dim) = (8, 1, 576)` at `rows=1` only, so target `rows=6` decode borrows `rows=1` utilisation (`nearest-shape`). The GLM-5.3 decode rows are not an independent test.
 
 The A30 profile was collected on the GPU that ran the Qwen3-4B cases.
 
 ```bash
 servedfloor validate                    # all cases
+servedfloor validate --loso             # also run leave-one-session-out CV
 servedfloor validate --json out.json    # the same rows as JSON
 servedfloor check examples/validation/glm53-hot8k-b1-census.json   # one case, class by class
 ```
 
-The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs your own.
+The cases ship in a clone or the sdist, not in the wheel. `servedfloor validate` resolves `--cases DIR`, then `$SERVEDFLOOR_CASES`, then `./examples/validation` in the current working directory (so it works from a clone root after `pip install .`), then `examples/validation` next to the package. See [sealed-eval.md](sealed-eval.md) for the dev/sealed split.
+
+## Evidence summary
+
+<!-- BEGIN GEN:validation-evidence-cards -->
+**Takeaway:** zero-shot step estimates miss by a median **`14.6%`** prospectively (max `35.1%`); calibrated closed-loop throughput runs roughly **5% high** on another node (median `+5.2%`, max `+17.4%`, 20/20 high).
+
+| Evidence tier | Dataset | Headline cell error | Key caveat |
+|---|---|---|---|
+| **1. In-sample bundled** *(not predictive evidence)* | **16 step rows** (16 plotted) / **40 throughput cells** (9 arms, 7 sessions; 38 GLM-5.3 + 2 DSV4.1) | **LOSO (6 GLM-5.3 sessions, 38 cells):** median `2.9%`, max `13.6%`, bias `+1.9%`, 31/38 in train-only asym band.<br>**In-sample (40 cells):** median `2.7%`, p90 `9.4%`, max `14.1%`, bias `+2.5%` (mean `+3.3%`, 32/40 positive), 40/40 inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these 40 cells, includes 3 known C9 outliers (up to `+14.1%`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells, not the shipped one-TTFT calibration; 2 DeepSeek-V4.1-Flash cells skipped (1 session only). ([LOSO](throughput.md#leave-one-session-out-loso) · [backtest](throughput.md#backtest)) |
+| **2. Prospective public** *(zero-shot step, pre-registered)* | **15 cells** across 2 public pre-registrations:<br>• [A30](../examples/prereg/qwen3-a30/results/) (Qwen3-1.7B + 4B 8K/15K): **9 cells**<br>• [MI308X](../examples/prereg/qwen3-4b-mi308x/results/) (Qwen3-4B, vLLM 0.34 ROCm): **6 cells** | **Combined (`\|meas/est − 1\|`):** median **`14.6%`**, max **`35.1%`**, ≤10%: **6/15**, >20%: **5/15**.<br>• **A30:** median `5.6%`, max `35.1%`, ≤10%: 6/9, >20%: 3/9.<br>• **MI308X:** median `16.5%`, max `24.3%`, ≤10%: 0/6, >20%: 2/6. | Unseen model/stack; A30 decode B16 missed (`+22.4%`) and prefill hit `+26.7%`/`+35.1%`; MI308X B1 switched to `wvSplitK` (`−24.3%`) and 0/6 landed ≤10%. ([table](validation.md#pre-registered-step-estimates)) |
+| **3. Node-transfer throughput** *(calibrated, private pre-reg)* | [**20 GLM-5.3 cells**](../examples/independent/glm53-mi308x-8k1k/) (8K/1K, C1–C8, MTP + no-spec, two boots on `node2`, calibrated from 4 cases/boot on `node1`) | **Raw (`P/M − 1`):** median **`+5.2%`**, max **`+17.4%`**, **20/20 all high** (MTP `+7.2%` at assumed yield 3.4 / `+5.9%` at measured yield; no-spec `+4.4%`).<br>Equiv. `M/P − 1`: median `−4.9%`, min `−14.8%`. | Same 8K/1K shape as 11 backtest cells; registered in a private repo before running. 20/20 inside `[0.85P, 1.15P]` (equiv. `P/M − 1` in `−13.04%` to `+17.65%`); tightest cell (`nospec cold8k-c6`) is `0.40` tok/s (`0.18%` of `P`) inside the edge. |
+
+- *Claim-count footnote:* the earlier “21 of 22” (A30) and “16 of 19” (MI308X) tallies mix claim types — **15 of the 41 claims** (9/22 A30, 6/19 MI308X) are directional `measured ≥ roofline` assertions, 15 are two-sided total-time checks (12/15 passed, several with wide bands), and 11 are trace checks (10/11 passed). Use the cell errors above as the headline.
+- *Less calibration & negative transfer:* decode-only calibration median `|error|` is `19.8%` (`−8.8%` to `+36.8%`); uncalibrated runs `0.67–0.93×` measured/estimate (median `|error|` `28.9%`). Applying stock GLM-5.3 ratios to the tuned-path `node2` MTP cells runs `−31.6%` to `−12.2%` (median `−19.5%`); see [negative results](negative-results.md) for reproducible and unbundled failures.
+<!-- END GEN:validation-evidence-cards -->
 
 ## Results
 
@@ -24,41 +40,44 @@ The cases ship in a clone or the sdist, not in the wheel. `--cases DIR` runs you
   <img alt="Kernel-level estimate and roofline bound as a fraction of the measured step" src="img/validation.png">
 </picture>
 
-| Group | Measured ÷ estimate | Measured ÷ roofline | Not independent of the cases |
-|---|---|---|---|
-| GLM-5.3 decode, MI308X TP8 (4 cases) | 1.08–1.29 | 3.00–8.50 | kernel counts (the B1 census trace); MoE, attention and BMM tables (measured at its shapes) |
-| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.72 / 2.05 | 4.22 / 3.84 | the same counts and tables; MoE up to 16K tokens from the large-M table |
-| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.33–1.88 | 3.70–5.58 | kernel counts (a trace of the FP8-attention path); the MoE table (measured at its shapes); read bandwidth for `hot50k` (possibly fitted on its run) |
-| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 | kernel counts (the same vLLM run); the device profile (the same GPU) |
+<!-- BEGIN GEN:validation-step-summary -->
+| Group | Measured ÷ estimate | Measured ÷ roofline | GEMM measured share | Not independent of the cases |
+|---|---|---|---:|---|
+| GLM-5.3 decode, MI308X TP8 (4 rows) | 1.08–1.29 | 3.00–8.50 | 100% | kernel counts (the B1 census trace); MoE, indexer and BMM tables (MLA table is `rows=1` only; `rows=6` borrows `rows=1`) |
+| GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.66 / 1.99 | 4.22 / 3.84 | 100% | the same counts and tables; MoE up to 16K tokens from the large-M table |
+| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.33–1.88 | 3.70–5.58 | 42%–66% | kernel counts (a trace of the FP8-attention path); the MoE table (measured at its shapes); read bandwidth for `hot50k` (possibly fitted on its run) |
+| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.91–1.23 | 1.18–1.33 | **0%** | **all GEMMs borrowed/analytical** (5/5 shapes absent; B1 total relies on `3.46×` error cancellation); kernel counts from same vLLM run; profile from same GPU |
+<!-- END GEN:validation-step-summary -->
 
 No row is a prediction written before its measurement.
 
-- **The estimate is below every MI308X step.** What is left (1.08–2.05×) is time the model does not explain: per-kernel efficiency, graph gaps, scheduling. It is not an error bar.
-- **GLM-5.3 decode is close** because its experts, MLA attention, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes, which is why these rows are not an independent test.
+- **The estimate is below every MI308X step.** What is left (1.08–1.99×) is time the model does not explain: per-kernel efficiency, graph gaps, scheduling. It is not an error bar.
+- **GLM-5.3 decode is close** because its experts, indexer and absorbed-MLA BMMs are priced from tables measured at its shapes (and MLA attention borrows from `rows=1` at the same `(8, 1, 576)` head/dim shape), which is why these rows are not an independent test.
 - **DeepSeek-V4.1-Flash is farther** because its packed sparse attention has no measured table and is priced analytically. Pricing its EP4 experts from a table (0.6.0) brought the four cases from 1.57–2.38 to 1.33–1.88.
-- **A roofline alone misses a step by 3–8×** on MI308X. At GLM-5.3 B1 the bound is 4.0 ms against a 32.7 ms step.
-- **On the A30 the engine measures 5–9% below the estimate** at decode (0.91–0.95). A dense model with 145 GEMMs, no MoE and no collectives is what the method handles best.
+- **A roofline alone misses a step by 3–8.5×** on MI308X, and note that `roofline_ms` counts only weights, KV cache and FLOPs — it **excludes** collectives (`roofline_plus_comm_ms`) and activation traffic, and uses the 4,924 GB/s trace-fitted marginal read rate rather than the 3,124 GB/s stream micro-benchmark (1.58× lower; pass `decode --stream` for the strict micro-benchmark rate). For GLM-5.3 B1 census (33.8 ms): roofline is 3.98 / 5.52 ms without/with AR (gap 8.50 / 6.13); across all three read-rate references: **stream 5.4×** (3,124 GB/s, 6.27 ms; 4.3× with AR) / **fitted 8.5×** (4,924 GB/s, 3.98 ms) / **board 9.2×** (5,325 GB/s, 3.68 ms; 6.5× with AR).
+- **On the A30 the engine measures 5–9% below the estimate** at decode (0.91–0.95), **but with `gemm_measured_share = 0.0` and error cancellation.** None of Qwen3-4B's 5 GEMM shapes are in the bundled `a30` profile: all 4 per-layer GEMMs borrow utilisation from nearby generic / Ergo-TP8 shapes (`nearest-shape`, 11.71 ms at B1) and the LM head falls back to analytical (0.89 ms). At B1, GEMM is overstated (12.60 vs 10.76 ms, `0.85×` meas/est) while attention (`0.41` vs `0.98 ms`, `2.38×`) and `other` (`0.35` vs `0.79 ms`, `2.28×`) are understated; the `0.94×` total is largely cancellation. These rows test nearest-shape borrowing, not exact-shape GEMM lookup.
 - The figure is drawn by [`img/make_validation_svg.py`](img/make_validation_svg.py) from `validate --json`.
 
+<!-- BEGIN GEN:validation-cli-output -->
 ```text
 servedfloor validate, device a30, mi308x: roofline bound and kernel-level estimate vs measured, one row per case (ms)
-case                       model                                 device  phase   layout   B     ctx | roofline kernel est  measured | meas/model    gap  measured basis
-dsv41-8k-b1-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  1    8192 |      3.6       15.3      20.3 |       1.33   5.58  device step; classes: piecewise buckets
-dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.4       20.0      29.9 |       1.49   4.04  device step; classes: piecewise buckets
-dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.7       24.8      41.6 |       1.68   3.89  device step; classes: piecewise buckets
-dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.8       21.2      39.9 |       1.88   3.70  device events in graph replay
-glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    17892.0   36601.4 |       2.05   3.84  client TTFT, unprofiled
-glm53-cold8k-prefill       GLM-5.3                               mi308x  prefill TP8/EP1  -    8192 |    351.9      865.5    1485.2 |       1.72   4.22  client TTFT, unprofiled
-glm53-hot8k-b1-census      GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      33.8 |       1.29   8.50  client chunk gap p50; classes: profiled kernels
-glm53-hot8k-b1-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      32.7 |       1.25   8.22  engine steps/s, unprofiled
-glm53-hot8k-b4-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  4    8192 |      7.6       30.7      38.6 |       1.26   5.08  engine steps/s, unprofiled
-glm53-hot8k-b8-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  8    8192 |     17.0       47.1      51.1 |       1.08   3.00  engine steps/s, unprofiled
-qwen3-4b-a30-decode-b1     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  1    2444 |      9.6       13.4      12.5 |       0.94   1.31  engine steps/s, unprofiled
-qwen3-4b-a30-decode-b16    Qwen/Qwen3-4B                         a30     decode  TP1/EP1 16    2460 |     15.8       19.6      18.6 |       0.95   1.18  engine steps/s, unprofiled
-qwen3-4b-a30-decode-b4     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  4    2441 |     10.8       14.4      13.2 |       0.92   1.22  engine steps/s, unprofiled
-qwen3-4b-a30-decode-b8     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  8    2454 |     12.5       16.1      14.7 |       0.91   1.18  engine steps/s, unprofiled
-qwen3-4b-a30-prefill-2k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    2048 |    135.2      166.7     179.6 |       1.08   1.33  client TTFT, unprofiled
-qwen3-4b-a30-prefill-8k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    8192 |    665.5      704.0     867.3 |       1.23   1.30  client TTFT, unprofiled
+case                       model                                 device  phase   layout   B     ctx | roofline kernel est  measured | meas/model    gap  gemm%  measured basis
+dsv41-8k-b1-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  1    8192 |      3.6       15.3      20.3 |       1.33   5.58    42%  device step; classes: piecewise buckets
+dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.4       20.0      29.9 |       1.49   4.04    42%  device step; classes: piecewise buckets
+dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.7       24.8      41.6 |       1.68   3.89    43%  device step; classes: piecewise buckets
+dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.8       21.2      39.9 |       1.88   3.70    66%  device events in graph replay
+glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    18401.4   36601.4 |       1.99   3.84   100%  client TTFT, unprofiled
+glm53-cold8k-prefill       GLM-5.3                               mi308x  prefill TP8/EP1  -    8192 |    351.9      897.4    1485.2 |       1.66   4.22   100%  client TTFT, unprofiled
+glm53-hot8k-b1-census      GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      33.8 |       1.29   8.50   100%  client chunk gap p50; classes: profiled kernels
+glm53-hot8k-b1-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.2      32.7 |       1.25   8.22   100%  engine steps/s, unprofiled
+glm53-hot8k-b4-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  4    8192 |      7.6       30.7      38.6 |       1.26   5.08   100%  engine steps/s, unprofiled
+glm53-hot8k-b8-stepfit     GLM-5.3                               mi308x  decode  TP8/EP1  8    8192 |     17.0       47.1      51.1 |       1.08   3.00   100%  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b1     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  1    2444 |      9.6       13.4      12.5 |       0.94   1.31     0%  engine steps/s, unprofiled  [cancel 3.46x]
+qwen3-4b-a30-decode-b16    Qwen/Qwen3-4B                         a30     decode  TP1/EP1 16    2460 |     15.8       19.6      18.6 |       0.95   1.18     0%  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b4     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  4    2441 |     10.8       14.4      13.2 |       0.92   1.22     0%  engine steps/s, unprofiled
+qwen3-4b-a30-decode-b8     Qwen/Qwen3-4B                         a30     decode  TP1/EP1  8    2454 |     12.5       16.1      14.7 |       0.91   1.18     0%  engine steps/s, unprofiled
+qwen3-4b-a30-prefill-2k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    2048 |    135.2      166.7     179.6 |       1.08   1.33     0%  client TTFT, unprofiled
+qwen3-4b-a30-prefill-8k    Qwen/Qwen3-4B                         a30     prefill TP1/EP1  -    8192 |    665.5      704.0     867.3 |       1.23   1.30     0%  client TTFT, unprofiled
 
 per class, for the cases with measured kernel durations (calls per step; ms per step)
 case                       class      calls model calls meas   est ms  meas ms meas/model  flag
@@ -103,65 +122,76 @@ stack: cases run on another engine or device than the model's kernel counts were
 
 throughput cases: closed-loop output tok/s predicted from calibration cases (named per case), error = predicted / measured - 1
 case                                     cell             C yield | measured predicted   error  at est | TPOT p50    interval  tier
-dsv41-tput-8k-50k-100k-c8                hot50k-c8        8  3.92 |    614.0     625.6   +1.9%  +37.5% |     11.4    8.8-14.6  calibrated
-dsv41-tput-8k-50k-100k-c8                hot100k-c8       8  3.68 |    505.5     483.4   -4.4%  +27.1% |     13.5    9.6-18.6  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c7        7  3.48 |    278.8     294.5   +5.6%  +34.6% |     20.6   12.0-26.3  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c8        8  3.48 |    312.0     307.3   -1.5%  +27.9% |     22.4   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c9        9  3.48 |    285.4     319.8  +12.0%  +46.7% |     26.7   13.4-31.4  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            cold8k-c10      10  3.48 |    324.6     330.8   +1.9%  +34.4% |     25.4   14.0-33.9  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c7        7  3.48 |    311.0     329.6   +6.0%  +27.3% |     19.8   13.3-24.0  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c8        8  3.47 |    346.7     345.4   -0.4%  +22.0% |     20.7   14.2-26.2  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c9        9  3.48 |    320.6     361.4  +12.7%  +38.9% |     24.5   15.0-28.3  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            hot50k-c10      10  3.48 |    365.1     375.9   +3.0%  +27.5% |     23.3   15.8-30.3  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c7       7  3.48 |    211.8     228.1   +7.7%  +38.7% |     27.6   14.9-33.8  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c8       8  3.48 |    232.1     236.3   +1.8%  +33.5% |     29.9   16.0-37.5  calibrated
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c9       9  3.48 |    215.4     243.7  +13.2%  +49.4% |     35.9   17.0-41.1  calibrated  (known outlier)
-glm53-tput-8k-50k-100k-c7-c10            hot100k-c10     10  3.48 |    234.9     250.1   +6.5%  +41.4% |     35.8   18.0-44.7  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  cold8k-c8        8  3.48 |    314.9     307.3   -2.4%  +26.7% |     20.8   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot50k-c8        8  3.47 |    348.4     345.3   -0.9%  +21.3% |     20.6   14.2-26.2  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot100k-c8       8  3.48 |    232.0     236.5   +1.9%  +33.7% |     29.9   15.9-37.5  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  cold8k-c8        8  3.48 |    314.8     307.3   -2.4%  +26.7% |     20.9   12.8-28.9  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot50k-c8        8  3.47 |    349.4     345.3   -1.2%  +21.0% |     20.5   14.2-26.2  calibrated
-glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot100k-c8       8  3.48 |    232.5     236.5   +1.7%  +33.4% |     29.7   15.9-37.5  calibrated
-glm53-tput-8k-50k-100k-c8-node1          cold8k-c8        8  5.53 |    385.3     388.7   +0.9%  +38.3% |     16.2    8.0-22.5  calibrated
-glm53-tput-8k-50k-100k-c8-node1          hot50k-c8        8  4.66 |    408.1     420.9   +3.1%  +29.9% |     14.4   10.6-21.3  calibrated
-glm53-tput-8k-50k-100k-c8-node1          hot100k-c8       8  4.84 |    256.8     278.8   +8.6%  +48.0% |     23.1   11.5-31.4  calibrated
-glm53-tput-8k-50k-100k-c8-node2          cold8k-c8        8  5.43 |    384.9     385.7   +0.2%  +37.0% |     15.2    8.2-22.7  calibrated
-glm53-tput-8k-50k-100k-c8-node2          hot50k-c8        8  5.01 |    441.8     441.1   -0.2%  +26.8% |     14.3    9.8-20.3  calibrated
-glm53-tput-8k-50k-100k-c8-node2          hot100k-c8       8  4.99 |    260.5     282.6   +8.5%  +48.4% |     23.2   11.1-31.0  calibrated
-glm53-tput-8k-50k-100k-c8-node3          cold8k-c8        8  5.50 |    386.0     387.8   +0.5%  +37.6% |     16.4    8.1-22.6  calibrated
-glm53-tput-8k-50k-100k-c8-node3          hot50k-c8        8  4.88 |    429.4     433.8   +1.0%  +27.9% |     14.2   10.1-20.7  calibrated
-glm53-tput-8k-50k-100k-c8-node3          hot100k-c8       8  4.37 |    246.8     265.8   +7.7%  +45.0% |     25.3   12.7-33.1  calibrated
-glm53-tput-8k1k-a                        cold8k-c4        4  3.66 |    238.5     246.0   +3.2%  +22.7% |     14.2    9.2-17.4  calibrated
-glm53-tput-8k1k-a                        cold8k-c8        8  3.41 |    297.8     304.0   +2.1%  +32.3% |     21.6   13.0-29.3  calibrated
-glm53-tput-8k1k-a                        hot8k-c1         1  3.29 |    101.0      98.7   -2.2%  +15.5% |      9.4    8.6-11.7  calibrated
-glm53-tput-8k1k-a                        hot8k-c4         4  3.38 |    314.6     330.1   +4.9%   +9.6% |     10.6    9.9-14.0  calibrated
-glm53-tput-8k1k-a                        hot8k-c8         8  3.42 |    479.2     492.2   +2.7%  +15.7% |     14.3   13.0-18.9  calibrated
-glm53-tput-8k1k-b                        cold8k-c1        1  3.69 |    100.1      97.0   -3.1%  +19.0% |      8.9    7.7-10.4  calibrated
-glm53-tput-8k1k-b                        cold8k-c4        4  3.52 |    225.3     240.0   +6.5%  +26.2% |     15.2    9.5-17.9  calibrated
-glm53-tput-8k1k-b                        cold8k-c8        8  3.52 |    305.5     309.4   +1.3%  +31.7% |     21.7   12.6-28.7  calibrated
-glm53-tput-8k1k-b                        hot8k-c1         1  3.39 |    104.6     101.6   -2.9%  +14.8% |      9.2    8.4-11.4  calibrated
-glm53-tput-8k1k-b                        hot8k-c4         4  3.48 |    328.5     339.7   +3.4%   +8.1% |     11.0    9.6-13.6  calibrated
-glm53-tput-8k1k-b                        hot8k-c8         8  3.51 |    494.4     504.5   +2.0%  +15.0% |     13.9   12.7-18.4  calibrated
+dsv41-tput-8k-50k-100k-c8                hot50k-c8        8  3.92 |    614.0     628.5   +2.4%  +37.5% |     11.4    8.8-14.6  calibrated
+dsv41-tput-8k-50k-100k-c8                hot100k-c8       8  3.68 |    505.5     485.0   -4.1%  +26.6% |     13.5    9.6-18.6  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c7        7  3.48 |    278.8     294.5   +5.6%  +33.0% |     20.6   12.0-26.3  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c8        8  3.48 |    312.0     307.3   -1.5%  +26.3% |     22.4   12.8-28.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c9        9  3.48 |    285.4     319.7  +12.0%  +44.8% |     26.7   13.4-31.4  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            cold8k-c10      10  3.48 |    324.6     330.7   +1.9%  +32.6% |     25.4   14.0-33.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c7        7  3.48 |    311.0     333.1   +7.1%  +27.3% |     19.8   13.3-23.7  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c8        8  3.47 |    346.7     349.3   +0.7%  +22.0% |     20.7   14.2-25.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c9        9  3.48 |    320.6     365.7  +14.1%  +38.9% |     24.5   15.0-28.0  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            hot50k-c10      10  3.48 |    365.1     380.5   +4.2%  +27.5% |     23.3   15.8-29.9  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c7       7  3.48 |    211.8     229.7   +8.4%  +37.7% |     27.6   14.9-33.6  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c8       8  3.48 |    232.1     238.1   +2.6%  +32.5% |     29.9   16.0-37.3  calibrated
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c9       9  3.48 |    215.4     245.6  +14.0%  +48.2% |     35.9   17.0-40.8  calibrated  (known outlier)
+glm53-tput-8k-50k-100k-c7-c10            hot100k-c10     10  3.48 |    234.9     252.0   +7.3%  +40.2% |     35.8   18.0-44.4  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  cold8k-c8        8  3.48 |    314.9     307.3   -2.4%  +25.1% |     20.8   12.8-28.9  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot50k-c8        8  3.47 |    348.4     349.2   +0.2%  +21.3% |     20.6   14.2-26.0  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-a  hot100k-c8       8  3.48 |    232.0     238.2   +2.7%  +32.7% |     29.9   15.9-37.2  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  cold8k-c8        8  3.48 |    314.8     307.3   -2.4%  +25.2% |     20.9   12.8-28.9  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot50k-c8        8  3.47 |    349.4     349.2   -0.1%  +21.0% |     20.5   14.2-26.0  calibrated
+glm53-tput-8k-50k-100k-c8-fixed-yield-b  hot100k-c8       8  3.48 |    232.5     238.2   +2.5%  +32.4% |     29.7   15.9-37.2  calibrated
+glm53-tput-8k-50k-100k-c8-node1          cold8k-c8        8  5.53 |    385.3     388.7   +0.9%  +36.0% |     16.2    8.0-22.5  calibrated
+glm53-tput-8k-50k-100k-c8-node1          hot50k-c8        8  4.66 |    408.1     426.7   +4.6%  +29.9% |     14.4   10.6-21.1  calibrated
+glm53-tput-8k-50k-100k-c8-node1          hot100k-c8       8  4.84 |    256.8     281.2   +9.5%  +46.6% |     23.1   11.5-31.2  calibrated
+glm53-tput-8k-50k-100k-c8-node2          cold8k-c8        8  5.43 |    384.9     385.6   +0.2%  +34.8% |     15.2    8.2-22.7  calibrated
+glm53-tput-8k-50k-100k-c8-node2          hot50k-c8        8  5.01 |    441.8     447.4   +1.3%  +26.8% |     14.3    9.8-20.0  calibrated
+glm53-tput-8k-50k-100k-c8-node2          hot100k-c8       8  4.99 |    260.5     285.0   +9.4%  +47.0% |     23.2   11.1-30.7  calibrated
+glm53-tput-8k-50k-100k-c8-node3          cold8k-c8        8  5.50 |    386.0     387.7   +0.4%  +35.3% |     16.4    8.1-22.6  calibrated
+glm53-tput-8k-50k-100k-c8-node3          hot50k-c8        8  4.88 |    429.4     439.9   +2.4%  +27.9% |     14.2   10.1-20.4  calibrated
+glm53-tput-8k-50k-100k-c8-node3          hot100k-c8       8  4.37 |    246.8     267.9   +8.6%  +43.8% |     25.3   12.7-32.9  calibrated
+glm53-tput-8k1k-a                        cold8k-c4        4  3.66 |    238.5     246.0   +3.2%  +21.6% |     14.2    9.2-17.4  calibrated
+glm53-tput-8k1k-a                        cold8k-c8        8  3.41 |    297.8     304.0   +2.1%  +30.7% |     21.6   13.0-29.3  calibrated
+glm53-tput-8k1k-a                        hot8k-c1         1  3.29 |    101.0      98.8   -2.2%  +15.5% |      9.4    8.6-11.7  calibrated
+glm53-tput-8k1k-a                        hot8k-c4         4  3.38 |    314.6     330.9   +5.2%   +9.6% |     10.6    9.9-14.0  calibrated
+glm53-tput-8k1k-a                        hot8k-c8         8  3.42 |    479.2     494.0   +3.1%  +15.7% |     14.3   13.0-18.8  calibrated
+glm53-tput-8k1k-b                        cold8k-c1        1  3.69 |    100.1      97.0   -3.1%  +18.6% |      8.9    7.7-10.4  calibrated
+glm53-tput-8k1k-b                        cold8k-c4        4  3.52 |    225.3     240.0   +6.5%  +25.1% |     15.2    9.5-17.9  calibrated
+glm53-tput-8k1k-b                        cold8k-c8        8  3.52 |    305.5     309.4   +1.3%  +30.0% |     21.7   12.6-28.7  calibrated
+glm53-tput-8k1k-b                        hot8k-c1         1  3.39 |    104.6     101.7   -2.8%  +14.8% |      9.2    8.4-11.4  calibrated
+glm53-tput-8k1k-b                        hot8k-c4         4  3.48 |    328.5     340.5   +3.7%   +8.1% |     11.0    9.6-13.6  calibrated
+glm53-tput-8k1k-b                        hot8k-c8         8  3.51 |    494.4     506.4   +2.4%  +15.0% |     13.9   12.7-18.4  calibrated
 warning (7 cases): prefill ratio measured at a 8192-token context, this workload's is 107527
 warning (7 cases): prefill ratio measured at a 8192-token context, this workload's is 53763
 warning (1 case): concurrency 10 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (1 case): concurrency 9 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (2 cases): fewer than 2,048 new tokens: a TTFT-based prefill ratio includes per-request client and scheduling time and overstates prefill
 warning (2 cases): prefill ratio measured at 8192 new tokens, this workload prefills 576
-40 cells: median |error| 2.6%, max 13.2%, 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 28.9%
+40 cells: median |error| 2.7%, p90 9.4%, max 14.1% (signed median +2.5%, mean +3.3%, 32/40 positive; P10..P90 -2.4%..+9.4%), 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 28.9%
+calibration cost: DeepSeek-V4.1-Flash (fp8_attention_mono): 2 ratios -> 2 cells, GLM-5.3: 4 ratios -> 38 cells
 TPOT p50 inside the printed interval for 40/40 cells, inside the model's raw (not tier-widened) interval for 30/40
-decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 20.4%, error -8.4% to +37.9%
+decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 19.8%, error -8.8% to +36.8%
 ```
+<!-- END GEN:validation-cli-output -->
 
 Times are ms per verify step (decode) or per prompt (prefill). GLM-5.3 B1 appears twice: once as a client chunk gap (the case with a kernel census) and once as engine steps/s.
 
 ## Pre-registered step estimates
 
-Two sets of step predictions were pushed with their pass lines before the measurement ([protocol](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/)). Neither is in the table above.
+Two sets of step predictions were pushed with their pass lines before the measurement ([protocol](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/)). Neither is in the table above. Claim tallies are **not** accuracy: the 41 claims span only 15 measured cells — 15 are directional `measured ≥ roofline` checks (15/15 passed), 15 are two-sided total-time checks (12/15 passed), and 11 are trace-level class/count checks. Several two-sided passes sit inside intentionally wide bands.
 
-- **A30, Qwen3-1.7B** (a model not measured before): 21 of 22 claims held. Decode at B16 came out 22% above the estimate against a 20% line ([results](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-a30/results/)).
-- **MI308X, Qwen3-4B, vLLM 0.34 ROCm** (nothing measured on that stack before): 16 of 19 held by the registered scorer, two of the B1 passes being artefacts of a scorer defect. Decode at B1 came out 24% below the estimate, because the engine switched GEMM kernels at small batch, and prefill at 2,048 tokens 15% below ([results](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-4b-mi308x/results/)).
+<!-- BEGIN GEN:validation-prereg-table -->
+| Pre-registration | Cells | Claims (roofline / two-sided / trace) | Per-cell `measured ÷ est − 1` | Median / max `\|error\|` | ≤ 10% | > 20% |
+|---|---:|---|---|---:|---:|---:|
+| [A30 (`qwen3-a30`)](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-a30/results/) (Qwen3-1.7B + Qwen3-4B 8K/15K) | 9 | 21/22 (9/9, 8/9, 4/4) | 1.7B decode +1.3% / +5.6% / +8.8% / +22.4%; prefill +26.7% / +35.1%; 4B decode −4.0% / −2.0% / +2.8% | 5.6% / 35.1% | 6/9 | 3/9 |
+| [MI308X (`qwen3-4b-mi308x`)](https://github.com/yuzhouo7/servedfloor/tree/main/examples/prereg/qwen3-4b-mi308x/results/) (Qwen3-4B, vLLM 0.34 ROCm) | 6 | 16/19 (6/6, 4/6, 6/7) | decode −24.3% / +13.8% / +15.8% / +21.5%; prefill −14.6% / +17.3% | 16.5% / 24.3% | 0/6 | 2/6 |
+| **Combined** | **15** | **37/41 (15/15, 12/15, 10/11)** | — | **14.6% / 35.1%** | **6/15** | **5/15** |
+<!-- END GEN:validation-prereg-table -->
+
+- **A30**: 1.7B decode B16 missed at +22.4% against a 0.85–1.20 line; prefill at +26.7% and +35.1% passed only because the pre-registered line was wide (0.95–1.60).
+- **MI308X**: every cell missed the point estimate by 13.8–24.3% (0/6 within 10%); +21.5% (decode B16) and +17.3% (prefill 8K) passed because the pre-registered lines were wide (0.90–2.40 and 0.90–2.00). Under the registered scorer, two B1 passes (`D3-B1`, `D4-B1`) and one miss (`D5-B1`) are artefacts of a scorer defect (`wvSplitK` booked as `other`); with that fixed the tally is still 16/19, but the misses move from `D2-B1`, `D5-B1`, `P2-2048` to `D2-B1` (−24.3%), `D4-B1` and `P2-2048` (−14.6%).
+- Run `python3 examples/reproduce.py` to re-score all 15 timing cells directly from `results/raw/*.log` against `predictions.json` and `score.json` (the 11 trace-only claims need the optional trace tarball on the `v0.5.0` release).
 
 ## Reading the class table
 
@@ -192,7 +222,7 @@ A30: Qwen/Qwen3-4B at revision `1cfa9a72`, vLLM 0.16, torch 2.9.1+cu128, TP1, CU
 | Quantity | How | Cases |
 |---|---|---|
 | Engine step time | Iteration counter at 5 Hz while all B requests decode (8–13 s windows), median of 5 waves (spread < 0.5%). All requests share one 2,000-token prompt and generate 900 tokens; `ctx` is taken at the window midpoint | `qwen3-4b-a30-decode-b*` |
-| Kernel durations | One step from a separate profiler window (median of about 58). At B1 the kernels sum to 12.52 ms against a 12.55 ms step: no host gaps | class rows, spec `[kernels]` counts |
+| Kernel durations | One step from a separate profiler window (median of about 58). At B1 the kernels sum to 12.54 ms (exact 12.5384 ms) against a 12.55 ms step: no host gaps | class rows, spec `[kernels]` counts |
 | Client time to first token | One unique prompt, 7 sequential requests, median | `qwen3-4b-a30-prefill-*` |
 
 Cascade attention is off because the model reads every request's KV. With it on, vLLM reads a shared prefix once from B8 upwards: B8 was 10% slower and B16 7% faster than with it off.
@@ -210,6 +240,7 @@ Cascade attention is off because the model reads every request's KV. With it on,
 
 These use uniform routing, so the GLM-5.3 B1 estimate is 27.9 ms here against 26.2 ms with measured routing. DeepSeek-V4.1-Flash books its attention projections under `attn` and its router and shared experts under `other`, so its `gemm` column is zero. `--scenario` picks `fp8_attention` (default), `fp8_attention_mono` (used by `hot50k`: the five attention projections folded into the attention kernels, one all-reduce per target layer) or `bf16_attention` (used by the 8K cases); see [model-spec.md](model-spec.md#bundled-models).
 
+<!-- BEGIN GEN:validation-per-model-outputs -->
 ```bash
 servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 4 8 --ctx 8192
 ```
@@ -225,6 +256,7 @@ kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured
   8/1    1    6    8192 |        4.61         27.88          215      26.9 |  11.04   8.47   2.13   1.46   1.97   2.80
   8/1    4    6    8192 |       11.77         37.98          632      79.0 |  11.02  17.29   2.86   1.68   1.97   3.15
   8/1    8    6    8192 |       17.01         47.12         1019     127.3 |  12.24  24.05   3.37   1.97   1.97   3.52
+  gemm priced from: measured table (measured)
   moe priced from: measured table (measured)
   attention priced from: measured table (measured), measured table (nearest-shape)
 device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
@@ -238,13 +270,14 @@ servedfloor decode --model dsv41 --device mi308x --tp 4 --ep 4 --rows 6 --batch 
 DeepSeek-V4.1-Flash scenario=fp8_attention  params 763.2B, active 17.1B (excl. lookup/unread 197.8B), checkpoint 510.3 GB
  TP/EP   B rows     ctx  GB/rank  kv GB  mem ms  cmp ms    bind tok/s at bound  AR ms +AR at bound
   4/4    1    6    8192    16.85   0.02    3.42    0.20  memory           1753   0.58         1498
-  4/4    4    6    8192    48.35   0.10    9.82    0.78  memory           2444   0.77         2266
-  4/4    8    6    8192    78.57   0.19   15.95    1.56  memory           3008   0.98         2834
+  4/4    4    6    8192    48.35   0.10    9.82    0.79  memory           2444   0.77         2266
+  4/4    8    6    8192    78.57   0.19   15.95    1.58  memory           3008   0.98         2834
 kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
  TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
   4/4    1    6    8192 |        3.42         16.56          362      90.6 |   0.00   4.83   6.60   0.54   3.34   1.26
   4/4    4    6    8192 |        9.82         25.23          951     237.8 |   0.00  12.94   6.66   0.72   3.34   1.56
   4/4    8    6    8192 |       15.95         34.05         1410     352.4 |   0.00  21.15   6.76   0.92   3.36   1.86
+  gemm priced from: measured table (measured), measured table (nearest-shape)
   moe priced from: measured table (measured)
   attention priced from: analytical (no measured table in this device / spec)
 device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
@@ -257,10 +290,11 @@ servedfloor prefill --model glm53 --device mi308x --tp 8 --new 8192 131072
 ```text
 GLM-5.3  TP8/EP1  chunk 8192
   cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
-       0     8192      1 |       0.35         0.87      9465 |        865.5         865.5   compute          1.00
-       0   131072     16 |       9.53        17.89      7326 |        865.5        1364.4   compute          1.00
-last chunk by class (ms): attention 544.0, comm 66.3, draft 42.2, gemm 427.4, moe 271.4, other 13.0
+       0     8192      1 |       0.35         0.90      9129 |        897.4         897.4   compute          1.00
+       0   131072     16 |       9.53        18.40      7123 |        897.4        1396.2   compute          1.00
+last chunk by class (ms): attention 544.0, comm 97.8, draft 42.6, gemm 427.4, moe 271.4, other 13.0
 last chunk moe, target and draft, priced from (ms): measured table 275.0
+all-reduce: measured engine all-reduce (extrapolated)
 kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound
 ```
 
@@ -271,9 +305,11 @@ servedfloor prefill --model dsv41 --device mi308x --tp 4 --ep 4 --new 8192 13107
 ```text
 DeepSeek-V4.1-Flash scenario=fp8_attention  TP4/EP4  chunk 8192
   cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
-       0     8192      1 |       0.25         0.59     13997 |        585.3         585.3   compute          0.74
-       0   131072     16 |       5.14        10.54     12438 |        585.3         731.3   compute          0.74
-last chunk by class (ms): attention 320.1, comm 74.8, draft 36.0, moe 218.5, other 81.9
+       0     8192      1 |       0.25         0.61     13534 |        605.3         605.3   compute          0.74
+       0   131072     16 |       5.21        10.86     12070 |        605.3         751.3   compute          0.74
+last chunk by class (ms): attention 320.1, comm 93.4, draft 37.4, moe 218.5, other 81.9
 last chunk moe, target and draft, priced from (ms): measured table 225.8
+all-reduce: measured engine all-reduce (extrapolated)
 kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound
 ```
+<!-- END GEN:validation-per-model-outputs -->

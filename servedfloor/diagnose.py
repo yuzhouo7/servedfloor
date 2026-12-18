@@ -13,6 +13,7 @@ import csv
 import functools
 import gzip
 import json
+import math
 import re
 import statistics
 from collections import defaultdict
@@ -86,8 +87,12 @@ def _demangle_itanium_prefix(sym: str) -> str | None:
         m = re.match(r"(\d+)", sym[pos:])
         if not m:
             break
-        ln = int(m.group(1))
-        pos += len(m.group(1))
+        digits = m.group(1)
+        pos += len(digits)
+        nz = digits.lstrip("0") or "0"
+        if len(nz) > len(str(n - pos)):
+            break
+        ln = int(nz)
         if pos + ln > n:
             break
         parts.append(sym[pos:pos + ln])
@@ -174,19 +179,23 @@ def discover_rank_traces(paths: list[Path]) -> list[tuple[int, Path]]:
     found: list[Path] = []
     for raw in paths:
         p = Path(raw)
-        if p.is_file():
-            found.append(p)
-        elif p.is_dir():
-            direct = sorted(p.glob("*.pt.trace.json.gz")) + sorted(p.glob("*.pt.trace.json"))
-            if direct:
-                found.extend(direct)
+        try:
+            if p.is_file():
+                found.append(p)
+            elif p.is_dir():
+                next(p.iterdir(), None)  # surface unreadable-directory OSError instead of empty glob
+                direct = sorted(p.glob("*.pt.trace.json.gz")) + sorted(p.glob("*.pt.trace.json"))
+                if direct:
+                    found.extend(direct)
+                else:
+                    nested = sorted(p.glob("rank*/*.pt.trace.json.gz")) + sorted(p.glob("rank*/*.pt.trace.json"))
+                    if not nested:
+                        nested = sorted(p.rglob("*.pt.trace.json.gz")) + sorted(p.rglob("*.pt.trace.json"))
+                    found.extend(nested)
             else:
-                nested = sorted(p.glob("rank*/*.pt.trace.json.gz")) + sorted(p.glob("rank*/*.pt.trace.json"))
-                if not nested:
-                    nested = sorted(p.rglob("*.pt.trace.json.gz")) + sorted(p.rglob("*.pt.trace.json"))
-                found.extend(nested)
-        else:
-            raise core.ServedfloorError(f"no trace file or directory {str(p)!r}")
+                raise core.ServedfloorError(f"no trace file or directory {str(p)!r}")
+        except OSError as e:
+            raise core.ServedfloorError(f"cannot read trace path {str(p)!r}: {e.strerror or e}") from None
     if not found:
         raise core.ServedfloorError(f"no *.pt.trace.json[.gz] trace files found in {[str(x) for x in paths]}")
     dedup = sorted(set(found))
@@ -201,7 +210,8 @@ def _load_trace_events(path: Path) -> list[dict]:
         with opener(path, "rt", encoding="utf-8", errors="replace") as f:
             data = json.load(f)
     except Exception as e:
-        raise core.ServedfloorError(f"failed to parse trace {path}: {e}") from None
+        msg = str(e).splitlines()[0] if str(e) else type(e).__name__
+        raise core.ServedfloorError(f"failed to parse trace {path}: {msg}") from None
     if isinstance(data, dict) and isinstance(data.get("traceEvents"), list):
         return data["traceEvents"]
     if isinstance(data, list):
@@ -226,6 +236,19 @@ def _union_duration_us(intervals: list[tuple[float, float]]) -> float:
     return total + (cur_e - cur_s)
 
 
+def _corr_key(args) -> int | float | str | None:
+    if not isinstance(args, dict):
+        return None
+    corr = args.get("correlation")
+    if isinstance(corr, bool) or corr is None:
+        return None
+    if isinstance(corr, str) or isinstance(corr, int):
+        return corr
+    if isinstance(corr, float) and math.isfinite(corr):
+        return corr
+    return None
+
+
 def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
                          prefill_min_kernels: int = 100, max_steps: int | None = None) -> dict:
     """Isolate pure-decode steps from one rank's Kineto events, dropping prefill chunks.
@@ -233,31 +256,44 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
     Returns dict with `steps` (each containing target/draft/eager kernel buckets, host gaps, in-graph bubble,
     per-kernel-family sums/counts), `prefill_chunks_dropped`, `contaminated_steps_dropped`, and `mode`.
     """
-    rt_name: dict[int, str] = {}
+    if not isinstance(events, list):
+        raise core.ServedfloorError(f"trace events must be a list, got {type(events).__name__}")
+    rt_name: dict[int | float | str, str] = {}
     kernels: list[dict] = []
     for e in events:
         if not isinstance(e, dict):
             continue
         cat = e.get("cat")
+        if not isinstance(cat, str):
+            continue
         if cat == "cuda_runtime":
-            args = e.get("args")
-            if isinstance(args, dict) and "correlation" in args:
-                rt_name[args["correlation"]] = e.get("name", "")
-        elif cat in ("kernel", "gpu_kernel") and e.get("ph", "X") == "X":
+            rname = e.get("name")
+            corr = _corr_key(e.get("args"))
+            if corr is not None and isinstance(rname, str):
+                rt_name[corr] = rname
+        elif cat in ("kernel", "gpu_kernel"):
+            ph = e.get("ph", "X")
+            if not isinstance(ph, str) or ph != "X":
+                continue
+            name = e.get("name")
             dur = e.get("dur")
             ts = e.get("ts")
-            if dur is not None and ts is not None and dur > 0:
-                kernels.append(e)
+            if not (isinstance(name, str) and core._is_finite(dur) and core._is_finite(ts)):
+                continue
+            ts_f, dur_f = float(ts), float(dur)
+            if dur_f <= 0 or not math.isfinite(ts_f + dur_f):
+                continue
+            kernels.append({"ts": ts_f, "dur": dur_f, "name": name, "corr": _corr_key(e.get("args"))})
 
     if not kernels:
         return {"mode": "empty", "steps": [], "prefill_chunks_dropped": 0, "contaminated_steps_dropped": 0}
 
     kernels.sort(key=lambda k: k["ts"])
-    graph_groups: dict[int, list[dict]] = defaultdict(list)
+    graph_groups: dict[int | float | str, list[dict]] = defaultdict(list)
     eager_kernels: list[dict] = []
     for k in kernels:
-        corr = (k.get("args") or {}).get("correlation")
-        rname = rt_name.get(corr, "")
+        corr = k["corr"]
+        rname = rt_name.get(corr, "") if corr is not None else ""
         if "GraphLaunch" in rname:
             graph_groups[corr].append(k)
         else:
@@ -312,6 +348,9 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
             in_graph_bubble_us += max(0.0, (g1 - g0) - g_busy)
         total_idle_us = max(0.0, span_us - busy_us)
         host_gap_us = max(0.0, total_idle_us - in_graph_bubble_us)
+        kernel_sum_us = sum(x["dur"] for x in all_ks)
+        if not all(math.isfinite(x) for x in (span_us, busy_us, in_graph_bubble_us, host_gap_us, kernel_sum_us)):
+            raise core.ServedfloorError("trace timestamps or durations overflow finite floating-point arithmetic")
 
         by_family: dict[str, dict] = {}
         by_class: dict[str, dict] = defaultdict(lambda: {"us": 0.0, "calls": 0})
@@ -340,7 +379,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
             "t0": t0, "t1": t1,
             "span_ms": span_us / 1e3,
             "busy_ms": busy_us / 1e3,
-            "kernel_sum_ms": sum(x["dur"] for x in all_ks) / 1e3,
+            "kernel_sum_ms": kernel_sum_us / 1e3,
             "target_graph_ms": sum(x["dur"] for x in target_ks) / 1e3,
             "draft_graph_ms": draft_us / 1e3,
             "draft_calls": draft_calls,
@@ -427,16 +466,27 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
 def load_pmc_summary(path: Path) -> dict[str, dict]:
     """Load optional rocprofv3 PMC summary (JSON, JSONL, or CSV) keyed by normalized kernel name."""
     core._need_file(path, "PMC summary")
-    text = path.read_text(encoding="utf-8", errors="replace").strip()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError as e:
+        raise core.ServedfloorError(f"cannot read PMC summary {path}: {e.strerror or e}") from None
     if not text:
         return {}
     rows: list[dict] = []
     if path.suffix.lower() == ".csv":
-        rows = list(csv.DictReader(text.splitlines()))
+        if "\x00" in text:
+            raise core.ServedfloorError(f"PMC summary {path}: malformed CSV (contains NUL byte)")
+        try:
+            rows = list(csv.DictReader(text.splitlines()))
+        except csv.Error as e:
+            raise core.ServedfloorError(f"PMC summary {path}: malformed CSV ({e})") from None
     elif path.suffix.lower() == ".jsonl":
         rows = core._read_jsonl(path, "PMC summary")
     else:
-        parsed = json.loads(text)
+        try:
+            parsed = json.loads(text)
+        except ValueError as e:
+            raise core.ServedfloorError(f"PMC summary {path}: not readable JSON ({e})") from None
         if isinstance(parsed, list):
             rows = parsed
         elif isinstance(parsed, dict):
@@ -446,7 +496,9 @@ def load_pmc_summary(path: Path) -> dict[str, dict]:
                 rows = parsed["rows"]
             else:
                 # Direct mapping {kernel_name: {metric: val}}
-                rows = [{"kernel": k} | (v if isinstance(v, dict) else {"value": v}) for k, v in parsed.items()]
+                rows = [(v if isinstance(v, dict) else {"value": v}) | {"kernel": k} for k, v in parsed.items()]
+        else:
+            raise core.ServedfloorError(f"PMC summary {path}: expected JSON object or array, got {type(parsed).__name__}")
 
     out: dict[str, dict] = {}
     name_keys = ("kernel", "Kernel_Name", "KernelName", "name")
@@ -457,17 +509,22 @@ def load_pmc_summary(path: Path) -> dict[str, dict]:
     for r in rows:
         if not isinstance(r, dict):
             continue
-        raw_name = next((str(r[k]) for k in name_keys if r.get(k)), None)
+        raw_name = next((r[k] for k in name_keys if isinstance(r.get(k), str) and r[k]), None)
         if not raw_name:
             continue
         norm = normalize_kernel_name(raw_name)
         metrics: dict[str, float] = {}
         for mk in metric_keys:
-            if mk in r and r[mk] not in (None, ""):
+            val = r.get(mk)
+            if isinstance(val, bool) or val is None or val == "":
+                continue
+            if isinstance(val, (int, float, str)):
                 try:
-                    metrics[mk] = float(r[mk])
-                except (TypeError, ValueError):
-                    pass
+                    fv = float(val)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(fv):
+                    metrics[mk] = fv
         if metrics:
             out[norm] = metrics
     return out
@@ -516,7 +573,6 @@ def _class_work(model: core.Model, res: dict) -> dict[str, dict[str, float]]:
 def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, ep: int, batch: int, rows: int) -> dict[str, float]:
     """Per-class hardware roofline floor (ms) matching servedfloor's class taxonomy."""
     bw = device["hbm_read_gbps"] * 1e6  # bytes per ms
-    peaks = device["gemm_peak_tflops"]
     gclass = model.spec.get("gemm_class", {})
     kspec = model.spec.get("kernels", {})
     out: dict[str, float] = defaultdict(float)
@@ -528,7 +584,10 @@ def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, e
     # A compute-bound class is floored by FLOPs / peak.
     tok_t = batch * rows
     split = set(model.spec["parallel"]["tp_split"])
-    for role, fmt in model.spec.get("compute_format", {}).items():
+    for role in dict.fromkeys(k.split(".", 1)[-1] for k in model.spec.get("compute_format", {})):
+        fmt = model.compute_format(role, "target")
+        if fmt is None:
+            continue
         el = model.matmul_elems(role, "target")
         if not el:
             continue
@@ -540,7 +599,7 @@ def _class_roofline_ms(model: core.Model, device: dict, res: dict, *, tp: int, e
             if role in split:
                 el /= tp
             cls = "moe" if role in moe_inc else gclass.get(role, "gemm")
-        f_ms = (2.0 * tok_t * el) / (peaks[core.COMPUTE_FAMILY[fmt]]["tflops"] * 1e9)
+        f_ms = (2.0 * tok_t * el) / (core._peak_tflops(device, core.COMPUTE_FAMILY[fmt]) * 1e9)
         if f_ms > out[cls]:
             out[cls] = f_ms
 
@@ -566,6 +625,10 @@ def diagnose_traces(
     max_steps: int | None = None,
 ) -> dict:
     """Analyze multi-rank Kineto traces and produce a ranked hardware-roofline & kernel-floor bottleneck report."""
+    if not core._is_int(top_n) or top_n < 0:
+        raise core.ServedfloorError(f"--top must be an integer >= 0 (got {top_n!r})")
+    if max_steps is not None and (not core._is_int(max_steps) or max_steps < 1):
+        raise core.ServedfloorError(f"--max-steps must be an integer >= 1 (got {max_steps!r})")
     ranked_files = discover_rank_traces(trace_paths)
     pmc_map = load_pmc_summary(pmc_path) if pmc_path else {}
 
@@ -670,6 +733,8 @@ def diagnose_traces(
     )
     deskewed_kernel_ms = sum(v["deskewed_ms"] for v in fam_stats.values())
     deskewed_step_ms = deskewed_kernel_ms + min_host_gap + min_bubble
+    if not math.isfinite(deskewed_step_ms):
+        raise core.ServedfloorError("trace step duration overflowed finite floating-point arithmetic")
 
     waiting_share = (min_host_gap + min_bubble) / deskewed_step_ms if deskewed_step_ms > 0 else 0.0
     profiler_dominated = waiting_share > WAITING_DOMINATED
@@ -944,7 +1009,8 @@ def diff_traces(
     cand_ms = cs["deskewed_step_ms"]
     delta_ms = round(cand_ms - base_ms, 3)
     saved_ms = round(base_ms - cand_ms, 3)
-    speedup_pct = round((base_ms / cand_ms - 1.0) * 100.0, 2) if cand_ms > 0 else None
+    raw_speedup = (base_ms / cand_ms - 1.0) * 100.0 if cand_ms > 0 else None
+    speedup_pct = round(raw_speedup, 2) if raw_speedup is not None and math.isfinite(raw_speedup) else None
 
     bref = base.get("model_reference")
     cref = cand.get("model_reference")
@@ -958,11 +1024,18 @@ def diff_traces(
         speedup_pct = None  # a ratio of two stalled step totals; the JSON must not carry it as a number either
     gap_closed_pct = None
     if roof_plus_ar is not None and base_ms > roof_plus_ar and base["gap_waterfall"] and cand["gap_waterfall"]:
-        gap_closed_pct = round(100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar), 1)
+        raw_gc = 100.0 * (base_ms - cand_ms) / (base_ms - roof_plus_ar)
+        gap_closed_pct = round(raw_gc, 1) if math.isfinite(raw_gc) else None
 
     b_cls = {c["class"]: c for c in base["classes"]}
     c_cls = {c["class"]: c for c in cand["classes"]}
     waterfall = []
+    def _gain_share(dm: float) -> float | None:
+        if not shares:
+            return None
+        val = -dm / saved_ms * 100.0
+        return round(val, 1) if math.isfinite(val) else None
+
     for ck in ("moe", "gemm", "attention", "comm", "other", "draft"):
         bm = b_cls.get(ck, {}).get("deskewed_ms", 0.0)
         cm = c_cls.get(ck, {}).get("deskewed_ms", 0.0)
@@ -974,7 +1047,7 @@ def diff_traces(
             "base_ms": round(bm, 3),
             "cand_ms": round(cm, 3),
             "delta_ms": dm,
-            "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if shares else None,
+            "share_of_gain_pct": _gain_share(dm),
         })
     for comp, key in (("host_gap", "min_rank_host_gap_ms"), ("in_graph_bubble", "in_graph_bubble_ms")):
         bm, cm = bs[key], cs[key]
@@ -985,7 +1058,7 @@ def diff_traces(
                 "base_ms": round(bm, 3),
                 "cand_ms": round(cm, 3),
                 "delta_ms": dm,
-                "share_of_gain_pct": round(-dm / saved_ms * 100.0, 1) if shares else None,
+                "share_of_gain_pct": _gain_share(dm),
             })
 
     b_kerns = {k["kernel"]: k for k in base.get("all_kernels", base["top_bottlenecks"])}

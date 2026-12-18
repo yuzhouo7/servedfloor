@@ -1,6 +1,7 @@
 {
  "kind": "prefill",
  "model": "glm53",
+ "session": "glm53-8k1k",
  "label": "GLM-5.3 TP8 cold 8,192-token prompt, C1, vLLM 0.34 (pre-release) ROCm: client time to first token",
  "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},
  "measured_basis": "client TTFT, unprofiled",

@@ -111,11 +111,17 @@ target_allreduce_per_layer = 1
 attn_split = "bf16"
 attn_repl = "bf16"
 
+[scenarios.bf16_attention.compute_format]
+attn_split = "bf16"
+attn_repl = "bf16"
+
 [compute_format]
 expert = "fp8"
 shared = "bf16"
 attn_split = "fp8"
 attn_repl = "fp8"
+"draft.attn_split" = "bf16"
+"draft.attn_repl" = "bf16"
 indexer = "bf16"
 compressor = "bf16"
 lm_head = "bf16"

@@ -4,7 +4,7 @@
 
 Per GPU rank, for one decode step, prefill chunk or mixed chunked-prefill step:
 
-- **Roofline bound**: max(bytes ÷ read bandwidth, FLOPs ÷ GEMM peak). Bytes are the weights the step touches, taken from the safetensors headers and re-priced in the served format, split under TP/EP, plus KV and index rows, for the target pass and every draft pass. It is a lower bound only if its inputs are ceilings: the read bandwidth and peak are not exceeded by any kernel, and the bytes are not overstated (uniform routing overstates expert bytes). `--board` uses the nominal board bandwidth for a strict bound.
+- **Roofline bound**: max(bytes ÷ read bandwidth, FLOPs ÷ GEMM peak). Bytes are the weights the step touches, taken from the safetensors headers and re-priced in the served format, split under TP/EP, plus KV and index rows, for the target pass and every draft pass. It **excludes** collectives (`t_comm_ms`, reported separately as `roofline_plus_comm_ms` / `+AR at bound`) and activation traffic, so it is a loose lower bound on the accounted bytes and FLOPs rather than on the full step, and holds only if its inputs are ceilings (uniform routing overstates expert bytes). `--board` uses the nominal board bandwidth for the roofline bound and analytical/folded terms of the kernel-level estimate (measured table lookups are unchanged).
 - **Kernel-level estimate**: sum over kernels of max(bytes ÷ read bandwidth, FLOPs ÷ family peak, measured time for that family and shape, or the minimum kernel duration), plus measured all-reduce time and the declared host, activation and sampling floors. It is not a bound: cold micro-benchmark GEMMs can be slower than the same GEMMs in a warm graph.
 
 Compared with a measured step: **roofline gap** = measured ÷ roofline bound, **measured-to-model ratio** = measured ÷ estimate. Neither is an efficiency, and neither predicts tokens per second; [throughput.md](throughput.md) calibrates the estimate into one.
@@ -26,12 +26,13 @@ kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured
  TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
   8/8    1    1    8192 |        1.59          9.11          110      13.7 |   7.63   0.46   0.15   0.87   0.00   0.00
   8/8    8    1    8192 |        4.52         12.41          644      80.6 |   7.68   3.28   0.22   1.24   0.00   0.00
+  gemm priced from: measured table (nearest-shape)
   moe priced from: analytical (no measured table in this device / spec)
   attention priced from: analytical (no measured table in this device / spec)
 device mi308x: read 4924 GB/s (read rate from an extra measurement record; micro-benchmark 3124 GB/s); peaks bf16 202.69 TF, fp8 383.3 TF; all-reduce: measured engine all-reduce
 ```
 
-At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth, but the estimate is 9.1 ms: about 320 GEMM launches take 7.6 ms. All of that GEMM time is borrowed from other shapes (no Ergo shape was measured), and Ergo has no kernel census, so `other` is zero and the estimate is low.
+At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth (the 0.87 ms all-reduce is 55% of that, 2.46 ms combined), but the estimate is 9.1 ms: about 320 GEMM launches take 7.6 ms. All of that GEMM time is borrowed from other shapes (no Ergo shape was measured), and Ergo has no kernel census, so `other` is zero and the estimate is low.
 
 ## Glossary
 
@@ -121,8 +122,8 @@ A decode step is one verify round: the target pass over `--rows` rows per reques
 - Routing is uniform unless you give measured routing (`--expert-touch`, `--rank-touch`, or `routing` in a case). Uniform overstates expert bytes by tens of percent at B4–B8.
 - Activation traffic only as a declared floor (`[activations]`).
 - Small-kernel counts are declared, not derived. Without them `other` is zero and the estimate is low.
-- The bundled `mi308x` has MoE tables at the GLM-5.3 TP8 and DeepSeek-V4.1-Flash EP4 shapes (target and draft experts) and attention tables only at GLM-5.3 TP8 shapes. The GLM-5.3 table reaches 16,384 tokens per call, so an 8K chunk is priced from it with or without decode rows in the same step; the DeepSeek-V4.1-Flash tables reach 8,192 tokens on one rank's experts, which is a 32K-token step at EP4 with uniform routing. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
-- Collectives: measured engine all-reduce up to 4× the largest measured size, the RCCL table beyond (it can jump at that boundary).
+- The bundled `mi308x` has MoE tables at the GLM-5.3 TP8 and DeepSeek-V4.1-Flash EP4 shapes (target and draft experts) and attention tables only at GLM-5.3 TP8 head/dim shapes (MLA at `rows=1` only, so `rows=6` decode borrows `rows=1` utilisation and reports `nearest-shape`; indexer at `rows=1` and `rows=6`). The GLM-5.3 table reaches 16,384 tokens per call, so an 8K chunk is priced from it with or without decode rows in the same step; the DeepSeek-V4.1-Flash tables reach 8,192 tokens on one rank's experts, which is a 32K-token step at EP4 with uniform routing. Prefill attention never uses a table: it is charged at the large-M GEMM peak and will read low. Prefill uses the absorbed MLA form; a non-absorbed engine does more work.
+- Collectives: measured engine all-reduce (log-log interpolated, flat below the smallest size, extrapolated linearly with the last-segment slope above the largest and reported as `extrapolated`), switching to the RCCL table beyond 4× only when RCCL has measured points larger than the engine table (it can jump at that boundary).
 - A profile is one node and one software stack. Re-measure after a driver, ROCm/CUDA or kernel-library change.
 - Do not use a profiled window's wall or step time: profilers can slow a graph-mode engine to a few percent of its rate. Use its kernel durations and unprofiled totals.
 

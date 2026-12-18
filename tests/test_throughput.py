@@ -50,7 +50,7 @@ class Calibration(unittest.TestCase):
         full = tq.calibration(m, DEV, cases=cases + tq.load_cases([CASES / "glm53-cold8k-prefill.json"]), **kw)
         self.assertEqual(full["tier"], "calibrated")
         self.assertAlmostEqual(full["k_dec"][1], 1.171, places=2)
-        self.assertAlmostEqual(full["k_pf"], 1.72, places=1)
+        self.assertAlmostEqual(full["k_pf"], 1.655, places=2)
 
     def test_bench_cell_fits_one_ratio_and_reproduces_it(self):
         m, w = sf.Model("glm53"), glm_workload()
@@ -196,6 +196,32 @@ class Cli(unittest.TestCase):
         c8 = res[1]["output_tok_s"]
         self.assertAlmostEqual(c8["low"] / c8["point"], 0.85, places=6)
         self.assertTrue(250 < c8["point"] < 350)  # measured 298-315 tok/s at yield 3.4-3.5
+        self.assertIn("[0.85P, 1.15P]", r.stdout)
+
+    def test_uncalibrated_range_and_signed_summary_match_backtest(self):
+        import contextlib
+        import io
+        v = sf.validate_cases(sorted(CASES.glob("*.json")), DEV)
+        s = v["throughput_summary"]
+        cells = [c for r in v["throughput"] for c in r["cells"]]
+        ratios = [c["measured_tok_s"] / c["at_estimate_tok_s"] for c in cells]
+        expected_range = f"{min(ratios):.2f}-{max(ratios):.2f}x"
+        r = self.run_cli("--concurrency", "4", "--yield", "3.5")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(expected_range, r.stdout)
+        self.assertEqual(s["positive_errors"], sum(c["error"] > 0 for c in cells))
+        self.assertAlmostEqual(s["mean_error"], sum(c["error"] for c in cells) / len(cells), places=9)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            tq.print_throughput_validation(v["throughput"])
+        val_out = buf.getvalue()
+        self.assertIn(f"signed median {s['median_error']:+.1%}, mean {s['mean_error']:+.1%}, "
+                      f"{s['positive_errors']}/{s['cells']} positive", val_out)
+        rc = self.run_cli("--concurrency", "4", "--yield", "3.5",
+                          "--decode-ratio", "4:1.0", "--prefill-ratio", "1.0")
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertIn(f"{s['positive_errors']}/{s['cells']} positive, signed median {s['median_error']:+.1%}, "
+                      f"mean {s['mean_error']:+.1%}", rc.stdout)
 
 
 if __name__ == "__main__":

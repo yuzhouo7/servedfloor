@@ -17,7 +17,9 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install ruff==0.15.15
-      - run: ruff check servedfloor tests
+      - run: ruff check servedfloor tests examples/reproduce.py docs/img/make_validation_svg.py scripts/gen_docs.py scripts/eval_sealed.py scripts/prereg_freeze.py
+      - name: Check docs, constants, and validation.svg are in sync
+        run: python -B scripts/gen_docs.py --check
 
   test:
     runs-on: ubuntu-latest
@@ -58,18 +60,31 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build --outdir dist
           ls dist
-      - name: Install the wheel in a fresh venv and run the CLI
+      - name: Install the wheel in a fresh venv and run the README quickstart
         run: |
           python -m venv /tmp/venv-wheel
           /tmp/venv-wheel/bin/pip install dist/*.whl
+          /tmp/venv-wheel/bin/servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json > /dev/null
+          /tmp/venv-wheel/bin/servedfloor validate > /dev/null
+          /tmp/venv-wheel/bin/servedfloor validate --cases examples/validation > /dev/null
+          /tmp/venv-wheel/bin/servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 8 --ctx 8192 > /dev/null
           cd /tmp && /tmp/venv-wheel/bin/servedfloor --version
           /tmp/venv-wheel/bin/servedfloor decode --model ergo --device mi308x --tp 8 --ep 8 --batch 1 --ctx 8192
+          if /tmp/venv-wheel/bin/servedfloor validate 2>/tmp/val-err.txt; then exit 1; fi
+          grep -q "servedfloor:" /tmp/val-err.txt && ! grep -q "Traceback" /tmp/val-err.txt
       - name: Install the sdist in a fresh venv and run the tests from the unpacked sdist
         run: |
           python -m venv /tmp/venv-sdist
           /tmp/venv-sdist/bin/pip install dist/*.tar.gz
           mkdir /tmp/sdist && tar -xzf dist/*.tar.gz -C /tmp/sdist
           cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/python -B -m unittest discover -s tests -v
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/servedfloor check --device mi308x examples/validation/glm53-hot8k-b1-census.json > /dev/null
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/servedfloor validate > /dev/null
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/servedfloor validate --loso > /dev/null
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/python -B examples/reproduce.py
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/python -B scripts/gen_docs.py --check
+          cd /tmp/sdist/servedfloor-* && /tmp/venv-sdist/bin/python -B examples/independent/glm53-mi308x-8k1k/score.py --out /tmp/sdist-score.json
+          diff -u /tmp/sdist/servedfloor-*/examples/independent/glm53-mi308x-8k1k/score.json /tmp/sdist-score.json
 
   collector-smoke:
     runs-on: ubuntu-latest

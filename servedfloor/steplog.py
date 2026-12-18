@@ -110,7 +110,12 @@ def estimate(steps: list[dict], model, device: dict, *, tp: int, ep: int, **kw) 
 
 
 def read(path: Path) -> list[dict]:
-    return parse(Path(path).read_text(encoding="utf-8", errors="replace").splitlines())
+    from .core import ServedfloorError
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise ServedfloorError(f"cannot read iteration log {str(path)!r}: {e.strerror or e}") from None
+    return parse(text.splitlines())
 
 
 def compare(steps: list[dict], res: dict) -> dict:
@@ -136,7 +141,9 @@ def _f(x, fmt="{:.1f}") -> str:
 
 
 def run_cli(a) -> int:
-    from .core import Model, ServedfloorError, load_device
+    from .core import Model, ServedfloorError, _need_positive, _write_text, load_device
+    if a.chunk is not None:
+        _need_positive(chunk=a.chunk)
     steps = read(a.log)
     if not steps:
         raise ServedfloorError(f"{a.log}: no timed iteration lines (vLLM --enable-logging-iteration-details)")
@@ -169,5 +176,5 @@ def run_cli(a) -> int:
                   + "  ".join(f"{_f(x, '{:.0f}')}/{_f(y, '{:.0f}')}" for x, y in zip(m["deciles_ms"], e["deciles_ms"])))
     if a.json:
         res["log"] = str(a.log)
-        a.json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        _write_text(a.json, json.dumps(res, indent=2) + "\n", "JSON output")
     return 0

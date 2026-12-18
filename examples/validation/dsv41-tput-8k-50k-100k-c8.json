@@ -1,6 +1,7 @@
 {
  "kind": "throughput",
  "model": "dsv41",
+ "session": "dsv41-c8",
  "scenario": "fp8_attention_mono",
  "label": "DeepSeek-V4.1-Flash TP4/EP4 DSpark5, FP8 attention, fused (mono) attention path, vLLM 0.34 (pre-release) ROCm: cold 8K, hot 50K and hot 100K (93% cached), 1K out, C8",
  "stack": {"engine": "vLLM", "version": "0.34", "build": "pre-release"},

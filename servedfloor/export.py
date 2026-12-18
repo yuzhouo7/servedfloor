@@ -23,6 +23,7 @@ the neighbour windows of `servedfloor window judge`.  The step time never comes 
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import sys
 
@@ -34,7 +35,8 @@ CASE_CLASSES = (*KERNEL_CLASSES, "draft")
 
 
 def _ranks(summary: dict) -> list[dict]:
-    ranks = [r for r in summary.get("ranks", []) if r.get("kernels")] if isinstance(summary, dict) else []
+    raw = summary.get("ranks", []) if isinstance(summary, dict) else []
+    ranks = [r for r in raw if isinstance(r, dict) and r.get("kernels")] if isinstance(raw, list) else []
     if not ranks:
         raise core.ServedfloorError("summary has no rank with kernel records (is it the --json of `servedfloor rocprof`?)")
     return ranks
@@ -83,6 +85,8 @@ def validation_case(summary: dict, *, model: str, layout: dict, steps: float | N
     """A decode validation case for `servedfloor check`: kernel time per class per step, unprofiled step time.
     Doubts about the step count are appended to ``warnings``."""
     rows = _ranks(summary)
+    if verdict is not None and not isinstance(verdict, dict):
+        raise core.ServedfloorError("window verdict must be a JSON object")
     warn = warnings if warnings is not None else []
     if steps is None and verdict is not None:
         during = (verdict.get("windows") or {}).get("during") or {}
@@ -96,6 +100,12 @@ def validation_case(summary: dict, *, model: str, layout: dict, steps: float | N
                     warn.append(f"the trace spans {span:.1f} s (median over ranks) but the judged window t0..t1 is "
                                 f"{window_s:.1f} s: steps = window step rate x t0..t1 only holds when t0..t1 is the "
                                 "collection period; pass --steps")
+    if steps is not None and (isinstance(steps, bool) or not isinstance(steps, (int, float))
+                              or not math.isfinite(steps) or steps <= 0):
+        raise core.ServedfloorError(f"--steps must be finite and > 0 (got {steps!r})")
+    if step_ms is not None and (isinstance(step_ms, bool) or not isinstance(step_ms, (int, float))
+                                or not math.isfinite(step_ms) or step_ms <= 0):
+        raise core.ServedfloorError(f"--step-ms must be finite and > 0 (got {step_ms!r})")
     if not steps or steps <= 0:
         raise core.ServedfloorError("number of steps in the profiled window unknown: pass --steps or a --window verdict with a step rate")
     if steps < MIN_STEPS:
@@ -136,10 +146,105 @@ def validation_case(summary: dict, *, model: str, layout: dict, steps: float | N
 
 def _load(path, what: str) -> dict:
     core._need_file(path, what)
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise core.ServedfloorError(f"{path}: not readable JSON: {exc}") from exc
+    return core._read_json(path, what)
+
+
+def _collapse_regime(by_batch: dict[int, float]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    prev = None
+    for b in sorted(by_batch):
+        v = by_batch[b]
+        if prev is None or v != prev:
+            out[str(b)] = v
+            prev = v
+    return out
+
+
+def derive_census(cases: list[tuple], model: core.Model | None = None) -> dict:
+    """Derive piecewise batch-keyed `small_per_layer` and `kv_groups[].kernels` tables from multi-batch decode
+    validation cases that carry `measured_classes` call counts."""
+    if not cases:
+        raise core.ServedfloorError("--trace-census needs at least one decode case JSON with measured_classes")
+    per_batch_other: dict[int, list[float]] = {}
+    per_batch_attn: dict[int, list[float]] = {}
+    ident = None
+    m = model
+    for path, case in cases:
+        if case.get("kind") not in (None, "decode"):
+            raise core.ServedfloorError(f"{path.name}: --trace-census accepts decode cases only (got kind={case.get('kind')!r})")
+        if not isinstance(case.get("model"), str) or not isinstance(case.get("layout"), dict):
+            raise core.ServedfloorError(f"{path.name}: case must have string 'model' and object 'layout'")
+        cm = core.Model(case["model"], case.get("scenario"))
+        lay = case["layout"]
+        batch = core._req_int(lay, "batch", f"{path.name} layout")
+        qrows = core._req_int(lay, "rows", f"{path.name} layout")
+        key = (cm.spec["name"], cm.scenario, qrows)
+        if ident is None:
+            ident, m = key, m or cm
+        elif key != ident:
+            raise core.ServedfloorError(f"{path.name}: --trace-census cannot mix models/scenarios/rows ({key} vs {ident})")
+        mcls = case.get("measured_classes")
+        cmap = case.get("class_map") or {}
+        if not isinstance(mcls, list) or not mcls:
+            raise core.ServedfloorError(f"{path.name}: --trace-census requires non-empty 'measured_classes'")
+        if not isinstance(cmap, dict) or not all(isinstance(v, str) for v in cmap.values()):
+            raise core.ServedfloorError(f"{path.name}: 'class_map' must map strings to strings")
+        calls: dict[str, float] = {}
+        for part in mcls:
+            pc = part.get("calls") if isinstance(part, dict) else None
+            if not isinstance(pc, dict):
+                raise core.ServedfloorError(f"{path.name}: each measured_classes entry needs a 'calls' object")
+            for k, cv in pc.items():
+                if isinstance(cv, bool) or not isinstance(cv, (int, float)) or not math.isfinite(cv) or cv < 0:
+                    raise core.ServedfloorError(f"{path.name}: calls[{k!r}] must be finite and >= 0")
+                c = cmap.get(k, k)
+                calls[c] = calls.get(c, 0.0) + float(cv)
+        if "other" in calls:
+            per_batch_other.setdefault(batch, []).append(calls["other"])
+        if "attention" in calls:
+            per_batch_attn.setdefault(batch, []).append(calls["attention"])
+    assert m is not None and ident is not None
+    n_layers = int(m.spec["layers"]["target"])
+    step_raw = m.spec.get("kernels", {}).get("small_per_step", 0)
+    small_step = float(step_raw) if isinstance(step_raw, (int, float)) and not isinstance(step_raw, bool) else 0.0
+    small_by_b = {b: round(max(0.0, statistics.median(vs) - small_step) / n_layers, 2)
+                  for b, vs in sorted(per_batch_other.items())}
+    tgt_kv = [g for g in m.spec.get("kv_groups", []) if g.get("section", "target") == "target"]
+    attn_by_b = None
+    if len(tgt_kv) == 1 and per_batch_attn:
+        kv_layers = int(tgt_kv[0]["layers"])
+        attn_by_b = {b: round(statistics.median(vs) / kv_layers, 2) for b, vs in sorted(per_batch_attn.items())}
+    return {
+        "model": ident[0], "scenario": ident[1], "rows": ident[2], "target_layers": n_layers,
+        "batches": sorted(set(per_batch_other) | set(per_batch_attn)),
+        "small_per_step_subtracted": small_step,
+        "small_per_layer": _collapse_regime(small_by_b) if small_by_b else None,
+        "kv_group_kernels": _collapse_regime(attn_by_b) if attn_by_b else None,
+        "per_batch_raw": {
+            str(b): {
+                "other_calls": round(statistics.median(per_batch_other[b]), 2) if b in per_batch_other else None,
+                "attention_calls": round(statistics.median(per_batch_attn[b]), 2) if b in per_batch_attn else None,
+            }
+            for b in sorted(set(per_batch_other) | set(per_batch_attn))
+        },
+    }
+
+
+def _fmt_toml_map(d: dict[str, float]) -> str:
+    return "{" + ", ".join(f'"{k}" = {int(v) if v == int(v) else v}' for k, v in d.items()) + "}"
+
+
+def print_census(census: dict) -> None:
+    scen = f" ({census['scenario']})" if census["scenario"] else ""
+    print(f"# derived trace census: {census['model']}{scen}, rows={census['rows']}, "
+          f"batches={census['batches']}, layers={census['target_layers']}")
+    if census["small_per_layer"] is not None:
+        print("[kernels]")
+        print(f"small_per_layer = {_fmt_toml_map(census['small_per_layer'])}  "
+              f"# after subtracting small_per_step={census['small_per_step_subtracted']:g}")
+    if census["kv_group_kernels"] is not None:
+        print("[[kv_groups]]")
+        print(f"kernels = {_fmt_toml_map(census['kv_group_kernels'])}")
 
 
 def run(a) -> int:
@@ -165,7 +270,7 @@ def run(a) -> int:
                   "were calibrated on this engine", file=sys.stderr)
         text = json.dumps(case, indent=1) + "\n"
     if a.out:
-        a.out.write_text(text, encoding="utf-8")
+        core._write_text(a.out, text, "output")
     else:
         sys.stdout.write(text)
     return 0

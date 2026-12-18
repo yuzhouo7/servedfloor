@@ -23,6 +23,7 @@ import json
 import math
 import re
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -48,17 +49,28 @@ def parse_metrics(text: str, metrics: dict[str, str] | None = None) -> dict:
 
 def sample(url: str, seconds: float, out: Path, period: float = 1.0, stop=None, metrics: dict[str, str] | None = None) -> int:
     """Append one /metrics sample per period until ``seconds`` pass or ``stop`` (threading.Event) is set; successful scrapes."""
+    if urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        raise core.ServedfloorError(f"window sample --url must use http:// or https:// (got {url!r})")
+    core._need_nonneg_finite(seconds=seconds)
+    core._need_pos_finite(period=period)
     end, n = time.time() + seconds, 0
-    with open(out, "a", encoding="utf-8") as fh:
+    try:
+        fh = open(out, "a", encoding="utf-8")
+    except OSError as exc:
+        raise core.ServedfloorError(f"cannot open sample output {str(out)!r}: {exc.strerror or exc}") from None
+    with fh:
         while time.time() < end and not (stop is not None and stop.is_set()):
             t = time.time()
             try:
                 with urllib.request.urlopen(url, timeout=5) as resp:
                     row = {"t": t, **parse_metrics(resp.read().decode("utf-8", "replace"), metrics)}
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 row = {"t": t, "error": str(exc)}
-            fh.write(json.dumps(row) + "\n")
-            fh.flush()
+            try:
+                fh.write(json.dumps(row) + "\n")
+                fh.flush()
+            except OSError as exc:
+                raise core.ServedfloorError(f"cannot write sample output {str(out)!r}: {exc.strerror or exc}") from None
             n += "error" not in row
             time.sleep(max(0.0, period - (time.time() - t)))
     return n
@@ -107,8 +119,8 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
     after_start = t1 if guard_t1 is None else guard_t1
     if not before_end <= t0 < t1 <= after_start:
         raise core.ServedfloorError("window bounds must satisfy guard-t0 <= t0 < t1 <= guard-t1")
-    if window_s <= 0 or not 0 <= max_slowdown <= 1:
-        raise core.ServedfloorError("--window-s must be positive and --max-slowdown between 0 and 1")
+    if not (window_s > 0) or not (0 <= max_slowdown <= 1) or not (min_running >= 0):
+        raise core.ServedfloorError("--window-s must be positive, --max-slowdown between 0 and 1, and --min-running >= 0")
     wins = {"before": window(samples, before_end - window_s, before_end),
             "during": window(samples, t0, t1),
             "after": window(samples, after_start, after_start + window_s)}
@@ -177,5 +189,5 @@ def run(a) -> int:
                     guard_t0=a.guard_t0, guard_t1=a.guard_t1)
     print_verdict(verdict)
     if a.json:
-        a.json.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
+        core._write_text(a.json, json.dumps(verdict, indent=2) + "\n", "JSON output")
     return 0 if verdict["usable"] else 1

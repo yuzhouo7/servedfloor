@@ -63,15 +63,24 @@ class ServedfloorError(ValueError):
 
 
 def _need_file(path: Path, what: str) -> Path:
-    if not Path(path).is_file():
+    p = Path(path)
+    try:
+        is_f = p.is_file()
+    except (OSError, ValueError) as e:
+        raise ServedfloorError(f"cannot access {what} {str(path)!r}: {getattr(e, 'strerror', None) or e}") from None
+    if not is_f:
         raise ServedfloorError(f"no {what} file {str(path)!r}")
-    return Path(path)
+    return p
 
 
 def _read_jsonl(path: Path, what: str) -> list[dict]:
     """JSON-lines measurement-record rows; a line that is not a JSON object is a one-line error naming file and line."""
+    try:
+        lines = Path(path).read_text(errors="replace", encoding="utf-8").splitlines()
+    except (OSError, ValueError) as e:
+        raise ServedfloorError(f"cannot read {what} {str(path)!r}: {getattr(e, 'strerror', None) or e}") from None
     rows = []
-    for n, line in enumerate(Path(path).read_text(errors="replace", encoding="utf-8").splitlines(), 1):
+    for n, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
@@ -84,23 +93,246 @@ def _read_jsonl(path: Path, what: str) -> list[dict]:
     return rows
 
 
+def _read_json(path: Path, what: str, *, expect_dict: bool = False):
+    """Read a UTF-8 (or gzipped UTF-8) JSON file; unreadable or malformed input is a one-line ServedfloorError."""
+    p = Path(path)
+    try:
+        if p.suffix == ".gz":
+            with gzip.open(p, "rt", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, gzip.BadGzipFile) as e:
+        raise ServedfloorError(f"{what} {p}: not readable JSON ({e})") from None
+    if expect_dict and not isinstance(data, dict):
+        raise ServedfloorError(f"{what} {p}: expected a JSON object, got {type(data).__name__}")
+    return data
+
+
+def _write_text(path: Path, text: str, what: str = "output") -> None:
+    """Write UTF-8 text to `path`; filesystem errors are one-line ServedfloorError messages."""
+    try:
+        Path(path).write_text(text, encoding="utf-8")
+    except (OSError, ValueError) as e:
+        raise ServedfloorError(f"cannot write {what} {str(path)!r}: {getattr(e, 'strerror', None) or e}") from None
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_finite(v) -> bool:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
 def _need_positive(**kw: int) -> None:
-    bad = {k: v for k, v in kw.items() if v < 1}
+    bad = {k: v for k, v in kw.items() if not _is_int(v) or v < 1}
     if bad:
         raise ServedfloorError(" and ".join(f"--{k.replace('_', '-')} must be >= 1 (got {v})" for k, v in bad.items()))
 
 
+def _req_int(obj: dict, key: str, what: str, *, min_val: int = 1, default=...) -> int:
+    if key not in obj:
+        if default is not ...:
+            return default
+        raise ServedfloorError(f"{what}: missing integer field {key!r}")
+    v = obj[key]
+    if not _is_int(v) or v < min_val or not _is_finite(v):
+        raise ServedfloorError(f"{what}: {key!r} must be a finite integer >= {min_val} (got {v!r})")
+    return v
+
+
+def _opt_int(obj: dict, key: str, what: str, *, min_val: int = 1) -> int | None:
+    v = obj.get(key)
+    if v is None:
+        return None
+    if not _is_int(v) or v < min_val or not _is_finite(v):
+        raise ServedfloorError(f"{what}: {key!r} must be a finite integer >= {min_val} (got {v!r})")
+    return v
+
+
+def _req_str(obj: dict, key: str, what: str, *, nonempty: bool = True) -> str:
+    if key not in obj:
+        raise ServedfloorError(f"{what}: missing string field {key!r}")
+    v = obj[key]
+    if not isinstance(v, str) or (nonempty and not v):
+        kind = "non-empty string" if nonempty else "string"
+        raise ServedfloorError(f"{what}: {key!r} must be a {kind} (got {v!r})")
+    return v
+
+
+def _opt_str(obj: dict, key: str, what: str, *, nonempty: bool = False) -> str | None:
+    v = obj.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, str) or (nonempty and not v):
+        kind = "non-empty string" if nonempty else "string"
+        raise ServedfloorError(f"{what}: {key!r} must be a {kind} (got {v!r})")
+    return v
+
+
+def _check_num(v, key: str, what: str, *, gt: float | None = None, ge: float | None = None) -> int | float:
+    if not _is_finite(v) or (gt is not None and v <= gt) or (ge is not None and v < ge):
+        cond = f"> {gt:g}" if gt is not None else f">= {ge:g}" if ge is not None else "finite"
+        raise ServedfloorError(f"{what}: {key!r} must be a finite number {cond} (got {v!r})")
+    return v
+
+
+def _req_num(obj: dict, key: str, what: str, *, gt: float | None = None, ge: float | None = None) -> int | float:
+    if key not in obj:
+        raise ServedfloorError(f"{what}: missing numeric field {key!r}")
+    return _check_num(obj[key], key, what, gt=gt, ge=ge)
+
+
+def _opt_num(obj: dict, key: str, what: str, *, gt: float | None = None, ge: float | None = None) -> int | float | None:
+    v = obj.get(key)
+    return None if v is None else _check_num(v, key, what, gt=gt, ge=ge)
+
+
+def _need_nonneg_finite(**kw: float | None) -> None:
+    for k, v in kw.items():
+        if v is not None and (not _is_finite(v) or v < 0):
+            raise ServedfloorError(f"--{k.replace('_', '-')} must be finite and >= 0 (got {v})")
+
+
+def _need_pos_finite(**kw: float | None) -> None:
+    for k, v in kw.items():
+        if v is not None and (not _is_finite(v) or v <= 0):
+            raise ServedfloorError(f"--{k.replace('_', '-')} must be finite and > 0 (got {v})")
+
+
+def _check_yield(yld: float | None, rows: int, flag: str = "--yield") -> None:
+    if yld is not None and (not _is_finite(yld) or not 1 <= yld <= rows):
+        raise ServedfloorError(f"{flag} must be finite and between 1 and rows ({rows}) (got {yld})")
+
+
 # ----------------------------------------------------------------------------------------------- device profile
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as e:
+        raise ServedfloorError(f"cannot read {str(path)!r}: {e.strerror or e}") from None
 
 
 def _rel(path: Path, base: Path | None = None) -> str:
     """Path relative to `base` (default cwd) for a profile's `sources`; never an absolute path."""
     try:
         return path.resolve().relative_to((base or Path.cwd()).resolve()).as_posix()
-    except ValueError:
+    except (ValueError, OSError):
         return path.name
+
+
+def _record_type(r: dict, what: str) -> str | None:
+    if "type" not in r:
+        return None
+    t = r["type"]
+    if not isinstance(t, str):
+        raise ServedfloorError(f"{what}: 'type' must be a string (got {t!r})")
+    return t
+
+
+def _check_json_finite(val, what: str) -> None:
+    stack = [val]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float) and not math.isfinite(cur):
+            raise ServedfloorError(f"{what}: contains non-finite number {cur!r}")
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+
+
+def _parse_regex_pos_int(tok: str, key: str, what: str) -> int:
+    try:
+        v = int(tok)
+    except ValueError:
+        raise ServedfloorError(f"{what}: {key!r} in 'what' is too large to parse") from None
+    if v < 1 or not _is_finite(v):
+        raise ServedfloorError(f"{what}: {key!r} in 'what' must be a finite integer >= 1 (got {tok!r})")
+    return v
+
+
+def _validate_info_record(r: dict, what: str) -> None:
+    _opt_str(r, "device", what)
+    _opt_int(r, "cu", what, min_val=1)
+    for k in ("torch", "hip", "aiter", "note"):
+        _opt_str(r, k, what)
+    bpt = r.get("board_peak_tflops")
+    if bpt is not None:
+        if not isinstance(bpt, dict):
+            raise ServedfloorError(f"{what}: 'board_peak_tflops' must be a JSON object (got {type(bpt).__name__})")
+        for fk, fv in bpt.items():
+            if not isinstance(fk, str) or not _is_finite(fv) or fv <= 0:
+                raise ServedfloorError(f"{what}: board_peak_tflops[{fk!r}] must be a finite number > 0 (got {fv!r})")
+    cfg = r.get("configs")
+    if cfg is not None:
+        if not isinstance(cfg, dict):
+            raise ServedfloorError(f"{what}: 'configs' must be a JSON object (got {type(cfg).__name__})")
+        _check_json_finite(cfg, f"{what}: 'configs'")
+    gr = r.get("graph_replay")
+    if gr is not None and not isinstance(gr, bool):
+        raise ServedfloorError(f"{what}: 'graph_replay' must be a boolean (got {gr!r})")
+
+
+def _validate_hbm_record(r: dict, what: str, *, require_read_gib: bool) -> tuple[str, int | float | None, int | float]:
+    op = _req_str(r, "op", what)
+    if op not in ("read", "write"):
+        raise ServedfloorError(f"{what}: 'op' must be 'read' or 'write' (got {op!r})")
+    gib = _req_num(r, "gib", what, gt=0) if (require_read_gib and op == "read") else _opt_num(r, "gib", what, gt=0)
+    gbps = _req_num(r, "gbps", what, gt=0)
+    _opt_str(r, "via", what, nonempty=True)
+    _opt_str(r, "what", what)
+    return op, gib, gbps
+
+
+def _validate_gemm_record(r: dict, what: str, *, require_tflops: bool) -> tuple[str, int, int, int, int | float, int | float | None]:
+    fam = _req_str(r, "family", what)
+    m = _req_int(r, "m", what)
+    n = _req_int(r, "n", what)
+    k = _req_int(r, "k", what)
+    us = _req_num(r, "us", what, ge=0)
+    tflops = _req_num(r, "tflops", what, ge=0) if require_tflops else _opt_num(r, "tflops", what, ge=0)
+    return fam, m, n, k, us, tflops
+
+
+def _validate_kernel_min_record(r: dict, what: str) -> tuple[int | float, str]:
+    us = _req_num(r, "us", what, ge=0)
+    note = _opt_str(r, "what", what)
+    return us, "" if note is None else note
+
+
+def _validate_collective_record(r: dict, what: str) -> dict:
+    _req_str(r, "op", what)
+    _req_int(r, "ranks", what, min_val=1)
+    _req_int(r, "bytes", what, min_val=1)
+    _req_num(r, "us", what, gt=0)
+    _opt_str(r, "impl", what)
+    _opt_str(r, "backend", what)
+    _opt_str(r, "what", what)
+    return {k: r.get(k) for k in COLLECTIVE_KEYS if k != "backend" or r.get(k)}
+
+
+def _validate_rccl_record(r: dict, what: str) -> dict:
+    _req_str(r, "cfg", what)
+    _req_str(r, "op", what)
+    _req_int(r, "ranks", what, min_val=1)
+    _req_int(r, "bytes", what, min_val=1)
+    _req_num(r, "us", what, gt=0)
+    _req_num(r, "busbw_gbps", what, ge=0)
+    return {k: r[k] for k in ("cfg", "op", "ranks", "bytes", "us", "busbw_gbps")}
+
+
+def _finite_median(vals: list[float], what: str) -> float:
+    med = statistics.median(vals)
+    if not math.isfinite(med):
+        raise ServedfloorError(f"{what}: median duration overflowed finite float")
+    return med
 
 
 def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None, name: str,
@@ -112,42 +344,67 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
     micro-benchmark), typically taken from kernel durations in a profiled serving window.
     """
     _need_file(records, "records")
+    _need_pos_finite(board_hbm_gbps=board_hbm_gbps)
     for path in ([rccl] if rccl else []) + list(extra or []):
         _need_file(path, "measurement record")
     rows = _read_jsonl(records, "records file")
-    info = next((r for r in rows if r.get("type") == "info"), {})
-    hbm = [r for r in rows if r.get("type") == "hbm"]
-    gemm = [r for r in rows if r.get("type") == "gemm"]
+    info: dict = {}
+    has_info = False
+    hbm: list[dict] = []
+    gemm: list[tuple[str, int, int, int, int | float, int | float]] = []
+    for idx, r in enumerate(rows, 1):
+        base_what = f"{records.name} record #{idx}"
+        t = _record_type(r, base_what)
+        what = f"{base_what} ({t})" if t else base_what
+        if t == "info":
+            _validate_info_record(r, what)
+            if not has_info:
+                info = r
+                has_info = True
+        elif t == "hbm":
+            _validate_hbm_record(r, what, require_read_gib=True)
+            hbm.append(r)
+        elif t == "gemm":
+            fam, m, n, k, us, tflops = _validate_gemm_record(r, what, require_tflops=True)
+            assert tflops is not None
+            gemm.append((fam, m, n, k, us, tflops))
+        elif t in ("kernel_min", "kernel_floor"):
+            _validate_kernel_min_record(r, what)
+        elif t == "collective":
+            _validate_collective_record(r, what)
+        elif t == "rccl":
+            _validate_rccl_record(r, what)
     if not hbm or not gemm:
         raise ServedfloorError(f"{records}: need hbm and gemm records")
 
     def best(op: str) -> dict:
-        cand = [r for r in hbm if r.get("op") == op]
+        cand = [r for r in hbm if r["op"] == op]
         return max(cand, key=lambda r: r["gbps"]) if cand else {}
 
     by_gib: dict[str, float] = {}  # best read per size (a size may have several reads, e.g. reduction and GEMV)
     by_via: dict[str, dict[str, float]] = {}
     for r in hbm:
-        if r.get("op") == "read":
+        if r["op"] == "read":
             g = f"{r['gib']:g}"
             by_gib[g] = max(by_gib.get(g, 0.0), r["gbps"])
             via = by_via.setdefault(g, {})
-            v = r.get("via", "read")
+            v_raw = r.get("via")
+            v = "read" if v_raw is None else v_raw
             via[v] = max(via.get(v, 0.0), r["gbps"])
 
     peaks: dict[str, dict] = {}
-    for r in gemm:
-        fam = r.get("family", "")
+    for fam, m, n, k, _us, tflops in gemm:
         key = "bf16" if fam == "bf16" else "fp8" if fam.startswith("fp8") else None
-        if key and r["tflops"] > peaks.get(key, {}).get("tflops", 0):
-            peaks[key] = {"tflops": r["tflops"], "family": fam, "mnk": [r["m"], r["n"], r["k"]]}
+        if key and tflops > peaks.get(key, {}).get("tflops", 0):
+            peaks[key] = {"tflops": tflops, "family": fam, "mnk": [m, n, k]}
+    best_read = best("read")
     out = {
         "name": name,
         "device": info.get("device"),
         "cu": info.get("cu"),
         "software": {k: info.get(k) for k in ("torch", "hip", "aiter")},
-        "hbm_read_gbps": best("read").get("gbps"),
-        "hbm_read_at_gib": best("read").get("gib"),
+        "hbm_read_gbps": best_read.get("gbps"),
+        "hbm_read_at_gib": best_read.get("gib"),
         "hbm_write_gbps": best("write").get("gbps"),
         "hbm_read_by_gib": by_gib,
         "hbm_read_by_via": by_via,
@@ -168,48 +425,70 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
     if info.get("graph_replay"):
         out["graph_replay"] = True
     extra_gemm: dict[tuple[str, int, int, int], float] = {}
+    extra_entries: list[tuple[Path, list[dict]]] = []
     kernel_rows = list(rows)
     for path in extra or []:
         extra_rows = _read_jsonl(path, "measurement record")
+        extra_entries.append((path, extra_rows))
         kernel_rows += extra_rows
-        for r in extra_rows:
-            if r.get("type") == "gemm" and r.get("us", 0) > 0:
-                extra_gemm[(r["family"], int(r["m"]), int(r["n"]), int(r["k"]))] = float(r["us"])
+        for idx, r in enumerate(extra_rows, 1):
+            base_what = f"{path.name} record #{idx}"
+            t = _record_type(r, base_what)
+            what = f"{base_what} ({t})" if t else base_what
+            if t == "info":
+                _validate_info_record(r, what)
+            elif t == "gemm":
+                fam, m, n, k, us, _tf = _validate_gemm_record(r, what, require_tflops=False)
+                if us > 0:
+                    extra_gemm[(fam, m, n, k)] = float(us)
+            elif t == "rccl":
+                _validate_rccl_record(r, what)
     repeats: dict[tuple[str, int, int, int], list[float]] = defaultdict(list)
-    for r in gemm:
-        if r.get("us", 0) > 0:
-            key = (r["family"], int(r["m"]), int(r["n"]), int(r["k"]))
+    for fam, m, n, k, us, _tf in gemm:
+        if us > 0:
+            key = (fam, m, n, k)
             if key not in extra_gemm:
-                repeats[key].append(float(r["us"]))
-    for (fam, m, n, k), us in repeats.items():  # a shape measured more than once: its median
-        out["gemm_table"].setdefault(fam, []).append([m, n, k, statistics.median(us)])
-    for (fam, m, n, k), us in extra_gemm.items():
-        out["gemm_table"].setdefault(fam, []).append([m, n, k, us])
+                repeats[key].append(float(us))
+    for (fam, m, n, k), us_vals in repeats.items():  # a shape measured more than once: its median
+        out["gemm_table"].setdefault(fam, []).append([m, n, k, _finite_median(us_vals, f"gemm {fam} ({m},{n},{k})")])
+    for (fam, m, n, k), us_f in extra_gemm.items():
+        out["gemm_table"].setdefault(fam, []).append([m, n, k, us_f])
     for fam in out["gemm_table"]:
         out["gemm_table"][fam].sort()
     _add_kernel_tables(out, kernel_rows)
-    for path in extra or []:
+    for path, extra_rows in extra_entries:
         out["sources"][_rel(path, base)] = _sha256(path)
-        for r in _read_jsonl(path, "measurement record"):
-            if r.get("type") == "hbm" and r.get("op") == "read" and r.get("gbps"):
-                # an achieved read bandwidth measured elsewhere (e.g. regressing step time on weight bytes read in a
-                # serving trace); used when it beats the micro-benchmark, the micro-benchmark value is kept
-                out["hbm_read_by_source"] = out.get("hbm_read_by_source", {}) | {r.get("what", "extra"): r["gbps"]}
-                if r["gbps"] > out["hbm_read_gbps"]:
-                    out.setdefault("hbm_read_microbench_gbps", out["hbm_read_gbps"])
-                    out["hbm_read_gbps"] = r["gbps"]
-                    out["hbm_read_at_gib"] = None  # no longer a micro-benchmark size
-                    out["hbm_read_note"] = r.get("what", "")
-            elif r.get("type") in ("kernel_min", "kernel_floor"):
-                out["kernel_min_us"] = r["us"]
-                out["kernel_min_note"] = r.get("what", "")
-            elif r.get("type") == "collective":
-                out["collectives"].append({k: r.get(k) for k in COLLECTIVE_KEYS
-                                           if k != "backend" or r.get(k)})
+        for idx, r in enumerate(extra_rows, 1):
+            t = r.get("type")
+            what = f"{path.name} record #{idx} ({t})" if t else f"{path.name} record #{idx}"
+            if t == "hbm":
+                op, _gib, gbps = _validate_hbm_record(r, what, require_read_gib=False)
+                if op == "read":
+                    # an achieved read bandwidth measured elsewhere (e.g. regressing step time on weight bytes read in a
+                    # serving trace); used when it beats the micro-benchmark, the micro-benchmark value is kept
+                    what_s = r.get("what")
+                    src_key = "extra" if what_s is None else what_s
+                    out["hbm_read_by_source"] = out.get("hbm_read_by_source", {}) | {src_key: gbps}
+                    if out["hbm_read_gbps"] is None or gbps > out["hbm_read_gbps"]:
+                        if out["hbm_read_gbps"] is not None:
+                            out.setdefault("hbm_read_microbench_gbps", out["hbm_read_gbps"])
+                        out["hbm_read_gbps"] = gbps
+                        out["hbm_read_at_gib"] = None  # no longer a micro-benchmark size
+                        out["hbm_read_note"] = "" if what_s is None else what_s
+            elif t in ("kernel_min", "kernel_floor"):
+                us, note = _validate_kernel_min_record(r, what)
+                out["kernel_min_us"] = us
+                out["kernel_min_note"] = note
+            elif t == "collective":
+                out["collectives"].append(_validate_collective_record(r, what))
+    if out["hbm_read_gbps"] is None:
+        raise ServedfloorError(f"{records}: need at least one hbm read record")
     if rccl:
         out["sources"][_rel(rccl, base)] = _sha256(rccl)
-        for r in _read_jsonl(rccl, "measurement record"):
-            out["rccl"].append({k: r[k] for k in ("cfg", "op", "ranks", "bytes", "us", "busbw_gbps")})
+        for idx, r in enumerate(_read_jsonl(rccl, "measurement record"), 1):
+            what = f"{rccl.name} record #{idx} (rccl)"
+            _record_type(r, what)
+            out["rccl"].append(_validate_rccl_record(r, what))
     return out
 
 
@@ -229,13 +508,30 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     ptopk_by_key: dict[tuple, list] = {}
     pgather_by_key: dict[tuple, list] = {}
     moe_kind: dict[tuple, tuple] = {}
-    for r in rows:
-        if r.get("type") == "moe" and r.get("us", 0) > 0:
-            row = [r["tokens"], r["top_k"], r["experts"], r["n"], r["k"], r["distinct"], r["us"]]
-            key = (r["family"], r["tokens"], r["top_k"], r["experts"], r["n"], r["k"])
+    for idx, r in enumerate(rows, 1):
+        if not isinstance(r, dict):
+            raise ServedfloorError(f"record #{idx}: expected a JSON object, got {type(r).__name__}")
+        base_what = f"record #{idx}"
+        t = _record_type(r, base_what)
+        what = f"{base_what} ({t})" if t else base_what
+        if t == "moe":
+            fam = _req_str(r, "family", what)
+            tokens = _req_int(r, "tokens", what)
+            top_k = _req_int(r, "top_k", what)
+            experts = _req_int(r, "experts", what)
+            n = _req_int(r, "n", what)
+            k = _req_int(r, "k", what)
+            distinct = _req_num(r, "distinct", what, gt=0)
+            us = _req_num(r, "us", what, ge=0)
+            lim = _opt_num(r, "swiglu_limit", what, gt=0)
+            qt = _opt_str(r, "quant_type", what, nonempty=True)
+            if us == 0:
+                continue
+            row = [tokens, top_k, experts, n, k, distinct, us]
+            key = (fam, tokens, top_k, experts, n, k)
             # A clamped (SwiGLU limit) or differently quantised layer is another kernel: one curve must not mix them.
             # No swiglu_limit means unclamped; no quant_type means not recorded (older collectors), which matches any.
-            curve, lim, qt = key[:1] + key[2:], r.get("swiglu_limit"), r.get("quant_type")
+            curve = key[:1] + key[2:]
             seen_lim, seen_qt = moe_kind.get(curve, (lim, qt))
             if seen_lim != lim or (qt and seen_qt and qt != seen_qt):
                 raise ServedfloorError(
@@ -243,33 +539,85 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
                     f"{seen_lim} / {lim} or quant_type {seen_qt} / {qt}: build them into separate profiles")
             moe_kind[curve] = (lim, qt or seen_qt)
             moe_by_key[key] = row
-        elif r.get("type") == "attn" and r.get("us", 0) > 0:
-            row = [r["batch"], r["rows"], r["ctx"], r["q_heads"], r["kv_heads"], r["head_dim"], r["us"],
-                   r.get("kv_bytes"), r.get("flops_per_head_token")]
-            attn_by_key[(r["family"], r["batch"], r["rows"], r["ctx"], r["q_heads"], r["kv_heads"], r["head_dim"])] = row
-        elif r.get("type") == "bmm" and r.get("us", 0) > 0:
-            row = [r["b"], r["m"], r["n"], r["k"], r["us"]]
-            bmm_by_key[(r["family"], r["b"], r["m"], r["n"], r["k"])] = row
-        elif r.get("type") == "prefill_indexer" and r.get("us", 0) > 0:
-            if r.get("max_logits_mb") is not None:
-                budgets.add(float(r["max_logits_mb"]))
-            clean = bool(r.get("clean_logits", True))
-            key = (r["family"], r["q_rows"], r["ctx"], r["q_heads"], r["head_dim"], clean)
-            pidx_by_key.setdefault(key, []).append(float(r["us"]))
-        elif r.get("type") == "prefill_topk" and r.get("us", 0) > 0:
-            kpq = r.get("keys_per_q")
-            key = (r["family"], r["q_rows"], r["ctx"], r["k"], round(float(kpq), 1) if kpq else None)
-            ptopk_by_key.setdefault(key, []).append(float(r["us"]))
-        elif r.get("type") == "prefill_gather" and r.get("us", 0) > 0:
-            pgather_by_key.setdefault((r["family"], r["tokens"], r.get("block_size")), []).append(float(r["us"]))
-        elif r.get("type") == "bench_skipped" and r.get("section") == "moe":
-            m = re.match(r"(\S+)\s+E=(\d+)\s+n=(\d+)\s+k=(\d+)", str(r.get("what", "")))
-            fam = r.get("family") or (m and m.group(1))
+        elif t == "attn":
+            fam = _req_str(r, "family", what)
+            batch = _req_int(r, "batch", what)
+            qrows = _req_int(r, "rows", what)
+            ctx = _req_int(r, "ctx", what)
+            qh = _req_int(r, "q_heads", what)
+            kvh = _req_int(r, "kv_heads", what)
+            hd = _req_int(r, "head_dim", what)
+            us = _req_num(r, "us", what, ge=0)
+            kv_b = _opt_num(r, "kv_bytes", what, ge=0)
+            fph = _opt_num(r, "flops_per_head_token", what, ge=0)
+            if us == 0:
+                continue
+            attn_by_key[(fam, batch, qrows, ctx, qh, kvh, hd)] = [batch, qrows, ctx, qh, kvh, hd, us, kv_b, fph]
+        elif t == "bmm":
+            fam = _req_str(r, "family", what)
+            b = _req_int(r, "b", what)
+            m = _req_int(r, "m", what)
+            n = _req_int(r, "n", what)
+            k = _req_int(r, "k", what)
+            us = _req_num(r, "us", what, ge=0)
+            if us == 0:
+                continue
+            bmm_by_key[(fam, b, m, n, k)] = [b, m, n, k, us]
+        elif t == "prefill_indexer":
+            fam = _req_str(r, "family", what)
+            q_rows = _req_int(r, "q_rows", what)
+            ctx = _req_int(r, "ctx", what)
+            q_heads = _req_int(r, "q_heads", what)
+            head_dim = _req_int(r, "head_dim", what)
+            us = _req_num(r, "us", what, ge=0)
+            mlm = _opt_num(r, "max_logits_mb", what, gt=0)
+            clean = r.get("clean_logits", True)
+            if not isinstance(clean, bool):
+                raise ServedfloorError(f"{what}: 'clean_logits' must be a boolean (got {clean!r})")
+            if us == 0:
+                continue
+            if mlm is not None:
+                budgets.add(float(mlm))
+            pidx_by_key.setdefault((fam, q_rows, ctx, q_heads, head_dim, clean), []).append(float(us))
+        elif t == "prefill_topk":
+            fam = _req_str(r, "family", what)
+            q_rows = _req_int(r, "q_rows", what)
+            ctx = _req_int(r, "ctx", what)
+            k = _req_int(r, "k", what)
+            us = _req_num(r, "us", what, ge=0)
+            kpq = _opt_num(r, "keys_per_q", what, gt=0)
+            if us == 0:
+                continue
+            key = (fam, q_rows, ctx, k, round(float(kpq), 1) if kpq else None)
+            ptopk_by_key.setdefault(key, []).append(float(us))
+        elif t == "prefill_gather":
+            fam = _req_str(r, "family", what)
+            tokens = _req_int(r, "tokens", what)
+            us = _req_num(r, "us", what, ge=0)
+            block_size = _opt_int(r, "block_size", what, min_val=1)
+            if us == 0:
+                continue
+            pgather_by_key.setdefault((fam, tokens, block_size), []).append(float(us))
+        elif t == "bench_skipped":
+            sec = _req_str(r, "section", what)
+            raw_what = _opt_str(r, "what", what)
+            reason = _opt_str(r, "reason", what)
+            if sec != "moe":
+                continue
+            raw_fam = _opt_str(r, "family", what)
+            m_re = re.match(r"(\S+)\s+E=(\d+)\s+n=(\d+)\s+k=(\d+)", "" if raw_what is None else raw_what)
+            exp = _opt_int(r, "experts", what, min_val=1)
+            n_val = _opt_int(r, "n", what, min_val=1)
+            k_val = _opt_int(r, "k", what, min_val=1)
+            fam = raw_fam or (m_re and m_re.group(1))
             if not fam:
                 continue
-            out.setdefault("moe_skipped", {}).setdefault(fam, []).append(
-                {f: r.get(f, int(m.group(i)) if m else None) for i, f in enumerate(("experts", "n", "k"), 2)}
-                | {"reason": r.get("reason", "")})
+            out.setdefault("moe_skipped", {}).setdefault(fam, []).append({
+                "experts": exp if "experts" in r else (_parse_regex_pos_int(m_re.group(2), "experts", what) if m_re else None),
+                "n": n_val if "n" in r else (_parse_regex_pos_int(m_re.group(3), "n", what) if m_re else None),
+                "k": k_val if "k" in r else (_parse_regex_pos_int(m_re.group(4), "k", what) if m_re else None),
+                "reason": "" if reason is None else reason,
+            })
     for (fam, *_), row in moe_by_key.items():
         out.setdefault("moe_table", {}).setdefault(fam, []).append(row)
     for (fam, *_), row in attn_by_key.items():
@@ -285,12 +633,13 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
         out["prefill_logits_budget_mb"] = budgets.pop()
     for (fam, q, ctx, qh, hd, clean), us in pidx_by_key.items():
         out.setdefault("prefill_indexer_table", {}).setdefault(fam, []).append(
-            [q, ctx, qh, hd, clean, round(statistics.median(us), 3)])
+            [q, ctx, qh, hd, clean, round(_finite_median(us, f"prefill_indexer {fam}"), 3)])
     for (fam, q, ctx, k, kpq), us in ptopk_by_key.items():
         out.setdefault("prefill_topk_table", {}).setdefault(fam, []).append(
-            [q, ctx, k, round(statistics.median(us), 3)] + ([kpq] if kpq else []))
+            [q, ctx, k, round(_finite_median(us, f"prefill_topk {fam}"), 3)] + ([kpq] if kpq else []))
     for (fam, n, block), us in pgather_by_key.items():  # prefill gather: [tokens, block_size, us]
-        out.setdefault("prefill_gather_table", {}).setdefault(fam, []).append([n, block, round(statistics.median(us), 3)])
+        out.setdefault("prefill_gather_table", {}).setdefault(fam, []).append(
+            [n, block, round(_finite_median(us, f"prefill_gather {fam}"), 3)])
     for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table",
                 "prefill_gather_table"):
         for fam in out.get(key, {}):
@@ -308,10 +657,14 @@ def _loglog(pts: list, x: float) -> float:
     return pts[-1][1]
 
 
+def _rccl_pts(device: dict, op: str, ranks: int) -> list[tuple[float, float]]:
+    return sorted((r["bytes"], r["us"]) for r in device.get("rccl", [])
+                  if r["op"] == op and r["ranks"] == ranks and r["cfg"].startswith(f"tp{ranks}") and "_x" not in r["cfg"])
+
+
 def rccl_us(device: dict, op: str, ranks: int, nbytes: float) -> float | None:
     """Log-log interpolation of measured collective time; below the smallest size returns that size's time."""
-    pts = sorted((r["bytes"], r["us"]) for r in device.get("rccl", [])
-                 if r["op"] == op and r["ranks"] == ranks and r["cfg"].startswith(f"tp{ranks}") and "_x" not in r["cfg"])
+    pts = _rccl_pts(device, op, ranks)
     if not pts:
         return None
     if nbytes <= pts[0][0]:
@@ -323,17 +676,29 @@ def rccl_us(device: dict, op: str, ranks: int, nbytes: float) -> float | None:
 
 
 def collective_us(device: dict, op: str, ranks: int, nbytes: float) -> tuple[float | None, str]:
-    """Measured engine collective (log-log interpolation, clamped at the ends) if any, else the RCCL table."""
-    pts = sorted((c["bytes"], c["us"]) for c in device.get("collectives", [])
-                 if c.get("op") == op and c.get("ranks") == ranks)
-    if pts and nbytes > 4 * pts[-1][0] and rccl_us(device, op, ranks, nbytes) is not None:
-        pts = []  # far beyond the measured engine sizes (e.g. prefill chunks): use the RCCL table, not a clamp
+    """Measured engine collective (log-log interpolation, flat below the smallest size, linear last-segment slope
+    above the largest; falls back to RCCL past 4x only when RCCL has measured points larger than the engine table)."""
+    by_b: dict[float, list[float]] = defaultdict(list)
+    for c in device.get("collectives", []):
+        if c.get("op") == op and c.get("ranks") == ranks:
+            by_b[float(c["bytes"])].append(float(c["us"]))
+    pts = sorted((b, statistics.median(v)) for b, v in by_b.items())
+    if pts and nbytes > 4 * pts[-1][0]:
+        rpts = _rccl_pts(device, op, ranks)
+        if rpts and rpts[-1][0] > pts[-1][0]:
+            pts = []  # far beyond the measured engine sizes and RCCL actually covers larger sizes
     if pts:
         if nbytes <= pts[0][0]:
             return pts[0][1], "measured"
-        if nbytes >= pts[-1][0]:
+        if nbytes == pts[-1][0]:
             return pts[-1][1], "measured"
-        return _loglog(pts, nbytes), "measured"
+        if nbytes < pts[-1][0]:
+            return _loglog(pts, nbytes), "measured"
+        if len(pts) >= 2:
+            (b1, t1), (b2, t2) = pts[-2], pts[-1]
+            slope = max(0.0, (t2 - t1) / (b2 - b1))
+            return t2 + slope * (nbytes - b2), "extrapolated"
+        return pts[-1][1], "extrapolated"
     us = rccl_us(device, op, ranks, nbytes)
     return us, "rccl" if us is not None else "none"
 
@@ -350,12 +715,46 @@ def _warn_no_collectives(device: dict, tp: int) -> None:
               f"as 0 (measure collectives or pass --ar-us)", file=sys.stderr)
 
 
-def _read_gbps(device: dict, board: bool) -> float:
-    """Read bandwidth the roofline bound divides by: the device's measured read, or its board figure with --board."""
-    if board and not device.get("board_hbm_gbps"):
-        raise ServedfloorError(f"device {device.get('name')} has no board_hbm_gbps; rebuild it with --board-hbm-gbps "
-                               f"or drop --board")
-    return device["board_hbm_gbps"] if board else device["hbm_read_gbps"]
+def _read_gbps(device: dict, board: bool = False, stream: bool = False) -> float:
+    """Read bandwidth the roofline bound divides by: measured read (default), stream micro-benchmark (`--stream`),
+    or nominal board figure (`--board`)."""
+    if board and stream:
+        raise ServedfloorError("cannot combine --board and --stream")
+    if board:
+        if not device.get("board_hbm_gbps"):
+            raise ServedfloorError(f"device {device.get('name')} has no board_hbm_gbps; rebuild it with --board-hbm-gbps "
+                                   f"or drop --board")
+        return device["board_hbm_gbps"]
+    if stream:
+        return device.get("hbm_read_microbench_gbps") or device["hbm_read_gbps"]
+    return device["hbm_read_gbps"]
+
+
+def _roofline_by_bandwidth(device: dict, total_bytes: float, t_comp_ms: float, t_comm_ms: float,
+                           meas_ms: float | None = None) -> dict[str, dict]:
+    """Roofline and +AR bounds across stream micro-benchmark, default (fitted), and board read rates when distinct."""
+    out: dict[str, dict] = {}
+    default_bw = float(device["hbm_read_gbps"])
+    mb = device.get("hbm_read_microbench_gbps")
+    board = device.get("board_hbm_gbps")
+    entries: list[tuple[str, float]] = []
+    if mb and not math.isclose(float(mb), default_bw, rel_tol=1e-6):
+        entries.append(("stream", float(mb)))
+    entries.append(("fitted" if entries else "default", default_bw))
+    if board and not math.isclose(float(board), default_bw, rel_tol=1e-6):
+        entries.append(("board", float(board)))
+    if len(entries) <= 1:
+        return {}
+    for label, gbps in entries:
+        t_mem = total_bytes / (gbps * 1e9) * 1e3
+        rf = max(t_mem, t_comp_ms)
+        rpc = rf + t_comm_ms
+        out[label] = {
+            "gbps": gbps, "roofline_ms": round(rf, 4), "roofline_plus_comm_ms": round(rpc, 4),
+            "roofline_gap": round(meas_ms / rf, 2) if meas_ms and rf else None,
+            "roofline_plus_comm_gap": round(meas_ms / rpc, 2) if meas_ms and rpc else None,
+        }
+    return out
 
 
 _FP4_TOKENS = ("fp4", "a16w4", "a8w4", "w4a16", "w4a8")
@@ -512,10 +911,20 @@ def _interp_util(pts: list[tuple], x: float) -> tuple[float, float, bool]:
     return P[-1][1], P[-1][2], False
 
 
+def _peak_tflops(device: dict, family: str) -> float:
+    entry = device["gemm_peak_tflops"].get(family)
+    if not entry:
+        have = sorted(device["gemm_peak_tflops"])
+        raise ServedfloorError(f"device {device.get('name')!r} has no {family!r} peak in gemm_peak_tflops (have {have})")
+    return entry["tflops"]
+
+
 def _peak_flop_us(device: dict, family: str) -> float:
     """FLOP per us at the device's peak for the family's format (fp8 when the family name says so, else bf16)."""
     peaks = device["gemm_peak_tflops"]
-    key = "fp8" if "fp8" in family and "fp8" in peaks else "bf16" if "bf16" in peaks else next(iter(peaks))
+    key = "fp8" if "fp8" in family and "fp8" in peaks else "bf16" if "bf16" in peaks else next(iter(peaks), None)
+    if key is None:
+        return _peak_tflops(device, "fp8" if "fp8" in family else "bf16") * 1e6
     return peaks[key]["tflops"] * 1e6
 
 
@@ -772,6 +1181,7 @@ def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int,
     else:
         only_b, c_pts = next(iter(by_b.items()))
         u, _, inside = _interp_util([(only_b * c, uu, 0.0) for c, uu, _ in c_pts], batch * ctx)
+        inside = inside and (batch == only_b)
     src = "nearest-shape" if borrowed or rw != qrows else "measured" if inside else "extrapolated"
     return max(t0 + sol / u, sol), src  # never below the speed of light, whatever t0 left
 
@@ -914,10 +1324,25 @@ def group_tensors(tensors: dict[str, tuple[str, list, int]]) -> list[dict]:
     return [acc[k] for k in sorted(acc)]
 
 
+_MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024  # matches Hugging Face safetensors limit
+
+
 def _header_from_file(path: Path) -> dict:
-    with path.open("rb") as f:
-        (n,) = struct.unpack("<Q", f.read(8))
-        return json.loads(f.read(n))
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            raw_n = f.read(8)
+            if len(raw_n) < 8:
+                raise ServedfloorError(f"safetensors file {path}: truncated header length")
+            (n,) = struct.unpack("<Q", raw_n)
+            if n > _MAX_SAFETENSORS_HEADER or n > size - 8:
+                raise ServedfloorError(f"safetensors file {path}: header length {n} exceeds file bounds")
+            hdr = json.loads(f.read(n))
+    except (OSError, struct.error, UnicodeDecodeError, ValueError) as e:
+        raise ServedfloorError(f"safetensors file {path}: unreadable header ({e})") from None
+    if not isinstance(hdr, dict):
+        raise ServedfloorError(f"safetensors file {path}: expected JSON object header")
+    return hdr
 
 
 def _header_from_url(url: str) -> dict:
@@ -964,7 +1389,12 @@ def inventory_from_dir(d: Path) -> dict:
     if not shards:
         raise ServedfloorError(f"no *.safetensors files in {str(d)!r}")
     idx = d / "model.safetensors.index.json"
-    total = (json.loads(idx.read_text(encoding="utf-8")).get("metadata") or {}).get("total_size") if idx.exists() else None
+    total = None
+    if idx.exists():
+        meta = _read_json(idx, "safetensors index", expect_dict=True).get("metadata")
+        if meta is not None and not isinstance(meta, dict):
+            raise ServedfloorError(f"safetensors index {idx}: 'metadata' must be a JSON object")
+        total = meta.get("total_size") if meta else None
     src = {"weights_dir": str(d), "shards": len(shards)}
     if idx.exists():
         src["index_sha256"] = _sha256(idx)
@@ -973,10 +1403,20 @@ def inventory_from_dir(d: Path) -> dict:
 
 def inventory_from_raw(path: Path) -> dict:
     """Raw dump {"dir", "index_sha256", "config_sha256", "shards": {shard: {name: [dtype, shape, bytes]}}}."""
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", encoding="utf-8") as f:
-        raw = json.load(f)
-    tensors = {k: tuple(v) for s in raw["shards"].values() for k, v in s.items()}
+    _need_file(path, "raw inventory")
+    raw = _read_json(path, "raw inventory", expect_dict=True)
+    if not isinstance(raw.get("shards"), dict):
+        raise ServedfloorError(f"raw inventory {path}: missing 'shards' object")
+    tensors: dict[str, tuple[str, list, int]] = {}
+    for sname, s in raw["shards"].items():
+        if not isinstance(s, dict):
+            raise ServedfloorError(f"raw inventory {path}: shard {sname!r} must be a JSON object")
+        for k, v in s.items():
+            if not (isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
+                    and isinstance(v[1], list) and all(_is_int(dim) and dim >= 0 for dim in v[1])
+                    and _is_int(v[2]) and v[2] >= 0):
+                raise ServedfloorError(f"raw inventory {path}: shard {sname!r} tensor {k!r} must be [dtype, shape, bytes]")
+            tensors[k] = (v[0], v[1], v[2])
     src = {k: raw.get(k) for k in ("dir", "index_sha256", "config_sha256")} | {"shards": len(raw["shards"])}
     return finish_inventory(tensors, src, raw.get("index_total_size"))
 
@@ -1008,12 +1448,18 @@ def served_bytes(fmt: str, shape: list, factor: int, n: int) -> int:
 def _resolve(arg: str | Path, kind: str, suffix: str) -> Path:
     """A path, or a bare name looked up in $SERVEDFLOOR_<KIND>S (os.pathsep list) and the bundled <kind>s/ dir."""
     p = Path(arg)
-    if p.is_file():
-        return p
+    try:
+        if p.is_file():
+            return p
+    except (OSError, ValueError) as e:
+        raise ServedfloorError(f"cannot access {kind} {arg!r}: {getattr(e, 'strerror', None) or e}") from None
     dirs = [Path(d) for d in os.environ.get(f"SERVEDFLOOR_{kind.upper()}S", "").split(os.pathsep) if d]
     for d in dirs + [HERE / f"{kind}s"]:
-        if (d / f"{arg}{suffix}").is_file():
-            return d / f"{arg}{suffix}"
+        try:
+            if (d / f"{arg}{suffix}").is_file():
+                return d / f"{arg}{suffix}"
+        except (OSError, ValueError):
+            continue
     names = [str(d) for d in dirs] + [f"bundled {kind}s"]
     raise ServedfloorError(f"no {kind} {arg!r}: not a file and not in {names}")
 
@@ -1026,26 +1472,49 @@ class Model:
         self.path = spec_path
         try:
             self.spec = tomllib.loads(spec_path.read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError as e:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
             raise ServedfloorError(f"model spec {spec_path}: {e}") from None
         missing = [k for k in ("inventory", "roles", "parallel", "hidden_size") if k not in self.spec]
         if missing:
             raise ServedfloorError(f"model spec {spec_path}: missing {', '.join(missing)} (see docs/model-spec.md)")
+        if not isinstance(self.spec["inventory"], str) or not self.spec["inventory"]:
+            raise ServedfloorError(f"model spec {spec_path}: 'inventory' must be a non-empty string")
+        if not _is_int(self.spec["hidden_size"]) or self.spec["hidden_size"] < 1:
+            raise ServedfloorError(f"model spec {spec_path}: 'hidden_size' must be an integer >= 1")
+        if "name" in self.spec and not isinstance(self.spec["name"], str):
+            raise ServedfloorError(f"model spec {spec_path}: 'name' must be a string")
+        self.spec.setdefault("name", spec_path.stem)
+        layers = self.spec.get("layers")
+        if not isinstance(layers, dict) or not _is_int(layers.get("target")) or layers["target"] < 1:
+            raise ServedfloorError(f"model spec {spec_path}: [layers] requires integer 'target' >= 1")
+        for tname in ("roles", "parallel", "sections", "section_alias", "packed", "served", "compute_format",
+                      "gemm", "gemm_overrides", "fold", "kernels", "activations", "sampling"):
+            if tname in self.spec and not isinstance(self.spec[tname], dict):
+                raise ServedfloorError(f"model spec {spec_path}: {tname!r} must be a table")
         self.scenario = scenario or self.spec.get("default_scenario")
         inv_path = (spec_path.parent / self.spec["inventory"]).resolve()
-        opener = gzip.open if inv_path.suffix == ".gz" else open
-        with opener(inv_path, "rt", encoding="utf-8") as f:
-            self.inventory = json.load(f)
-        roles = [(re.compile(p), r) for p, r in self.spec["roles"].items()]
-        sections = [(re.compile(p), s) for p, s in self.spec.get("sections", {}).items()]
-        alias = self.spec.get("section_alias", {})
-        self.packed = [(re.compile(p), int(f)) for p, f in self.spec.get("packed", {}).items()]
-        self.scale_re = re.compile(self.spec.get("quant_scale", r"(?!)"))
+        self.inventory = _read_json(inv_path, "inventory", expect_dict=True)
+        if not isinstance(self.inventory.get("groups"), list):
+            raise ServedfloorError(f"inventory {inv_path}: missing 'groups' list")
+        if not all(isinstance(self.spec["parallel"].get(k), list) for k in ("tp_split", "replicated")):
+            raise ServedfloorError(f"model spec {spec_path}: [parallel] needs 'tp_split' and 'replicated' lists")
+        try:
+            roles = [(re.compile(p), r) for p, r in self.spec["roles"].items()]
+            sections = [(re.compile(p), s) for p, s in self.spec.get("sections", {}).items()]
+            alias = self.spec.get("section_alias", {})
+            self.packed = [(re.compile(p), int(f)) for p, f in self.spec.get("packed", {}).items()]
+            qscale = self.spec.get("quant_scale", r"(?!)")
+            if not isinstance(qscale, str):
+                raise ServedfloorError(f"model spec {spec_path}: 'quant_scale' must be a string")
+            self.scale_re = re.compile(qscale)
+        except (re.error, TypeError, ValueError) as e:
+            raise ServedfloorError(f"model spec {spec_path}: invalid regex or packed factor ({e})") from None
         served = dict(self.spec.get("served", {}))
         if self.scenario:
             for sc in self._scenario_chain(spec_path):
                 served |= sc.get("served", {})
-                for table in ("gemm", "gemm_overrides", "fold", "parallel", "kernels", "activations", "sampling"):
+                for table in ("compute_format", "gemm", "gemm_overrides", "fold", "parallel", "kernels",
+                              "activations", "sampling"):
                     if table in sc:
                         self.spec[table] = dict(self.spec.get(table, {})) | sc[table]
                 if "calibrated_on" in sc:  # a scenario that re-declares counts names its own source, whole
@@ -1094,6 +1563,10 @@ class Model:
             chain.insert(0, sc)
             name = sc.get("extends")
         return chain
+
+    def compute_format(self, role: str, sec: str, default: str | None = None) -> str | None:
+        cf = self.spec.get("compute_format", {})
+        return cf.get(f"{sec}.{role}", cf.get(role, default))
 
     def group_served_bytes(self, g: dict) -> int:
         fmt = self.served.get(f"{g['sec']}.{g['role']}", self.served.get(g["role"], "checkpoint"))
@@ -1220,7 +1693,7 @@ def kv_bytes(model: Model, sec: str, ctx: int, tp: int, requests: int, rows: int
             fpht = float(g.get("flops_per_head_token", 4 * int(g.get("head_dim", 0))))
             f = requests * rows * int(g["layers"]) * span * heads * fpht
             if device is not None and f:
-                t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
+                t_comp += f / (_peak_tflops(device, COMPUTE_FAMILY[g.get("attn_format", "bf16")]) * 1e12)
         detail.append({"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": span,
                        "compute_family": COMPUTE_FAMILY[g.get("attn_format", "bf16")] if f else None,
                        "readers": readers, "bytes": b, "flops": f, "score_bytes": int(g["layers"]) * sc})
@@ -1249,19 +1722,30 @@ def _pass_bytes(model: Model, sec: str, *, tp: int, ep: int, tokens: float, touc
         b = model.role_bytes(role)
         out[f"{role}(reread)"] += b / tp if role in split else b
     e = model.expert_cfg(sec)
+    if not e:
+        if touch is not None or rank_touch is not None or pairs is not None:
+            raise ServedfloorError(f"model {model.spec['name']} has no {sec} MoE experts for measured routing")
     if e:
         per = model.per_expert_bytes(sec)
         shard = ep if ep > 1 else tp  # EP: whole experts on ep ranks; else each expert TP-sharded
         layers = int(e["moe_layers"])
+        num_exp = int(e["num_experts"])
+        local_exp = max(1, num_exp // (ep if ep > 1 else 1))
+        if touch is not None and touch > num_exp:
+            raise ServedfloorError(f"expert_touch ({touch}) exceeds {sec} num_experts ({num_exp})")
+        if rank_touch is not None and rank_touch > local_exp:
+            raise ServedfloorError(f"rank_touch ({rank_touch}) exceeds {sec} experts per rank ({local_exp})")
+        if pairs is not None and pairs > layers * num_exp + 1e-9:
+            raise ServedfloorError(f"touch_pairs ({pairs}) exceeds {sec} layers * num_experts ({layers * num_exp})")
         if rank_touch is not None:  # busiest rank's distinct experts per layer (measured), whole experts
             out["expert"] = per * layers * rank_touch * (1 if ep > 1 else 1 / tp)
         elif pairs is not None:  # measured distinct expert-layer pairs over the pass
             out["expert"] = per * pairs / shard
         else:
-            t = touch if touch is not None else expert_touch(int(e["num_experts"]), int(e["top_k"]), tokens)
+            t = touch if touch is not None else expert_touch(num_exp, int(e["top_k"]), tokens)
             out["expert"] = per * layers * t / shard
         out["_touch"] = touch if touch is not None else (
-            expert_touch(int(e["num_experts"]), int(e["top_k"]), tokens) if pairs is None and rank_touch is None else -1)
+            expert_touch(num_exp, int(e["top_k"]), tokens) if pairs is None and rank_touch is None else -1)
     return dict(out)
 
 
@@ -1290,7 +1774,10 @@ def _matmul_work(model: Model, sec: str, tokens: float, tp: int, ep: int, logits
             if sum(sizes) == original and all(op["dtype"] in COMPUTE_FAMILY for op in matched):
                 for op, size in zip(matched, sizes):
                     replacements[role][COMPUTE_FAMILY[op["dtype"]]] += size
-    for role, fmt in model.spec.get("compute_format", {}).items():
+    for role in dict.fromkeys(k.split(".", 1)[-1] for k in model.spec.get("compute_format", {})):
+        fmt = model.compute_format(role, sec)
+        if fmt is None:
+            continue
         el = model.matmul_elems(role, sec)
         if not el:
             continue
@@ -1309,20 +1796,27 @@ def _matmul_work(model: Model, sec: str, tokens: float, tp: int, ep: int, logits
 
 def _compute_s(model: Model, device: dict, sec: str, tokens: float, tp: int, ep: int,
                logits_rows: float | None = None, *, decode: bool = False) -> tuple[float, float]:
-    peaks = device["gemm_peak_tflops"]
     flops = t = 0.0
     for _, family, f in _matmul_work(model, sec, tokens, tp, ep, logits_rows, decode=decode):
         flops += f
-        t += f / (peaks[family]["tflops"] * 1e12)
+        t += f / (_peak_tflops(device, family) * 1e12)
     return flops, t
 
 
 def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx: int, rows: int = 1,
                 yield_: float | None = None, touch: float | None = None, rank_touch: float | None = None,
-                touch_pairs: float | None = None, draft_touch_pairs: float | None = None, kv_per: str | None = None,
-                board: bool = False, ar_us: float | None = None) -> dict:
+                touch_pairs: float | None = None, draft_touch_pairs: float | None = None,
+                draft_touch: float | None = None, draft_rank_touch: float | None = None,
+                kv_per: str | None = None, board: bool = False, stream: bool = False,
+                ar_us: float | None = None) -> dict:
     """One engine step: a target pass verifying `rows` token rows per request, then the spec's draft passes."""
     _need_positive(tp=tp, ep=ep, batch=batch, rows=rows, ctx=ctx)
+    _check_yield(yield_, rows)
+    _need_nonneg_finite(ar_us=ar_us, touch_pairs=touch_pairs, draft_touch_pairs=draft_touch_pairs)
+    _need_pos_finite(expert_touch=touch, rank_touch=rank_touch,
+                     draft_expert_touch=draft_touch, draft_rank_touch=draft_rank_touch)
+    if kv_per not in (None, "row", "request"):
+        raise ServedfloorError(f"kv_per must be 'row' or 'request' (got {kv_per!r})")
     spec = model.spec
     parts: dict[str, float] = defaultdict(float)
     kv_detail: list = []
@@ -1346,6 +1840,8 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
     # logits_rows = "request": a draft pass needs logits for one row per request (sequential MTP drafts one token from
     # the last row), not for every row it runs over (a pass that drafts several tokens at once).
     draft_logits = batch if (d or {}).get("logits_rows") == "request" else None
+    if (draft_touch is not None or draft_rank_touch is not None or draft_touch_pairs is not None) and not model.expert_cfg("draft"):
+        raise ServedfloorError(f"model {model.spec['name']} has no draft MoE experts for draft measured routing")
     if d:
         passes = int(d["passes"])
         first = rows if d.get("first_rows") == "target" else int(d.get("first_rows", d.get("rows", 1)))
@@ -1355,7 +1851,9 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
             pairs = None
             if draft_touch_pairs is not None:
                 pairs = draft_touch_pairs / passes
-            pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=batch * r, touch=None, rank_touch=None,
+            pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=batch * r,
+                             touch=draft_touch if draft_touch_pairs is None else None,
+                             rank_touch=draft_rank_touch if draft_touch_pairs is None else None,
                              pairs=pairs, reread=list(d.get("reread", [])))
             pb.pop("_touch", None)
             draft_pass_bytes.append(dict(pb))
@@ -1372,7 +1870,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
         parts["draft:expert"] = model.per_expert_bytes("draft") * draft_touch_pairs / (ep if ep > 1 else tp)
 
     total = sum(parts.values())
-    bw = _read_gbps(device, board) * 1e9
+    bw = _read_gbps(device, board, stream) * 1e9
     t_mem = total / bw
 
     ar_t, ar_d = _allreduce_count(spec)
@@ -1395,7 +1893,7 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
 
     t_roofline = max(t_mem, t_comp)
     out_tokens = batch * (yield_ if yield_ is not None else rows)
-    return {
+    out_dict = {
         "tp": tp, "ep": ep, "batch": batch, "rows": rows, "ctx": ctx, "scenario": model.scenario,
         "draft_rows": draft_rows, "draft_pass_bytes": draft_pass_bytes, "yield": yield_ if yield_ is not None else rows,
         "logits_rows": [None] + [draft_logits] * len(draft_rows),
@@ -1415,6 +1913,10 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
         "tok_per_s_at_roofline": out_tokens / t_roofline if t_roofline else None,
         "tok_per_s_at_roofline_plus_comm": out_tokens / (t_roofline + t_comm) if t_roofline + t_comm else None,
     }
+    if model.expert_cfg("draft"):
+        out_dict["draft_routing"] = ("measured" if any(x is not None for x in (draft_touch, draft_rank_touch, draft_touch_pairs))
+                                     else "uniform")
+    return out_dict
 
 
 def _mean_capped(cached: int, chunk: int, span: int) -> float:
@@ -1477,7 +1979,7 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
             fpht = float(g.get("flops_per_head_token", 4 * int(g.get("head_dim", 0))))
             f = queries * int(g["layers"]) * keys_per_q * heads * fpht
             if device is not None and f:
-                t_comp += f / (device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e12)
+                t_comp += f / (_peak_tflops(device, COMPUTE_FAMILY[g.get("attn_format", "bf16")]) * 1e12)
         d = {"section": sec, "group": g.get("name", ""), "layers": g["layers"], "span": keys_per_q,
              "readers": chunk, "bytes": b, "flops": f, "written_tokens": written,
              "score_bytes": int(g["layers"]) * sc, "logits_subchunks": n_sub,
@@ -1495,7 +1997,8 @@ def prefill_kv(model: Model, sec: str, chunk: int, cached: int, tp: int,
 def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, cached: int = 0,
                  decode_batch: int = 0, decode_rows: int = 1, decode_ctx: int | None = None,
                  decode_yield: float | None = None, kv_per: str | None = None, touch: float | None = None,
-                 ar_us: float | None = None, q_split: bool | None = None) -> dict:
+                 draft_touch: float | None = None, ar_us: float | None = None,
+                 q_split: bool | None = None) -> dict:
     """One scheduler step that prefills `chunk` new tokens after `cached` cached tokens, optionally together with
     `decode_batch` requests each verifying `decode_rows` rows (chunked prefill mixes both in one forward).
     `q_split` overrides every index group's `prefill_q_split` (prefill_kv).
@@ -1503,6 +2006,19 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
     The draft model runs once over the same tokens; with decode rows, its later passes run over those rows only.
     The returned dict has the decode_step fields that kernel_estimate needs.
     """
+    _need_positive(tp=tp, ep=ep, chunk=chunk, decode_rows=decode_rows)
+    if not _is_int(cached) or cached < 0 or not _is_int(decode_batch) or decode_batch < 0:
+        raise ServedfloorError(f"prefill needs cached >= 0, decode_batch >= 0, decode_rows >= 1 "
+                               f"(got cached={cached}, decode_batch={decode_batch}, decode_rows={decode_rows})")
+    if decode_ctx is not None and (not _is_int(decode_ctx) or decode_ctx < 1):
+        raise ServedfloorError(f"--decode-ctx must be >= 1 (got {decode_ctx})")
+    _check_yield(decode_yield, decode_rows, "--decode-yield")
+    _need_nonneg_finite(ar_us=ar_us)
+    _need_pos_finite(expert_touch=touch, draft_expert_touch=draft_touch)
+    if kv_per not in (None, "row", "request"):
+        raise ServedfloorError(f"kv_per must be 'row' or 'request' (got {kv_per!r})")
+    if draft_touch is not None and not model.expert_cfg("draft"):
+        raise ServedfloorError(f"model {model.spec['name']} has no draft MoE experts for draft measured routing")
     spec = model.spec
     parts: dict[str, float] = defaultdict(float)
     kv_detail: list = []
@@ -1532,7 +2048,7 @@ def prefill_step(model: Model, device: dict, *, tp: int, ep: int, chunk: int, ca
         per_req = d.get("logits_rows") == "request"
         d_logits = [decode_batch + 1 if per_req else logits] + [decode_batch if per_req else None] * (len(draft_tokens) - 1)
         for i, mt in enumerate(draft_tokens):
-            pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=mt, touch=None, rank_touch=None, pairs=None,
+            pb = _pass_bytes(model, "draft", tp=tp, ep=ep, tokens=mt, touch=draft_touch, rank_touch=None, pairs=None,
                              reread=list(d.get("reread", [])))
             pb.pop("_touch", None)
             draft_pass_bytes.append(dict(pb))
@@ -1672,7 +2188,7 @@ def _replay_blend(model: Model, device: dict, rp: dict, a: tuple[dict, dict], b:
             if d["section"] == "target" and d.get("pass", 0) == 0:
                 g = next(x for x in spec["kv_groups"] if x.get("name", "") == d["group"])
                 out[d["group"]] = d.get("flops", 0.0) / (
-                    device["gemm_peak_tflops"][COMPUTE_FAMILY[g.get("attn_format", "bf16")]]["tflops"] * 1e9)
+                    _peak_tflops(device, COMPUTE_FAMILY[g.get("attn_format", "bf16")]) * 1e9)
         return out
 
     def lin_ms(r):
@@ -1705,16 +2221,29 @@ def _replay_blend(model: Model, device: dict, rp: dict, a: tuple[dict, dict], b:
     for d in sa["moe_ops"]:
         if d["section"] != "target":
             moe[d["source"]] += d["us_each"] * d["layers"] / 1e3
+    gemm_src: dict[str, float] = defaultdict(float)
+    for w, ops in ((1 - f, sa["gemm_ops"]), (f, sb["gemm_ops"])):
+        for d in ops:
+            if d["section"] == "target":
+                gemm_src[d["source"]] += w * d["us_each"] * d["calls"] / 1e3
+    for d in sa["gemm_ops"]:
+        if d["section"] != "target":
+            gemm_src[d["source"]] += d["us_each"] * d["calls"] / 1e3
+    gemm_sh = _source_shares(gemm_src)
     roof = max(t_mem, t_comp)
     return {"roofline_ms": roof, "binding": "memory" if t_mem >= t_comp else "compute", "t_mem_ms": t_mem,
             "t_compute_ms": t_comp, "t_attention_compute_ms": ra["t_attention_compute_ms"] + d_attn, "comm_ms": comm,
             "kernel_est_ms": sum(v["ms"] for v in classes.values()), "classes": classes,
             "moe_ms_by_source": {k: round(v, 4) for k, v in sorted(moe.items())},
-            "gemm_measured_share": sa["gemm_measured_share"],
+            "gemm_ms_by_source": {k: round(v, 4) for k, v in sorted(gemm_src.items())},
+            "gemm_measured_share": gemm_sh.get("measured", 0.0),
             "attn_ops": [d | {"layers": d["layers"] * (1 - frac[d["group"]])} if d["section"] == "target" else d
                          for d in sa["attn_ops"]]
                         + [d | {"layers": d["layers"] * frac[d["group"]]} for d in sb["attn_ops"]
                            if d["section"] == "target"]}
+
+
+MAX_PREFILL_CHUNKS = 100_000
 
 
 def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk: int, cached: int = 0,
@@ -1728,25 +2257,35 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
     `indexer_tables` prices index groups from the device's measured prefill tables where they cover the step.
     """
     _need_positive(tp=tp, ep=ep)
-    if chunk < 1 or new < 1 or cached < 0 or decode_batch < 0 or decode_rows < 1:
+    if (not _is_int(chunk) or chunk < 1 or not _is_int(new) or new < 1
+            or not _is_int(cached) or cached < 0 or not _is_int(decode_batch) or decode_batch < 0
+            or not _is_int(decode_rows) or decode_rows < 1):
         raise ServedfloorError(f"prefill needs chunk >= 1, new >= 1, cached >= 0, decode_batch >= 0, decode_rows >= 1 "
                          f"(got chunk={chunk}, new={new}, cached={cached}, decode_batch={decode_batch}, "
                          f"decode_rows={decode_rows})")
+    if -(-new // chunk) > MAX_PREFILL_CHUNKS:
+        raise ServedfloorError(f"prefill of {new} tokens in chunks of {chunk} is more than {MAX_PREFILL_CHUNKS} chunks")
+    if decode_ctx is not None and (not _is_int(decode_ctx) or decode_ctx < 1):
+        raise ServedfloorError(f"--decode-ctx must be >= 1 (got {decode_ctx})")
+    _need_nonneg_finite(ar_us=ar_us)
     rp = _replay_cfg(model) if replay else None
     kw = dict(tp=tp, ep=ep, decode_batch=decode_batch, decode_rows=decode_rows, decode_ctx=decode_ctx, kv_per=kv_per,
               ar_us=ar_us, q_split=q_split)
     steps = []
+    ar_srcs: set[str] = set()
     done = 0
     while done < new:
         c = min(chunk, new - done)
         res = prefill_step(model, device, chunk=c, cached=cached + done, **kw)
         st = kernel_estimate(model, device, res, tp=tp, ep=ep, batch=decode_batch, rows=decode_rows, ar_us=ar_us,
                              tables=False, moe_measured_only=True, indexer_tables=indexer_tables)
+        ar_srcs.add(st["allreduce_source"])
         step = {"cached": cached + done, "chunk": c, "roofline_ms": res["roofline_ms"], "binding": res["binding"],
                 "t_mem_ms": res["t_mem_ms"], "t_compute_ms": res["t_compute_ms"],
                 "t_attention_compute_ms": res["t_attention_compute_ms"], "comm_ms": res["t_comm_ms"],
                 "kernel_est_ms": st["kernel_est_ms"], "classes": st["classes"],
                 "moe_ms_by_source": st["moe_ms_by_source"],
+                "gemm_ms_by_source": st["gemm_ms_by_source"],
                 "gemm_measured_share": st["gemm_measured_share"], "attn_ops": st["attn_ops"]}
         if rp is not None:
             step["replay_trimmed"] = _replay_active(rp, c, c + decode_batch * decode_rows)
@@ -1756,13 +2295,17 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
                 st_b = kernel_estimate(model, device, res_b, tp=tp, ep=ep, batch=decode_batch, rows=decode_rows,
                                        ar_us=ar_us, tables=False, moe_measured_only=True,
                                        indexer_tables=indexer_tables)
+                ar_srcs.add(st_b["allreduce_source"])
                 step |= _replay_blend(model, device, rp, (res, st), (res_b, st_b), tp=tp, ep=ep,
                                       logits_rows=decode_batch * decode_rows + 1)
         steps.append(step)
         done += c
     attn_src: dict[str, float] = defaultdict(float)
     gather_src: dict[str, float] = defaultdict(float)
+    gemm_src: dict[str, float] = defaultdict(float)
     for x in steps:
+        for src_k, val in x.pop("gemm_ms_by_source", {}).items():
+            gemm_src[src_k] += val
         for d in x.pop("attn_ops"):
             if d.get("part") == "gather":
                 gather_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
@@ -1770,9 +2313,17 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
                 attn_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
     kernel_est = sum(x["kernel_est_ms"] for x in steps)
     roofline = sum(x["roofline_ms"] for x in steps)
+    comm_total = sum(x["comm_ms"] for x in steps)
+    gemm_sh = _source_shares(gemm_src)
     out = {"tp": tp, "ep": ep, "new": new, "chunk": chunk, "cached": cached, "decode_batch": decode_batch,
            "steps": steps, "chunks": len(steps), "kernel_est_ms": kernel_est, "roofline_ms": roofline,
-           "ttft_kernel_est_s": kernel_est / 1e3,
+           "roofline_plus_comm_ms": roofline + comm_total,
+           "ttft_kernel_est_s": kernel_est / 1e3, "allreduce_sources": sorted(ar_srcs),
+           "gemm_ms_by_source": {k: round(v, 4) for k, v in sorted(gemm_src.items())},
+           "gemm_shares": gemm_sh,
+           "gemm_measured_share": gemm_sh.get("measured", 0.0),
+           "gemm_nearest_share": gemm_sh.get("nearest-shape", 0.0),
+           "gemm_analytical_share": gemm_sh.get("analytical", 0.0),
            "input_tok_per_s_kernel_est": new / (kernel_est / 1e3) if kernel_est else None,
            "input_tok_per_s_roofline": new / (roofline / 1e3) if roofline else None}
     if attn_src:  # index groups priced from measured prefill tables, over the whole run (ms)
@@ -1902,13 +2453,104 @@ def _prefill_indexer_parts(device: dict, spec_g: dict, g: dict, tp: int, bw: flo
     return parts
 
 
+def _parse_regime_table(val, what: str) -> list[tuple[float, object]]:
+    """Parse a piecewise regime lookup from a dict (`{"1": v1, "8": v2}`) or list (`[[1, v1], [8, v2]]` or
+    `[{"min": 1, "value": v1}]`) into sorted `(threshold, value)` pairs."""
+    pairs: list[tuple[float, object]] = []
+    if isinstance(val, dict):
+        if not val:
+            raise ServedfloorError(f"{what}: regime table must not be empty")
+        for k, v in val.items():
+            try:
+                t = float(k)
+            except (TypeError, ValueError):
+                raise ServedfloorError(f"{what}: regime threshold key {k!r} must be numeric") from None
+            if not math.isfinite(t) or t < 0:
+                raise ServedfloorError(f"{what}: regime threshold {k!r} must be finite and >= 0")
+            pairs.append((t, v))
+    elif isinstance(val, list):
+        if not val:
+            raise ServedfloorError(f"{what}: regime table must not be empty")
+        for item in val:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                tk, v = item
+            elif isinstance(item, dict) and "value" in item:
+                tk = next((item[k] for k in ("min", "min_batch", "min_m", "threshold") if k in item), None)
+                v = item["value"]
+            elif isinstance(item, dict) and "family" in item:
+                tk = next((item[k] for k in ("min", "min_m", "threshold") if k in item), None)
+                v = item["family"]
+            else:
+                raise ServedfloorError(f"{what}: regime entry {item!r} must be [threshold, value] or {{min, value}}")
+            if isinstance(tk, bool) or not isinstance(tk, (int, float)) or not math.isfinite(tk) or tk < 0:
+                raise ServedfloorError(f"{what}: regime threshold {tk!r} must be finite and >= 0")
+            pairs.append((float(tk), v))
+    else:
+        raise ServedfloorError(f"{what}: expected scalar or regime table, got {type(val).__name__}")
+    pairs.sort(key=lambda kv: kv[0])
+    for (t0, _), (t1, _) in zip(pairs, pairs[1:]):
+        if t0 == t1:
+            raise ServedfloorError(f"{what}: duplicate regime threshold {t0:g}")
+    return pairs
+
+
+def _regime_pick(val, x: float, what: str):
+    pairs = _parse_regime_table(val, what)
+    chosen = pairs[0][1]
+    for t, v in pairs:
+        if x >= t:
+            chosen = v
+        else:
+            break
+    return chosen
+
+
+def _regime_float(val, x: float, what: str) -> float:
+    """Resolve a scalar or piecewise regime-aware numeric spec field (e.g. `small_per_layer`, `kernels`) at `x`."""
+    raw = val if (isinstance(val, (int, float)) and not isinstance(val, bool)) else _regime_pick(val, x, what)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+        raise ServedfloorError(f"{what}: resolved value {raw!r} must be finite and >= 0")
+    return float(raw)
+
+
+def _regime_family(val, m: float, what: str) -> str:
+    """Resolve a string GEMM family or an M-dependent piecewise family rule at token count `m`."""
+    raw = val if isinstance(val, str) else _regime_pick(val, m, what)
+    if not isinstance(raw, str) or not raw:
+        raise ServedfloorError(f"{what}: resolved GEMM family must be a non-empty string (got {raw!r})")
+    return raw
+
+
+def _regime_families(val, what: str = "gemm family") -> list[str]:
+    """Return all unique GEMM family names referenced by a scalar string or piecewise regime table."""
+    if isinstance(val, str):
+        if not val:
+            raise ServedfloorError(f"{what}: GEMM family must be a non-empty string")
+        return [val]
+    fams: list[str] = []
+    for _, v in _parse_regime_table(val, what):
+        if not isinstance(v, str) or not v:
+            raise ServedfloorError(f"{what}: regime GEMM family must be a non-empty string (got {v!r})")
+        if v not in fams:
+            fams.append(v)
+    return fams
+
+
+def _source_shares(by_src: dict[str, float]) -> dict[str, float]:
+    """Normalise `{source: cost}` to shares summing to 1.0 (empty dict when total cost is 0)."""
+    total = sum(v for v in by_src.values() if v > 0)
+    if total <= 0:
+        return {}
+    return {k: v / total for k, v in sorted(by_src.items()) if v > 0}
+
+
 def _ms_by_source(detail: list[dict]) -> dict:
     return {src: round(sum(d["layers"] * d["us_each"] for d in detail if d["source"] == src) / 1e3, 4)
             for src in sorted({d["source"] for d in detail})}
 
 
 def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, batch: int, rows: int,
-                ar_us: float | None = None, board: bool = False, tables: bool = True,
+                ar_us: float | None = None, board: bool = False, stream: bool = False, tables: bool = True,
                     moe_measured_only: bool = False, indexer_tables: bool = False) -> dict:
     """Kernel-level estimate (not a bound): sum over kernels of max(bytes / read, FLOPs / peak, measured kernel time).
 
@@ -1924,11 +2566,13 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     small kernels are declared per layer in the spec ([kernels]) and charged the
     minimum kernel time; collectives use measured engine collectives when present, else RCCL.
     """
+    _need_nonneg_finite(ar_us=ar_us)
     spec = model.spec
     kspec = spec.get("kernels", {})
     tau = device.get("kernel_min_us") or 0.0
-    bw = _read_gbps(device, board) * 1e3  # bytes per us
-    peaks = device["gemm_peak_tflops"]
+    bw = _read_gbps(device, board, stream) * 1e3  # bytes per us
+    prefill_chunk = bool(res.get("prefill_tokens"))
+    regime_b = float(batch if (batch > 0 and not prefill_chunk) else 1)
     cls: dict[str, dict] = defaultdict(lambda: {"calls": 0.0, "us": 0.0})
     gemm_detail, bmm_detail, moe_detail, attn_detail = [], [], [], []
     activation_floor_us = 0.0
@@ -1956,17 +2600,18 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         lr = (res.get("logits_rows") or [None] * len(toks))[pass_i if sec == "target" else pass_i + 1]
         for o in ops:
             mo = lr if (lr is not None and o["role"] in _logits_roles(model)) else m
+            ofam = _regime_family(o["family"], mo, f"gemm.{o['role']}")
             if o["folded"]:  # runs inside another kernel: no launch, no per-kernel floor, speed of light of its bytes
-                table = device["gemm_table"].get(o["family"])
+                table = device["gemm_table"].get(ofam)
                 if not table:
-                    raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {o['family']!r}")
-                us, src = _gemm_sol_us(device, _family_peak(table), o["family"], mo, o["n"], o["k"], o["bytes"],
+                    raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {ofam!r}")
+                us, src = _gemm_sol_us(device, _family_peak(table), ofam, mo, o["n"], o["k"], o["bytes"],
                                        bw / 1e3), "folded"
                 add(gclass.get(o["role"], "gemm"), 0, o["calls"] * us, sec)
             else:
-                us, src = gemm_us(device, o["family"], mo, o["n"], o["k"], o["bytes"], read_gbps=bw / 1e3)
+                us, src = gemm_us(device, ofam, mo, o["n"], o["k"], o["bytes"], read_gbps=bw / 1e3)
                 add(gclass.get(o["role"], "gemm"), o["calls"], o["calls"] * us, sec)
-            gemm_detail.append({"section": sec, "op": o["name"], "family": o["family"], "m": mo, "n": o["n"],
+            gemm_detail.append({"section": sec, "op": o["name"], "family": ofam, "m": mo, "n": o["n"],
                                 "k": o["k"], "calls": o["calls"], "us_each": round(us, 2), "source": src})
         for bo in _bmm_ops(model, sec, tp):
             hit = bmm_us(device, bo["family"], bo["b"], m, bo["n"], bo["k"]) if tables else None
@@ -1990,17 +2635,31 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                 exp_pass = res["bytes_per_rank"].get(key, 0) / div
                 fused = sum(res["bytes_per_rank"].get(("draft:" if sec == "draft" else "") + role, 0)
                             for role in kspec.get("moe_includes", [])) / div
-            per_layer_b = (exp_pass + fused) / int(e["moe_layers"])
-            fmt = spec.get("compute_format", {}).get("expert", "bf16")
-            el = model.matmul_elems("expert", sec) / int(e["num_experts"]) * int(e["top_k"]) / int(e["moe_layers"])
+            n_moe = int(e["moe_layers"])
+            per_layer_b = (exp_pass + fused) / n_moe
+            fmt = model.compute_format("expert", sec, "bf16") or "bf16"
+            el = model.matmul_elems("expert", sec) / int(e["num_experts"]) * int(e["top_k"]) / n_moe
             fl = 2.0 * m * el / (ep if ep > 1 else tp)
             k_moe = float(kspec.get("moe_per_layer", 1))
-            efam = spec.get("gemm", {}).get("expert")
+            raw_efam = spec.get("gemm", {}).get("expert")
+            efam = _regime_family(raw_efam, m, "gemm.expert") if raw_efam is not None else None
             if efam and efam in device.get("gemm_table", {}):  # grouped GEMM at its own family's best measured rate
                 epeak = _family_peak(device["gemm_table"][efam]) / 1e6  # FLOP per us
             else:
-                epeak = peaks[COMPUTE_FAMILY[fmt]]["tflops"] * 1e6
-            us, src = max(per_layer_b / bw, fl / epeak, k_moe * tau), "analytical"
+                epeak = _peak_tflops(device, COMPUTE_FAMILY[fmt]) * 1e6
+            t_fl = fl / epeak
+            split_roles = set(spec["parallel"]["tp_split"])
+            for role in kspec.get("moe_includes", []):
+                r_el = model.matmul_elems(role, sec)
+                if not r_el:
+                    continue
+                if role in split_roles:
+                    r_el /= tp
+                r_fl = 2.0 * m * (r_el / n_moe)
+                r_fmt = model.compute_format(role, sec, fmt) or fmt
+                r_peak = epeak if COMPUTE_FAMILY[r_fmt] == COMPUTE_FAMILY[fmt] else _peak_tflops(device, COMPUTE_FAMILY[r_fmt]) * 1e6
+                t_fl += r_fl / r_peak
+            us, src = max(per_layer_b / bw, t_fl, k_moe * tau), "analytical"
             mfam = kspec.get("moe_family")
             use_moe = tables or moe_measured_only
             ok_src = ("measured", "extrapolated") if tables else ("measured",)
@@ -2033,7 +2692,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                     if shared_in_table:
                         us, src = hit[0], hit[1]
                     else:
-                        us, src = hit[0] + fused / int(e["moe_layers"]) / bw, hit[1]
+                        us, src = hit[0] + max(fused / n_moe / bw, t_fl - fl / epeak), hit[1]
             moe_detail.append({"section": sec, "layers": int(e["moe_layers"]), "us_each": round(us, 2), "source": src,
                                "shared_in_table": shared_in_table})
             add("moe", k_moe * int(e["moe_layers"]), us * int(e["moe_layers"]), sec)
@@ -2046,10 +2705,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             b_l = g["bytes"] / n_l
             f_l = g.get("flops", 0.0) / n_l
             fam = COMPUTE_FAMILY[spec_g.get("attn_format", "bf16")]
-            kn = float(spec_g.get("kernels", 1))
+            kn = _regime_float(spec_g.get("kernels", 1), regime_b, f"kv_groups[{g['group'] or '0'}].kernels")
             # The top-k pass over an indexer's scores is its own kernel after the scoring one: its read does not overlap.
             topk_l = g.get("score_bytes", 0.0) / 2 / n_l
-            us = max((b_l - topk_l) / bw, f_l / (peaks[fam]["tflops"] * 1e6), kn * tau) + topk_l / bw
+            us = max((b_l - topk_l) / bw, f_l / (_peak_tflops(device, fam) * 1e6), kn * tau) + topk_l / bw
             src = "analytical"
             afam = spec_g.get("attn_family")
             hd = spec_g.get("head_dim", spec_g.get("attn_head_dim"))
@@ -2065,7 +2724,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                               int(hd), per_tok, fph)
                 if hit:
                     us, src = hit
-            parts = _prefill_indexer_parts(device, spec_g, g, tp, bw, peaks[fam]["tflops"] * 1e6, kn, tau) \
+            parts = _prefill_indexer_parts(device, spec_g, g, tp, bw, _peak_tflops(device, fam) * 1e6, kn, tau) \
                 if indexer_tables and res.get("prefill_tokens") else None
             if parts:
                 us = sum(p_us for _, p_us, _ in parts)
@@ -2093,7 +2752,8 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                                             "family": gx["family"], "layers": n_g, "us_each": round(hit[0], 2),
                                             "source": hit[1]})
                         add("attention", n_g, hit[0] * n_g, sec)
-        small = float(kspec.get("small_per_layer" if sec == "target" else "small_per_draft_layer", 0))
+        s_key = "small_per_layer" if sec == "target" else "small_per_draft_layer"
+        small = _regime_float(kspec.get(s_key, 0), regime_b, f"kernels.{s_key}")
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
         act_bpt = float(act_spec.get("bytes_per_token_layer" if sec == "target" else "draft_bytes_per_token_layer", 0))
         small_layer_us = max(small * tau, m * act_bpt / bw) if act_bpt > 0 else small * tau
@@ -2109,10 +2769,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             s_us = float(samp_spec["us_each"]) if "us_each" in samp_spec else max(s_bw_us, s_kern * tau)
             sampling_us += s_us
             add("other", s_kern, s_us, sec)
-    add("other", float(kspec.get("small_per_step", 0)), float(kspec.get("small_per_step", 0)) * tau)
+    small_step = _regime_float(kspec.get("small_per_step", 0), regime_b, "kernels.small_per_step")
+    add("other", small_step, small_step * tau)
     # Graph replays and the host bubble between them belong to decode steps; a step carrying a prefill chunk runs
     # eagerly (its launches are already priced per kernel).
-    prefill_chunk = bool(res.get("prefill_tokens"))
     g_launch = 0.0 if prefill_chunk else float(kspec.get("graph_launch_us", 0.0)) * float(kspec.get("graphs_per_step", 0))
     h_bubble = 0.0 if prefill_chunk else float(kspec.get("host_bubble_ms", 0.0)) * 1e3
     if g_launch + h_bubble > 0:
@@ -2128,25 +2788,31 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         return collective_us(device, "allreduce", tp, tokens * hidden * 2) if tp > 1 else (0.0, "none")
 
     ar, ar_src = ar_each(toks[0])
+    ar_srcs = {ar_src}
     if tp > 1 and ar is None and (ar_t or ar_d) and ar_us is None:
         _warn_no_collectives(device, tp)
     add("comm", ar_t, ar_t * (ar or 0.0))
     for i in range(len(res["draft_rows"])):
-        a_i, _ = ar_each(toks[i + 1])
+        a_i, a_src = ar_each(toks[i + 1])
+        if ar_d:
+            ar_srcs.add(a_src)
         add("comm", ar_d, ar_d * (a_i or 0.0), "draft")
 
     total_us = sum(v["us"] for v in cls.values())
     out_tokens = res.get("out_tokens", batch * res["yield"])
+    gemm_us_by_src = {src: sum(d["calls"] * d["us_each"] for d in gemm_detail if d["source"] == src)
+                      for src in sorted({d["source"] for d in gemm_detail})}
+    gemm_shares = _source_shares(gemm_us_by_src)
     return {
         "classes": {k: {"calls": round(v["calls"], 1), "ms": round(v["us"] / 1e3, 4)} for k, v in sorted(cls.items())},
         "kernel_est_ms": total_us / 1e3,
         "tok_per_s": out_tokens / (total_us * 1e-6) if total_us else None,
         "tok_per_s_at_estimate": out_tokens / (total_us * 1e-6) if total_us else None,
         "kernel_min_us": tau, "allreduce_us_each": ar, "allreduce_source": ar_src,
+        "allreduce_sources": sorted(ar_srcs),
         "gemm_ops": gemm_detail,
         "bmm_ops": bmm_detail,
-        "gemm_ms_by_source": {src: round(sum(d["calls"] * d["us_each"] for d in gemm_detail if d["source"] == src) / 1e3, 4)
-                              for src in sorted({d["source"] for d in gemm_detail})},
+        "gemm_ms_by_source": {src: round(v / 1e3, 4) for src, v in gemm_us_by_src.items()},
         "bmm_ms_by_source": {src: round(sum(d["calls"] * d["us_each"] for d in bmm_detail if d["source"] == src) / 1e3, 4)
                              for src in sorted({d["source"] for d in bmm_detail})},
         "moe_ms_by_source": _ms_by_source(moe_detail),
@@ -2156,8 +2822,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         "activation_floor_ms": round(activation_floor_us / 1e3, 4),
         "sampling_ms": round(sampling_us / 1e3, 4),
         "host_bubble_ms": round(host_bubble_us / 1e3, 4),
-        "gemm_measured_share": (sum(d["calls"] * d["us_each"] for d in gemm_detail if d["source"] == "measured")
-                                  / max(1e-9, sum(d["calls"] * d["us_each"] for d in gemm_detail))),
+        "gemm_shares": gemm_shares,
+        "gemm_measured_share": gemm_shares.get("measured", 0.0),
+        "gemm_nearest_share": gemm_shares.get("nearest-shape", 0.0),
+        "gemm_analytical_share": gemm_shares.get("analytical", 0.0),
     }
 
 
@@ -2207,61 +2875,225 @@ def stack_notes(m: "Model", case: dict, device: dict) -> list[str]:
     return notes
 
 
+def _check_case_warnings(m: Model, *, prefill: bool, gemm_shares: dict[str, float], moe_srcs: set[str],
+                         attn_srcs: set[str], cancel: float | None, draft_uniform_with_target_route: bool,
+                         complete_cancel_ms: float | None = None) -> list[str]:
+    warns: list[str] = []
+    if gemm_shares and gemm_shares.get("measured", 0.0) == 0.0:
+        warns.append("gemm_measured_share is 0%: all GEMM times are borrowed (nearest-shape) or analytical")
+    if complete_cancel_ms is not None:
+        warns.append(f"error cancellation is complete (|sum(est-meas)| ~= 0 while sum|est-meas| = "
+                     f"{complete_cancel_ms:.2f} ms): opposing per-class errors cancel exactly")
+    elif cancel is not None and cancel > 2.0:
+        warns.append(f"error cancellation factor is {cancel:.2f}x (> 2x): total accuracy hides opposing per-class errors")
+    if m.expert_cfg("target") and moe_srcs and "measured" not in moe_srcs:
+        warns.append("no measured MoE table used (priced from analytical/extrapolated/nearest-shape)")
+    if not prefill and m.spec.get("kv_groups") and attn_srcs and all(s == "analytical" for s in attn_srcs):
+        warns.append("no measured attention table used (priced analytically)")
+    if draft_uniform_with_target_route:
+        warns.append("measured target routing supplied without draft routing; draft MoE uses uniform routing")
+    return warns
+
+
 def check_case(case: dict, device: dict) -> dict:
     """Compare the roofline bound and kernel-level estimate with a measured case (per-class kernel time of one step;
     docs/validation-case.md)."""
+    if not isinstance(case, dict) or not isinstance(case.get("model"), str) or not isinstance(case.get("layout"), dict):
+        raise ServedfloorError("validation case must be a JSON object with string 'model' and object 'layout'")
+    if case.get("scenario") is not None and not isinstance(case.get("scenario"), str):
+        raise ServedfloorError(f"case 'scenario' must be a string, not {type(case['scenario']).__name__}")
+    kind = case.get("kind")
+    if kind not in (None, "decode", "prefill"):
+        raise ServedfloorError(f"case 'kind' must be 'decode' or 'prefill' (got {kind!r})")
     lay = case["layout"]
+    tp, ep = _req_int(lay, "tp", "case layout"), _req_int(lay, "ep", "case layout")
     m = Model(case["model"], case.get("scenario"))
     if case.get("kind") == "prefill":
-        run = prefill_run(m, device, tp=lay["tp"], ep=lay["ep"], new=lay["new"], chunk=lay.get("chunk", 8192),
-                          cached=lay.get("cached", 0))
+        new = _req_int(lay, "new", "case layout")
+        chunk = _req_int(lay, "chunk", "case layout", default=8192)
+        cached = _req_int(lay, "cached", "case layout", min_val=0, default=0)
+        ttft = case.get("measured_ttft_s")
+        _need_pos_finite(measured_ttft_s=ttft)
+        run = prefill_run(m, device, tp=tp, ep=ep, new=new, chunk=chunk, cached=cached)
         cls: dict[str, float] = defaultdict(float)
+        moe_srcs: set[str] = set()
         for st in run["steps"]:
+            moe_srcs.update(st.get("moe_ms_by_source", {}))
             for k, v in st["classes"].items():
                 cls[k] += v["ms"]
-        ttft = case.get("measured_ttft_s")
+        rpc = run["roofline_plus_comm_ms"]
+        gsh = run["gemm_shares"]
+        warns = _check_case_warnings(m, prefill=True, gemm_shares=gsh, moe_srcs=moe_srcs,
+                                     attn_srcs=set(), cancel=None, draft_uniform_with_target_route=False)
         return {"label": case.get("label"), "kind": "prefill", "chunks": run["chunks"],
-                "roofline_ms": run["roofline_ms"], "kernel_est_ms": run["kernel_est_ms"],
+                "roofline_ms": run["roofline_ms"], "roofline_plus_comm_ms": rpc, "kernel_est_ms": run["kernel_est_ms"],
                 "measured_step_ms": ttft * 1e3 if ttft else None, "measured_kernel_ms": None,
                 "measured_to_model": round(ttft * 1e3 / run["kernel_est_ms"], 2) if ttft else None,
                 "roofline_gap": round(ttft * 1e3 / run["roofline_ms"], 2) if ttft else None,
+                "roofline_plus_comm_gap": round(ttft * 1e3 / rpc, 2) if ttft and rpc else None,
+                "gemm_measured_share": round(run["gemm_measured_share"], 6),
+                "nearest_share": round(run["gemm_nearest_share"], 6),
+                "analytical_share": round(run["gemm_analytical_share"], 6),
+                "gemm_shares": {k: round(v, 6) for k, v in gsh.items()},
+                "cancellation_factor": None,
                 "classes": [{"class": k, "model_calls": 0.0, "measured_calls": 0.0, "kernel_est_ms": round(v, 2),
-                             "measured_ms": 0.0, "measured_to_model": None, "flag": ""}
+                             "measured_ms": 0.0, "error_ms": None, "measured_to_model": None, "flag": ""}
                             for k, v in sorted(cls.items())],
-                "notes": stack_notes(m, case, device), "kernel_est": run}
-    route = case.get("routing", {})
-    res = decode_step(m, device, tp=lay["tp"], ep=lay["ep"], batch=lay["batch"], ctx=lay["ctx"], rows=lay["rows"],
-                      yield_=lay.get("yield"), touch_pairs=route.get("touch_pairs"),
+                "warnings": warns, "notes": stack_notes(m, case, device), "kernel_est": run}
+    batch = _req_int(lay, "batch", "case layout")
+    ctx = _req_int(lay, "ctx", "case layout")
+    rows = _req_int(lay, "rows", "case layout")
+    route_raw = case.get("routing")
+    route = {} if route_raw is None else route_raw
+    if not isinstance(route, dict):
+        raise ServedfloorError(f"case 'routing' must be an object, not {type(route).__name__}")
+    step = case.get("measured_step_ms")
+    _need_pos_finite(measured_step_ms=step)
+    res = decode_step(m, device, tp=tp, ep=ep, batch=batch, ctx=ctx, rows=rows,
+                      yield_=lay.get("yield"), touch=route.get("touch"), touch_pairs=route.get("touch_pairs"),
                       draft_touch_pairs=route.get("draft_touch_pairs"), rank_touch=route.get("rank_touch"),
+                      draft_touch=route.get("draft_touch"), draft_rank_touch=route.get("draft_rank_touch"),
                       kv_per=lay.get("kv_per"))
-    st = kernel_estimate(m, device, res, tp=lay["tp"], ep=lay["ep"], batch=lay["batch"], rows=lay["rows"])
+    st = kernel_estimate(m, device, res, tp=tp, ep=ep, batch=batch, rows=rows)
     meas = defaultdict(lambda: {"calls": 0.0, "ms": 0.0})
-    for part in case.get("measured_classes", []):
-        cmap = case.get("class_map", {})
+    mcls_raw = case.get("measured_classes")
+    cmap_raw = case.get("class_map")
+    mcls = [] if mcls_raw is None else mcls_raw
+    cmap = {} if cmap_raw is None else cmap_raw
+    if not isinstance(mcls, list) or not isinstance(cmap, dict):
+        raise ServedfloorError("case 'measured_classes' must be a list and 'class_map' must be an object")
+    if not all(isinstance(v, str) for v in cmap.values()):
+        raise ServedfloorError("case 'class_map' values must all be strings")
+    for part in mcls:
+        if not isinstance(part, dict) or not isinstance(part.get("ms"), dict):
+            raise ServedfloorError("each entry in 'measured_classes' must be an object with an 'ms' object")
+        calls_raw = part.get("calls")
+        calls = {} if calls_raw is None else calls_raw
+        if not isinstance(calls, dict):
+            raise ServedfloorError("each 'measured_classes' entry's 'calls' must be an object")
         for k, ms in part["ms"].items():
+            if not _is_finite(ms) or ms < 0:
+                raise ServedfloorError(f"measured_classes ms[{k!r}] must be a finite number >= 0 (got {ms!r})")
+            cv = calls.get(k, 0.0)
+            if not _is_finite(cv) or cv < 0:
+                raise ServedfloorError(f"measured_classes calls[{k!r}] must be a finite number >= 0 (got {cv!r})")
             c = cmap.get(k, k)
             meas[c]["ms"] += ms
-            meas[c]["calls"] += part.get("calls", {}).get(k, 0.0)
+            meas[c]["calls"] += cv
+    has_meas = bool(mcls) and any(v["ms"] > 0 for v in meas.values())
     rows_out = []
     for c in sorted(set(st["classes"]) | set(meas)):
         f = st["classes"].get(c, {"calls": 0.0, "ms": 0.0})
         mm = meas.get(c, {"calls": 0.0, "ms": 0.0})
         rows_out.append({"class": c, "model_calls": f["calls"], "measured_calls": round(mm["calls"], 1),
                          "kernel_est_ms": f["ms"], "measured_ms": round(mm["ms"], 4),
+                         "error_ms": round(f["ms"] - mm["ms"], 4) if has_meas else None,
                          "measured_to_model": round(mm["ms"] / f["ms"], 2) if f["ms"] else None,
                          "flag": _row_flags(f["ms"], mm["ms"], f["calls"], mm["calls"])})
-    step = case.get("measured_step_ms")
-    return {"label": case.get("label"), "roofline_ms": res["roofline_ms"], "kernel_est_ms": st["kernel_est_ms"],
-            "measured_step_ms": step, "measured_kernel_ms": round(sum(x["measured_ms"] for x in rows_out), 4),
-            "measured_to_model": round(step / st["kernel_est_ms"], 2) if step else None,
-            "roofline_gap": round(step / res["roofline_ms"], 2) if step else None,
-            "classes": rows_out, "notes": stack_notes(m, case, device), "kernel_est": st}
+    cancel = None
+    complete_cancel_ms = None
+    if has_meas:
+        diffs = [x["kernel_est_ms"] - x["measured_ms"] for x in rows_out
+                 if x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]]
+        gross = sum(abs(d) for d in diffs)
+        net = abs(sum(diffs))
+        if net > 1e-9:
+            cancel = round(gross / net, 4)
+        elif gross <= 1e-9:
+            cancel = 1.0
+        else:
+            complete_cancel_ms = gross
+    gsh = st["gemm_shares"]
+    has_target_route = any(route.get(k) is not None for k in ("touch", "touch_pairs", "rank_touch"))
+    warns = _check_case_warnings(
+        m, prefill=False, gemm_shares=gsh, moe_srcs=set(st["moe_ms_by_source"]),
+        attn_srcs=set(st["attn_ms_by_source"]), cancel=cancel,
+        draft_uniform_with_target_route=has_target_route and res.get("draft_routing") == "uniform",
+        complete_cancel_ms=complete_cancel_ms,
+    )
+    rpc = res["roofline_plus_comm_ms"]
+    r_bw = _roofline_by_bandwidth(device, res["total_gb_per_rank"] * 1e9, res["t_compute_ms"], res["t_comm_ms"], step)
+    out = {"label": case.get("label"), "roofline_ms": res["roofline_ms"], "roofline_plus_comm_ms": rpc,
+           "kernel_est_ms": st["kernel_est_ms"],
+           "measured_step_ms": step, "measured_kernel_ms": round(sum(x["measured_ms"] for x in rows_out), 4),
+           "measured_to_model": round(step / st["kernel_est_ms"], 2) if step else None,
+           "roofline_gap": round(step / res["roofline_ms"], 2) if step else None,
+           "roofline_plus_comm_gap": round(step / rpc, 2) if step and rpc else None,
+           "gemm_measured_share": round(st["gemm_measured_share"], 6),
+           "nearest_share": round(st["gemm_nearest_share"], 6),
+           "analytical_share": round(st["gemm_analytical_share"], 6),
+           "gemm_shares": {k: round(v, 6) for k, v in gsh.items()},
+           "cancellation_factor": cancel,
+           "classes": rows_out, "warnings": warns, "notes": stack_notes(m, case, device), "kernel_est": st}
+    if r_bw:
+        out["roofline_by_bandwidth"] = r_bw
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ validate
 def _validation_dir() -> Path:
-    """examples/validation next to the package (a clone or an unpacked sdist); not shipped in the wheel."""
-    return Path(__file__).resolve().parents[1] / "examples" / "validation"
+    """Resolve the default validation-case directory: $SERVEDFLOOR_CASES, else ./examples/validation
+    (the current clone root, including after non-editable `pip install .`), else next to the package."""
+    env = os.environ.get("SERVEDFLOOR_CASES")
+    if env:
+        return Path(env)
+    cwd = Path.cwd() / "examples" / "validation"
+    try:
+        if cwd.is_dir():
+            return cwd
+    except OSError:
+        pass
+    pkg = Path(__file__).resolve().parents[1] / "examples" / "validation"
+    return pkg
+
+
+def check_step_growth(rows: list[dict], *, ratio_tol: float = 0.20) -> list[dict]:
+    """Flag decode batch transitions where measured step growth diverges from estimated step growth
+    (a signal of an unmodelled kernel-selection or launch-count regime shift)."""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r.get("phase") != "decode" or not r.get("batch") or not r.get("measured_ms") or not r.get("kernel_est_ms"):
+            continue
+        groups[(r.get("device"), r.get("model"), r.get("layout"), r.get("rows"))].append(r)
+    flags: list[dict] = []
+    for (dev, model, layout, qrows), items in sorted(
+            groups.items(), key=lambda kv: tuple("" if x is None else str(x) for x in kv[0])):
+        # Cluster items with similar context (within 20%) so cross-context rows are not compared.
+        clusters: list[list[dict]] = []
+        for it in sorted(items, key=lambda x: (x.get("ctx") or 0, x["batch"])):
+            placed = False
+            for cl in clusters:
+                ref_ctx = cl[0].get("ctx") or 0
+                cur_ctx = it.get("ctx") or 0
+                if ref_ctx and cur_ctx and abs(cur_ctx - ref_ctx) / ref_ctx <= 0.20:
+                    cl.append(it)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([it])
+        for cl in clusters:
+            by_b: dict[int, list[dict]] = defaultdict(list)
+            for it in cl:
+                by_b[int(it["batch"])].append(it)
+            bs = sorted(by_b)
+            for b0, b1 in zip(bs, bs[1:]):
+                m0 = statistics.median(x["measured_ms"] for x in by_b[b0])
+                m1 = statistics.median(x["measured_ms"] for x in by_b[b1])
+                e0 = statistics.median(x["kernel_est_ms"] for x in by_b[b0])
+                e1 = statistics.median(x["kernel_est_ms"] for x in by_b[b1])
+                mg, eg = m1 / m0, e1 / e0
+                div = mg / eg
+                if div > 1.0 + ratio_tol or div < 1.0 / (1.0 + ratio_tol):
+                    rtag = f" rows={qrows}" if qrows is not None else ""
+                    flags.append({
+                        "flag": "REGIME_SHIFT", "device": dev, "model": model, "layout": layout, "rows": qrows,
+                        "batch_from": b0, "batch_to": b1,
+                        "measured_growth": round(mg - 1.0, 4), "estimate_growth": round(eg - 1.0, 4),
+                        "growth_ratio": round(div, 4),
+                        "message": (f"REGIME_SHIFT ({model} on {dev} {layout}{rtag} B{b0}->B{b1}): "
+                                    f"measured grew {mg - 1:+.1%} vs estimate {eg - 1:+.1%} (ratio {div:.2f}x)"),
+                    })
+    return flags
 
 
 def validate_cases(paths: list[Path], device: dict) -> dict:
@@ -2275,7 +3107,7 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
         _need_file(path, "validation case")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        except (OSError, UnicodeDecodeError, ValueError) as e:
             raise ServedfloorError(f"{path.name}: not readable JSON ({e})") from None
         # A cases directory can also hold other JSON (saved results, receipts): skip it, and say so.
         if not isinstance(data, dict):
@@ -2290,6 +3122,8 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
     siblings = {p.stem: c for p, c in cases.items()}
     for path, case in cases.items():
         dname = case.get("device")
+        if dname is not None and not isinstance(dname, str):
+            raise ServedfloorError(f"{path.name}: 'device' must be a string, not {type(dname).__name__}")
         if dname and dname not in loaded:
             loaded[dname] = load_device(dname)
         dev = loaded[dname] if dname else device
@@ -2305,14 +3139,23 @@ def validate_cases(paths: list[Path], device: dict) -> dict:
         rows.append({
             "case": path.stem, "device": dev["name"], "model": m.spec["name"] + (f" ({m.scenario})" if m.scenario else ""),
             "phase": "prefill" if prefill else "decode", "layout": f"TP{lay['tp']}/EP{lay['ep']}",
-            "batch": None if prefill else lay["batch"], "ctx": lay["cached"] + lay["new"] if prefill else lay["ctx"],
-            "basis": case.get("measured_basis"), "roofline_ms": r["roofline_ms"], "kernel_est_ms": r["kernel_est_ms"],
+            "batch": None if prefill else lay["batch"], "ctx": lay.get("cached", 0) + lay["new"] if prefill else lay["ctx"],
+            "basis": case.get("measured_basis"), "roofline_ms": r["roofline_ms"],
+            "roofline_plus_comm_ms": r["roofline_plus_comm_ms"], "kernel_est_ms": r["kernel_est_ms"],
             "measured_ms": meas, "measured_to_model": r["measured_to_model"],
-            "roofline_gap": r["roofline_gap"], "label": case.get("label"), "notes": r["notes"]})
+            "roofline_gap": r["roofline_gap"], "roofline_plus_comm_gap": r["roofline_plus_comm_gap"],
+            "gemm_measured_share": r["gemm_measured_share"], "nearest_share": r["nearest_share"],
+            "analytical_share": r["analytical_share"], "cancellation_factor": r["cancellation_factor"],
+            "warnings": r["warnings"], "label": case.get("label"), "notes": r["notes"]})
         if not prefill and case.get("measured_classes"):
             classes += [{"case": path.stem} | x for x in r["classes"]
                         if x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]]
     out = {"device": device["name"], "devices": sorted({r["device"] for r in rows}), "cases": rows, "classes": classes}
+    rows_by_case = {p.stem: None if c.get("kind") == "prefill" else c["layout"].get("rows")
+                    for p, c in cases.items() if c.get("kind") != "throughput"}
+    regime_flags = check_step_growth([r | {"rows": rows_by_case.get(r["case"])} for r in rows])
+    if regime_flags:
+        out["regime_flags"] = regime_flags
     if skipped:
         out["skipped"] = skipped
     if tput:
@@ -2334,15 +3177,18 @@ def _print_validate(res: dict) -> None:
     print(f"servedfloor validate, device {', '.join(devs) if len(devs) > 1 else res['device']}: roofline bound and kernel-level "
           "estimate vs measured, one row per case (ms)")
     print(f"{'case':<26} {'model':<37} {'device':<7} {'phase':<7} {'layout':<7} {'B':>2} {'ctx':>7} | {'roofline':>8} {'kernel est':>10} "
-          f"{'measured':>9} | {'meas/model':>10} {'gap':>6}  measured basis")
+          f"{'measured':>9} | {'meas/model':>10} {'gap':>6} {'gemm%':>6}  measured basis")
     for r in res["cases"]:
         b = "-" if r["batch"] is None else r["batch"]
         meas = "-" if r["measured_ms"] is None else f"{r['measured_ms']:.1f}"
         rs = "-" if r["measured_to_model"] is None else f"{r['measured_to_model']:.2f}"
         rb = "-" if r["roofline_gap"] is None else f"{r['roofline_gap']:.2f}"
+        gs = "-" if r.get("gemm_measured_share") is None else f"{r['gemm_measured_share']:.0%}"
+        cf = r.get("cancellation_factor")
+        cf_note = f"  [cancel {cf:.2f}x]" if cf is not None and cf > 2.0 else ""
         print(f"{r['case']:<26} {r['model']:<37} {r['device']:<7} {r['phase']:<7} {r['layout']:<7} {b:>2} {r['ctx']:>7} | "
               f"{r['roofline_ms']:>8.1f} {r['kernel_est_ms']:>10.1f} {meas:>9} | "
-              f"{rs:>10} {rb:>6}  {r['basis'] or ''}")
+              f"{rs:>10} {rb:>6} {gs:>6}  {r['basis'] or ''}{cf_note}")
     if res["classes"]:
         print("\nper class, for the cases with measured kernel durations (calls per step; ms per step)")
         print(f"{'case':<26} {'class':<10} {'calls model':>11} {'calls meas':>10} {'est ms':>8} {'meas ms':>8} "
@@ -2357,9 +3203,14 @@ def _print_validate(res: dict) -> None:
         print("\nstack: cases run on another engine or device than the model's kernel counts were calibrated on")
         for case, n in notes:
             print(f"  {case}: {n}")
+    for rf in res.get("regime_flags", []):
+        print(f"warning: {rf['message']}")
     if res.get("throughput"):
         from . import throughput as tp_mod
         tp_mod.print_throughput_validation(res["throughput"])
+    if res.get("loso"):
+        from . import throughput as tp_mod
+        tp_mod.print_loso_validation(res["loso"])
     for x in res.get("skipped", []):
         print(f"skipped {x['file']}: {x['reason']}")
 
@@ -2370,7 +3221,7 @@ def _board_reference(device: dict) -> tuple[dict, str | None]:
     if "board_peak_tflops" in device:
         board = device["board_peak_tflops"]
         references = {fmt: rate for fmt, rate in board.items()
-                      if type(rate) in (int, float) and math.isfinite(rate) and rate > 0} if isinstance(board, dict) else {}
+                      if _is_finite(rate) and rate > 0} if isinstance(board, dict) else {}
         return references, "device profile" if references else None
     if device.get("device") == "AMD Instinct MI308X" and device.get("cu") == 80:
         # Clock assumption from docs/bundled-data.md, dense operations/CU/cycle from the AMD table in docs/diagnose.md.
@@ -2386,7 +3237,7 @@ def _weighted_peak(work: dict, rates: dict) -> float | None:
         if not math.isfinite(flops) or flops <= 0:
             return None
         value = rates.get(family)
-        if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+        if not _is_finite(value) or value <= 0:
             return None
     return sum(work.values()) / sum(f / rates[k] for k, f in work.items())
 
@@ -2427,7 +3278,7 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str | 
     work will not move it; launch count, fusion or occupancy will.
     """
     for key, value in (("us", us), ("bytes", nbytes), ("flops", flops)):
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (key == "us" and value == 0):
+        if not _is_finite(value) or value < 0 or (key == "us" and value == 0):
             raise ServedfloorError(f"invalid {key}: {value!r}")
     if fmt is not None and not isinstance(fmt, str):
         raise ServedfloorError(f"unknown compute format {fmt!r}")
@@ -2467,7 +3318,28 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str | 
 
 # --------------------------------------------------------------------------------------------------------- CLI
 def load_device(path: str | Path) -> dict:
-    return json.loads(_resolve(path, "device", ".json").read_text(encoding="utf-8"))
+    p = _resolve(path, "device", ".json")
+    dev = _read_json(p, "device profile", expect_dict=True)
+    if (not isinstance(dev.get("name"), str) or not isinstance(dev.get("gemm_peak_tflops"), dict)
+            or not _is_finite(dev.get("hbm_read_gbps")) or dev["hbm_read_gbps"] <= 0):
+        raise ServedfloorError(f"device profile {p}: requires string 'name', positive 'hbm_read_gbps', "
+                               "and object 'gemm_peak_tflops'")
+    for fmt, entry in dev["gemm_peak_tflops"].items():
+        tf = entry.get("tflops") if isinstance(entry, dict) else None
+        if not _is_finite(tf) or tf <= 0:
+            raise ServedfloorError(f"device profile {p}: gemm_peak_tflops[{fmt!r}].tflops must be finite and > 0")
+    for bkey in ("board_hbm_gbps", "hbm_read_microbench_gbps"):
+        bv = dev.get(bkey)
+        if bv is not None and (not _is_finite(bv) or bv <= 0):
+            raise ServedfloorError(f"device profile {p}: {bkey!r} must be finite and > 0")
+    for tkey in ("gemm_table", "moe_table", "attn_table", "bmm_table",
+                 "prefill_indexer_table", "prefill_topk_table", "prefill_gather_table"):
+        if dev.get(tkey) is not None and not isinstance(dev[tkey], dict):
+            raise ServedfloorError(f"device profile {p}: {tkey!r} must be a JSON object")
+    for lkey in ("collectives", "rccl"):
+        if dev.get(lkey) is not None and not isinstance(dev[lkey], list):
+            raise ServedfloorError(f"device profile {p}: {lkey!r} must be a JSON list")
+    return dev
 
 
 def _print_kernel_estimate(results: list[dict]) -> None:
@@ -2480,7 +3352,7 @@ def _print_kernel_estimate(results: list[dict]) -> None:
         print(f"{r['tp']:>3}/{r['ep']:<2} {r['batch']:>3} {r['rows']:>4} {r['ctx']:>7} | {r['roofline_ms']:>11.2f} "
               f"{st['kernel_est_ms']:>13.2f} {st['tok_per_s']:>12.0f} {st['tok_per_s'] / gpus:>9.1f} | "
               + " ".join(f"{c.get(k, 0):>6.2f}" for k in ("gemm", "moe", "attention", "comm", "other", "draft")))
-    for key, label in (("moe_ms_by_source", "moe"), ("attn_ms_by_source", "attention")):
+    for key, label in (("gemm_ms_by_source", "gemm"), ("moe_ms_by_source", "moe"), ("attn_ms_by_source", "attention")):
         srcs = sorted({x for r in results for x in r["kernel_est"].get(key, {})})
         if srcs:
             print(f"  {label} priced from: " + ", ".join(
@@ -2488,17 +3360,19 @@ def _print_kernel_estimate(results: list[dict]) -> None:
                 for x in srcs) + ("" if srcs != ["analytical"] else " (no measured table in this device / spec)"))
 
 
-_AR_SOURCES = {"measured": "measured engine all-reduce", "rccl": "RCCL table", "given": "--ar-us",
-               "none": "none (TP1 or no collective data)"}
+_AR_SOURCES = {"measured": "measured engine all-reduce", "extrapolated": "measured engine all-reduce (extrapolated)",
+               "rccl": "RCCL table", "given": "--ar-us", "none": "none (TP1 or no collective data)"}
 
 
 def _f2(x) -> str:
     return "n/a" if x is None else f"{x:.2f}"
 
 
-def _read_label(dev: dict, board: bool) -> str:
+def _read_label(dev: dict, board: bool, stream: bool = False) -> str:
     if board:
         return "(board)"
+    if stream:
+        return "(stream micro-benchmark)"
     if not dev.get("hbm_read_note"):
         return "(measured micro-benchmark)"
     mb = dev.get("hbm_read_microbench_gbps")
@@ -2561,9 +3435,15 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--yield", dest="yield_", type=float, help="output tokens per request per step (accepted + 1)")
     c.add_argument("--expert-touch", type=float, help="distinct experts per layer (default: uniform routing)")
     c.add_argument("--rank-touch", type=float, help="busiest rank's distinct experts per layer (measured routing)")
+    c.add_argument("--draft-expert-touch", type=float, help="distinct draft experts per layer per pass (measured routing)")
+    c.add_argument("--draft-rank-touch", type=float, help="busiest rank's distinct draft experts per layer per pass")
     c.add_argument("--kv-per", choices=("row", "request"), help="override every KV group's reader unit")
     c.add_argument("--board", action="store_true",
-                   help="use the board HBM figure instead of the measured read (roofline bound and kernel-level estimate)")
+                   help="use the board HBM figure instead of the measured read (roofline bound, plus analytical and "
+                        "folded terms in the kernel-level estimate; measured table lookups are unchanged)")
+    c.add_argument("--stream", action="store_true",
+                   help="use the device's stream micro-benchmark read rate instead of hbm_read_gbps (strict bound "
+                        "when hbm_read_gbps came from an extra fitted record; measured table lookups are unchanged)")
     c.add_argument("--ar-us", type=float,
                    help="per all-reduce time in us; default: the device's measured engine collective, else RCCL")
     c.add_argument("--roofline-only", action="store_true", help="print only the whole-step roofline table")
@@ -2625,12 +3505,18 @@ def main(argv: list[str] | None = None) -> int:
     tq.add_argument("--output", type=int, required=True, help="output tokens per request")
     tq.add_argument("--yield", dest="yield_", type=float,
                     help="output tokens per request per verify step (1 + accepted / drafts); required with --rows > 1")
-    tq.add_argument("--yield-range", type=float, nargs=2, metavar=("LO", "HI"), help="widen the interval over this yield range")
+    tq.add_argument("--yield-range", type=float, nargs=2, metavar=("LO", "HI"), help="widen the interval (tok/s and TPOT) over this yield range")
+    tq.add_argument("--yield-grid", type=float, nargs="+", metavar="Y", help="also evaluate output tok/s across these yield values (by_yield)")
     tq.add_argument("--chunk", type=int, default=8192, help="tokens per prefill step (max-num-batched-tokens)")
     tq.add_argument("--calibrate", type=Path, nargs="+", metavar="CASE",
                     help="measured decode-step cases (decode ratio per batch) and prefill TTFT cases (prefill ratio)")
-    tq.add_argument("--decode-ratio", nargs="+", metavar="B:K", help="measured / estimated decode step at batch B")
-    tq.add_argument("--prefill-ratio", type=float, metavar="K", help="measured / estimated prefill time")
+    tq.add_argument("--decode-ratio", nargs="+", action="extend", metavar="B:K",
+                    help="measured / estimated decode step at batch B (repeat same B to report/propagate spread)")
+    tq.add_argument("--prefill-ratio", type=float, action="append", metavar="K",
+                    help="measured / estimated prefill time (repeat flag to report/propagate spread)")
+    tq.add_argument("--bias", type=float, default=0.0, metavar="B",
+                    help="prior-fitted signed median error (P/M - 1) from earlier runs to report bias-adjusted output "
+                         "alongside raw (P_adj = P / (1 + B)); never tune on the scoring set")
     tq.add_argument("--bench", nargs="+", action="extend", metavar="SPEC",
                     help="measured benchmark cell c=,input=,cached=,output=,yield=,tok_s=: fits the prefill ratio "
                          "(with decode ratios) or one ratio for both phases")
@@ -2645,12 +3531,15 @@ def main(argv: list[str] | None = None) -> int:
     ck.add_argument("--device", default=dev_default,
                     help="device JSON path or name; default: each case's own `device`, else $SERVEDFLOOR_DEVICE "
                          "(a --device that differs from a case's `device` is used, with a warning)")
+    ck.add_argument("--trace-census", action="store_true",
+                    help="derive piecewise batch-keyed small_per_layer and kv_groups[].kernels tables from multi-batch decode cases")
     ck.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
     va = sub.add_parser("validate", help="run every validation case in a directory and print roofline bound and kernel-level estimate vs measured")
     va.add_argument("--cases", type=Path, default=None, metavar="DIR",
-                    help="directory of validation cases (default: examples/validation of a clone)")
+                    help="directory of validation cases (default: $SERVEDFLOOR_CASES, ./examples/validation, or checkout)")
     va.add_argument("--device", default=dev_default or "mi308x", help="default device JSON path or name for cases that do not name one (default mi308x)")
+    va.add_argument("--loso", action="store_true", help="also run leave-one-session-out cross-validation on throughput cases")
     va.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
     k = sub.add_parser("kernel", help="binding tag per kernel from duration + bytes + flops")
@@ -2758,35 +3647,40 @@ def main(argv: list[str] | None = None) -> int:
 def _run(a: argparse.Namespace) -> int:
     if a.cmd == "device":
         prof = build_device(a.records, a.rccl, a.board_hbm_gbps, a.name, extra=a.extra)
-        text = json.dumps(prof, indent=2, ensure_ascii=False) + "\n"
-        (a.out.write_text(text, encoding="utf-8") if a.out else sys.stdout.write(text))
+        try:
+            text = json.dumps(prof, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        except ValueError as e:
+            raise ServedfloorError(f"cannot serialize device profile: {e}") from None
+        (_write_text(a.out, text, "device profile") if a.out else sys.stdout.write(text))
     elif a.cmd == "inventory":
         inv = (inventory_from_hf(a.hf, a.revision, a.hf_base) if a.hf else
                inventory_from_dir(a.weights_dir) if a.weights_dir else inventory_from_raw(a.raw))
         if inv.get("index_total_size") not in (None, inv["weight_bytes"]):
             print(f"warning: tensor bytes {inv['weight_bytes']} != index total_size {inv['index_total_size']}",
                   file=sys.stderr)
-        a.out.write_text(json.dumps(inv, indent=1) + "\n", encoding="utf-8")
+        _write_text(a.out, json.dumps(inv, indent=1) + "\n", "inventory")
         print(f"{inv['tensor_count']} tensors in {len(inv['groups'])} groups, {inv['weight_bytes']} bytes -> {a.out}")
     elif a.cmd == "decode":
         model, dev = Model(a.model, a.scenario), load_device(a.device)
         res = [decode_step(model, dev, tp=a.tp, ep=a.ep, batch=b, ctx=x, rows=a.rows, yield_=a.yield_,
-                           touch=a.expert_touch, rank_touch=a.rank_touch, kv_per=a.kv_per, board=a.board,
+                           touch=a.expert_touch, rank_touch=a.rank_touch,
+                           draft_touch=a.draft_expert_touch, draft_rank_touch=a.draft_rank_touch,
+                           kv_per=a.kv_per, board=a.board, stream=a.stream,
                            ar_us=a.ar_us) for x in a.ctx for b in a.batch]
         _print_decode(model, res)
         if not a.roofline_only:
             for r in res:
                 r["kernel_est"] = kernel_estimate(model, dev, r, tp=r["tp"], ep=r["ep"], batch=r["batch"], rows=r["rows"],
-                                          ar_us=a.ar_us, board=a.board)
+                                          ar_us=a.ar_us, board=a.board, stream=a.stream)
             print("kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); "
                   "an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):")
             _print_kernel_estimate(res)
         srcs = sorted({r["kernel_est"]["allreduce_source"] if "kernel_est" in r else r["allreduce"]["source"] for r in res})
-        print(f"device {dev['name']}: read {res[0]['bandwidth_gbps']:.0f} GB/s {_read_label(dev, a.board)}; peaks "
+        print(f"device {dev['name']}: read {res[0]['bandwidth_gbps']:.0f} GB/s {_read_label(dev, a.board, a.stream)}; peaks "
               + ", ".join(f"{k} {v['tflops']} TF" for k, v in dev["gemm_peak_tflops"].items())
               + "; all-reduce: " + "/".join(_AR_SOURCES.get(x, x) for x in srcs))
         if a.json:
-            a.json.write_text(json.dumps({"model": str(a.model), "device": dev["name"], "results": res}, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps({"model": str(a.model), "device": dev["name"], "results": res}, indent=2) + "\n", "JSON output")
     elif a.cmd == "prefill":
         model, dev = Model(a.model, a.scenario), load_device(a.device)
         runs = [prefill_run(model, dev, tp=a.tp, ep=a.ep, new=new, chunk=a.chunk, cached=cached,
@@ -2830,10 +3724,13 @@ def _run(a: argparse.Namespace) -> int:
         if a.replay:
             print("replay: " + ", ".join(f"{r['replay_trimmed_chunks']}/{r['chunks']}" for r in runs)
                   + " chunks trimmed")
+        ar_srcs = sorted({s for r in runs for s in r.get("allreduce_sources", ())})
+        if "extrapolated" in ar_srcs:
+            print("all-reduce: " + "/".join(_AR_SOURCES.get(s, s) for s in ar_srcs))
         print("kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are "
               "causal over cached + chunk/2 keys; an estimate, not a bound")
         if a.json:
-            a.json.write_text(json.dumps({"model": a.model, "device": dev["name"], "runs": runs}, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps({"model": a.model, "device": dev["name"], "runs": runs}, indent=2) + "\n", "JSON output")
     elif a.cmd == "throughput":
         from . import throughput as tp_mod
         return tp_mod.run_cli(a)
@@ -2875,13 +3772,23 @@ def _run(a: argparse.Namespace) -> int:
                       f"{c['kind']}, {c['util_ratio']:.2f}x)")
             res["regime_cliffs"] = cliffs
         if a.json:
-            a.json.write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps(res, indent=1) + "\n", "JSON output")
     elif a.cmd == "check":
-        allres, loaded = [], {}
+        if getattr(a, "trace_census", False):
+            from . import export as export_mod
+            parsed = [(_need_file(p, "validation case"), _read_json(p, "validation case", expect_dict=True)) for p in a.cases]
+            census = export_mod.derive_census(parsed)
+            export_mod.print_census(census)
+            if a.json:
+                _write_text(a.json, json.dumps(census, indent=2) + "\n", "JSON output")
+            return 0
+        allres, step_rows, loaded = [], [], {}
         for path in a.cases:
             _need_file(path, "validation case")
-            case = json.loads(path.read_text(encoding="utf-8"))
+            case = _read_json(path, "validation case", expect_dict=True)
             cdev = case.get("device")
+            if cdev is not None and not isinstance(cdev, str):
+                raise ServedfloorError(f"{path.name}: 'device' must be a string, not {type(cdev).__name__}")
             if a.device and cdev and Path(a.device).stem != Path(cdev).stem:
                 print(f"warning: {path.name} names device {cdev!r} but --device {a.device!r} is used", file=sys.stderr)
             name = a.device or cdev
@@ -2895,24 +3802,47 @@ def _run(a: argparse.Namespace) -> int:
                 # only those files are read, so unrelated JSON in the folder cannot break it
                 from . import throughput as tp_mod
                 sib = {}
-                for n in case.get("calibrate_from", []):
+                cal_from_raw = case.get("calibrate_from")
+                cal_from = [] if cal_from_raw is None else cal_from_raw
+                if not isinstance(cal_from, list) or not all(isinstance(n, str) for n in cal_from):
+                    raise ServedfloorError(f"{path.name}: 'calibrate_from' must be a list of strings")
+                for n in cal_from:
+                    if not n or "/" in n or "\\" in n or Path(n).name != n or n in (".", ".."):
+                        raise ServedfloorError(f"{path.name}: invalid calibration case name {n!r}")
                     sp = path.parent / f"{n}.json"
                     if sp.is_file():
                         try:
-                            sib[n] = json.loads(sp.read_text(encoding="utf-8"))
-                        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-                            raise ServedfloorError(f"{path.name}: calibration case {sp.name} is not readable JSON: {e}") from e
+                            sib[n] = _read_json(sp, sp.name, expect_dict=True)
+                        except ServedfloorError as e:
+                            raise ServedfloorError(f"{path.name}: calibration case {sp.name} is not readable JSON: {e}") from None
                 tres = tp_mod.validate_throughput(path, case, dev, sib)
                 tp_mod.print_throughput_validation([tres])
                 allres.append(tres)
                 continue
             r = check_case(case, dev)
             allres.append(r)
+            if r.get("kind") != "prefill":
+                lay = case["layout"]
+                cm = Model(case["model"], case.get("scenario"))
+                step_rows.append({"device": dev["name"],
+                                  "model": cm.spec["name"] + (f" ({cm.scenario})" if cm.scenario else ""),
+                                  "phase": "decode", "layout": f"TP{lay['tp']}/EP{lay['ep']}",
+                                  "batch": lay["batch"], "rows": lay["rows"], "ctx": lay["ctx"],
+                                  "measured_ms": r["measured_step_ms"], "kernel_est_ms": r["kernel_est_ms"]})
             print(f"\n{r['label']}")
             mk = "n/a" if r["measured_kernel_ms"] is None else f"{r['measured_kernel_ms']:.2f} ms"
+            rpc = r.get("roofline_plus_comm_ms")
+            comm_note = (f" (+AR {rpc:.2f} ms, gap {_f2(r.get('roofline_plus_comm_gap'))})"
+                         if rpc and rpc > r["roofline_ms"] else "")
             print(f"  roofline {r['roofline_ms']:.2f} ms | kernel est {r['kernel_est_ms']:.2f} ms | measured kernels "
                   f"{mk} | measured {'TTFT' if r.get('kind') == 'prefill' else 'step'} {_f2(r['measured_step_ms'])} ms | measured/model "
-                  f"{_f2(r['measured_to_model'])} | roofline gap {_f2(r['roofline_gap'])}")
+                  f"{_f2(r['measured_to_model'])} | roofline gap {_f2(r['roofline_gap'])}{comm_note}")
+            if "roofline_by_bandwidth" in r and "stream" in r["roofline_by_bandwidth"]:
+                parts = []
+                for lbl, info in r["roofline_by_bandwidth"].items():
+                    gap_s = f", gap {info['roofline_gap']:.2f}" if info["roofline_gap"] is not None else ""
+                    parts.append(f"{lbl} {info['gbps']:.0f} GB/s -> {info['roofline_ms']:.2f} ms{gap_s}")
+                print("  roofline by read rate: " + " | ".join(parts))
             print(f"  {'class':<10} {'calls model':>11} {'calls meas':>10} {'est ms':>9} {'meas ms':>8} {'meas/model':>10}")
             for x in r["classes"]:
                 if not (x["model_calls"] or x["measured_calls"] or x["kernel_est_ms"] or x["measured_ms"]):
@@ -2920,22 +3850,48 @@ def _run(a: argparse.Namespace) -> int:
                 print(f"  {x['class']:<10} {x['model_calls']:>11.0f} {x['measured_calls']:>10.0f} {x['kernel_est_ms']:>9.2f} "
                       f"{x['measured_ms']:>8.2f} {_f2(x['measured_to_model']):>10}  {x['flag']}")
             _print_flag_legend(x["flag"] for x in r["classes"])
+            ke = r["kernel_est"]
+            scope = " (all passes)" if (ke.get("classes") or {}).get("draft", {}).get("ms") else ""
+            for key, label in (("gemm_ms_by_source", "gemm"), ("moe_ms_by_source", "moe"), ("attn_ms_by_source", "attention")):
+                by_src = ke.get(key) or {}
+                if any(s not in ("measured", "folded") for s in by_src):
+                    parts = ", ".join(f"{s} {v:.2f} ms" for s, v in by_src.items())
+                    print(f"  {label} source{scope}: {parts}")
+            if r["gemm_shares"]:
+                cf_s = f" | cancellation {r['cancellation_factor']:.2f}x" if r["cancellation_factor"] is not None else ""
+                extras = "".join(f", {k} {v:.0%}" for k, v in r["gemm_shares"].items()
+                                 if k not in ("measured", "nearest-shape", "analytical") and v > 0)
+                print(f"  gemm shares: measured {r['gemm_measured_share']:.0%}, nearest-shape {r['nearest_share']:.0%}, "
+                      f"analytical {r['analytical_share']:.0%}{extras}{cf_s}")
+            ar_srcs = ke.get("allreduce_sources") or ([ke["allreduce_source"]] if ke.get("allreduce_source") else [])
+            if any(s not in ("measured", "none") for s in ar_srcs):
+                print("  all-reduce source: " + ", ".join(_AR_SOURCES.get(s, s) for s in ar_srcs))
+            for wmsg in r.get("warnings", []):
+                print(f"  warning: {wmsg}")
             for n in r.get("notes", []):
                 print(f"  note: {n}")
+        for rf in check_step_growth(step_rows):
+            print(f"\nwarning: {rf['message']}")
         if a.json:
-            a.json.write_text(json.dumps(allres, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps(allres, indent=2) + "\n", "JSON output")
     elif a.cmd == "validate":
         dev, cdir = load_device(a.device), a.cases or _validation_dir()
         if not cdir.is_dir():
-            raise ServedfloorError(f"no validation-case directory {str(cdir)!r}; pass --cases DIR (the cases ship in "
-                                   "examples/validation of a clone or sdist, not in the wheel)")
+            if a.cases is not None or os.environ.get("SERVEDFLOOR_CASES"):
+                raise ServedfloorError(f"no validation-case directory {str(cdir)!r}")
+            raise ServedfloorError(f"no validation-case directory {str(cdir)!r} (nor ./examples/validation); run from a "
+                                   "clone root, set SERVEDFLOOR_CASES, or pass --cases DIR (the cases ship in a clone "
+                                   "or sdist, not in the wheel)")
         cases = sorted(cdir.glob("*.json"))
         if not cases:
             raise ServedfloorError(f"no *.json validation cases in {str(cdir)!r}")
         res = validate_cases(cases, dev)
+        if a.loso:
+            from . import throughput as tp_mod
+            res["loso"] = tp_mod.loso_throughput(cases, dev)
         _print_validate(res)
         if a.json:
-            a.json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps(res, indent=2) + "\n", "JSON output")
     elif a.cmd == "kernel":
         dev = load_device(a.device)
         _need_file(a.inp, "kernel records")
@@ -2967,7 +3923,7 @@ def _run(a: argparse.Namespace) -> int:
         )
         diag_mod.print_report(report, top_n=a.top)
         if a.json:
-            a.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps(report, indent=2) + "\n", "JSON output")
     elif a.cmd == "diff":
         from . import diagnose as diag_mod
         dev = load_device(a.device) if a.device else None
@@ -2984,7 +3940,7 @@ def _run(a: argparse.Namespace) -> int:
         )
         diag_mod.print_diff_report(diff, top_n=a.top)
         if a.json:
-            a.json.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
+            _write_text(a.json, json.dumps(diff, indent=2) + "\n", "JSON output")
     elif a.cmd == "window":
         from . import window as window_mod
         return window_mod.run(a)

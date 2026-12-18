@@ -1,0 +1,50 @@
+name: sealed-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      bias:
+        description: "Frozen prior-fitted signed median bias (P/M - 1)"
+        required: false
+        default: "0.0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Must run on the release tag (vX.Y.Z == __version__)
+        id: ver
+        run: |
+          v=$(python -c "import re,pathlib;print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', pathlib.Path('servedfloor/core.py').read_text(encoding='utf-8')).group(1))")
+          test "${GITHUB_REF_TYPE}" = tag && test "${GITHUB_REF_NAME}" = "v$v" || { echo "run this workflow on tag v$v (got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME})"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Check sealed secret presence
+        id: check
+        env:
+          HAS_SEALED: ${{ secrets.SERVEDFLOOR_SEALED_JSON_B64 != '' }}
+        run: echo "has_sealed=${HAS_SEALED}" >> "$GITHUB_OUTPUT"
+      - name: Score sealed bundle (dry-run; print redacted ledger entry only, never raw labels)
+        if: steps.check.outputs.has_sealed == 'true'
+        env:
+          SERVEDFLOOR_SEALED_JSON_B64: ${{ secrets.SERVEDFLOOR_SEALED_JSON_B64 }}
+          SEALED_RELEASE: ${{ steps.ver.outputs.version }}
+          SEALED_BIAS: ${{ github.event.inputs.bias }}
+        run: |
+          python -B scripts/eval_sealed.py \
+            --release "$SEALED_RELEASE" \
+            --bias "$SEALED_BIAS" \
+            --dry-run \
+            --out /tmp/sealed-report.json
+          python -B -c 'import json; print(json.dumps(json.load(open("/tmp/sealed-report.json", encoding="utf-8"))["entry"], indent=2))'
+          rm -f /tmp/sealed-report.json
+      - name: Skip notice when secret is not configured
+        if: steps.check.outputs.has_sealed != 'true'
+        run: echo "SERVEDFLOOR_SEALED_JSON_B64 secret is not configured; nothing evaluated."

@@ -49,7 +49,7 @@ def load_rules(path: Path | None = None) -> tuple[Callable[[str], str], tuple[st
         core._need_file(path, "rule")
         try:
             doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise core.ServedfloorError(f"{path}: not readable TOML: {exc}") from exc
         for i, rule in enumerate(doc.get("rule", []), 1):
             if not isinstance(rule, dict) or not isinstance(rule.get("class"), str) or not isinstance(rule.get("pattern"), str):
@@ -72,14 +72,24 @@ def load_rules(path: Path | None = None) -> tuple[Callable[[str], str], tuple[st
 
 def _kernel_names(tool: dict) -> dict:
     names = {}
-    for sym in tool.get("kernel_symbols", []) or []:
-        kid = sym.get("kernel_id")
-        name = sym.get("formatted_kernel_name") or sym.get("truncated_kernel_name") or sym.get("kernel_name") or ""
-        if kid is not None:
-            names[kid] = name
+    syms = tool.get("kernel_symbols")
+    if isinstance(syms, list):
+        for sym in syms:
+            if not isinstance(sym, dict):
+                continue
+            kid = sym.get("kernel_id")
+            name = sym.get("formatted_kernel_name") or sym.get("truncated_kernel_name") or sym.get("kernel_name") or ""
+            if kid is not None and isinstance(name, str):
+                names[kid] = name
     if isinstance(tool.get("strings"), dict):  # older layouts keep kernel names in a string table
-        for kid, name in (tool["strings"].get("kernel_names") or {}).items():
-            names.setdefault(int(kid), name)
+        knames = tool["strings"].get("kernel_names")
+        if isinstance(knames, dict):
+            for kid, name in knames.items():
+                if isinstance(name, str):
+                    try:
+                        names.setdefault(int(kid), name)
+                    except (TypeError, ValueError):
+                        continue
     return names
 
 
@@ -88,18 +98,43 @@ def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...
     classify, classes = rules or load_rules()
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise core.ServedfloorError(f"{path}: not readable JSON: {exc}") from exc
-    tools = doc.get("rocprofiler-sdk-tool", []) if isinstance(doc, dict) else []
+    if not isinstance(doc, dict):
+        tools: list = []
+    else:
+        raw_tools = doc.get("rocprofiler-sdk-tool", [])
+        if not isinstance(raw_tools, list):
+            raise core.ServedfloorError(f"{path}: 'rocprofiler-sdk-tool' must be a list")
+        tools = raw_tools
     pid, first, last, rows = None, None, None, []
     for tool in tools:
-        pid = tool.get("metadata", {}).get("pid", pid)
+        if not isinstance(tool, dict):
+            raise core.ServedfloorError(f"{path}: entries of 'rocprofiler-sdk-tool' must be objects")
+        meta = tool.get("metadata")
+        if isinstance(meta, dict):
+            pid = meta.get("pid", pid)
         names = _kernel_names(tool)
-        for rec in (tool.get("buffer_records", {}) or {}).get("kernel_dispatch", []) or []:
+        buf = tool.get("buffer_records")
+        if buf is not None and not isinstance(buf, dict):
+            raise core.ServedfloorError(f"{path}: 'buffer_records' must be an object")
+        dispatches = (buf or {}).get("kernel_dispatch", [])
+        if dispatches is None:
+            dispatches = []
+        if not isinstance(dispatches, list):
+            raise core.ServedfloorError(f"{path}: 'buffer_records.kernel_dispatch' must be a list")
+        for rec in dispatches:
+            if not isinstance(rec, dict):
+                raise core.ServedfloorError(f"{path}: kernel_dispatch entries must be objects")
             info = rec.get("dispatch_info", rec)
+            if not isinstance(info, dict):
+                info = rec
             start, end = rec.get("start_timestamp"), rec.get("end_timestamp")
             if start is None or end is None:
                 continue
+            if (isinstance(start, bool) or isinstance(end, bool)
+                    or not isinstance(start, (int, float)) or not isinstance(end, (int, float))):
+                raise core.ServedfloorError(f"{path}: kernel_dispatch timestamps must be numeric")
             kid = info.get("kernel_id")
             name = names.get(kid, f"kernel_id:{kid}")
             rows.append((name, classify(name), (end - start) / 1e6))
@@ -171,5 +206,5 @@ def run(a) -> int:
     summary = summarize_dir(a.trace_dir, a.expect_ranks, load_rules(a.rules))
     print_summary(summary, a.expect_ranks)
     if a.json:
-        a.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        core._write_text(a.json, json.dumps(summary, indent=2) + "\n", "JSON output")
     return 0 if summary["complete"] else 1

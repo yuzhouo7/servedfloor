@@ -17,6 +17,7 @@ GROUPS = [
         ("glm53-hot8k-b1-census", "decode B1, 8K (client gap)"),
         ("glm53-hot8k-b4-stepfit", "decode B4, 8K"),
         ("glm53-hot8k-b8-stepfit", "decode B8, 8K"),
+        ("glm53-cold8k-prefill", "prefill 8K"),
         ("glm53-cold128k-prefill", "prefill 128K"),
     ]),
     ("DeepSeek-V4.1-Flash · MI308X, TP4/EP4", [
@@ -34,6 +35,10 @@ GROUPS = [
         ("qwen3-4b-a30-prefill-8k", "prefill 8K"),
     ]),
 ]
+
+# Cases deliberately omitted from the plot: map case stem -> reason.  `gen_docs.py` and tests require every
+# `servedfloor validate` step case to appear in exactly one of GROUPS or EXCLUDED, with no duplicates.
+EXCLUDED: dict[str, str] = {}
 
 W, LEFT, PLOT_R, ROW, GROUP_H, TOP = 760, 214, 648, 22, 28, 92
 XMAX = 1.2
@@ -61,14 +66,26 @@ def diamond(cx: float, cy: float, r: float = 5.5) -> str:
     return f'<path class="roof" d="M{cx:.1f} {cy - r:.1f}L{cx + r:.1f} {cy:.1f}L{cx:.1f} {cy + r:.1f}L{cx - r:.1f} {cy:.1f}Z"/>'
 
 
-def main(path: str, out: str) -> None:
-    cases = {c["case"]: c for c in json.loads(Path(path).read_text())["cases"]}
+def render_svg(data: dict) -> str:
+    cases = {c["case"]: c for c in data["cases"]}
+    listed_seq = [key for _, rows in GROUPS for key, _ in rows]
+    if len(listed_seq) != len(set(listed_seq)):
+        raise SystemExit("GROUPS contains duplicate case keys")
+    listed = set(listed_seq)
+    excluded = set(EXCLUDED)
+    overlap = sorted(listed & excluded)
+    if overlap:
+        raise SystemExit(f"cases listed in both GROUPS and EXCLUDED: {overlap}")
+    missing = sorted(set(cases) - (listed | excluded))
+    extra = sorted((listed | excluded) - set(cases))
+    if missing or extra:
+        raise SystemExit(f"GROUPS/EXCLUDED mismatch vs validate cases: missing={missing} extra={extra}")
     n_rows = sum(len(rows) for _, rows in GROUPS)
     h = TOP + len(GROUPS) * GROUP_H + n_rows * ROW + 46
     e: list[str] = [f'<rect class="bg" width="{W}" height="{h}" rx="6"/>']
     e.append('<text class="ink t" x="16" y="26">Estimate and roofline bound as a fraction of the measured step</text>')
-    e.append(f'<text class="ink2" x="16" y="46">servedfloor validate: {n_rows} measured cases. 1.0 = measured; '
-             'further left = more time the model does not explain.</text>')
+    e.append(f'<text class="ink2" x="16" y="46">servedfloor validate: {n_rows} measured rows (GLM-5.3 B1 timed twice). '
+             '1.0 = measured; left = unexplained.</text>')
     ly = 70
     e.append(f'<circle class="est" cx="22" cy="{ly - 4}" r="5"/><text class="ink2" x="32" y="{ly}">kernel-level estimate</text>')
     e.append(diamond(178, ly - 4) + f'<text class="ink2" x="190" y="{ly}">roofline bound</text>')
@@ -102,10 +119,14 @@ def main(path: str, out: str) -> None:
             e.append('</g>')
             y += ROW
 
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{h}" viewBox="0 0 {W} {h}" role="img" '
-           f'aria-label="Kernel-level estimate and roofline bound divided by the measured step for {n_rows} validation cases">'
-           f'<style>{CSS}</style>' + "".join(e) + "</svg>\n")
-    Path(out).write_text(svg)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{h}" viewBox="0 0 {W} {h}" role="img" '
+            f'aria-label="Kernel-level estimate and roofline bound divided by the measured step for {n_rows} validation cases">'
+            f'<style>{CSS}</style>' + "".join(e) + "</svg>\n")
+
+
+def main(path: str, out: str) -> None:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    Path(out).write_text(render_svg(data), encoding="utf-8")
 
 
 if __name__ == "__main__":

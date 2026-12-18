@@ -57,14 +57,16 @@ def model_shapes(model: str, tp: int) -> list[dict]:
     out = {}
     for sec in ("target", "draft"):
         for op in core._gemm_ops(m, sec, tp):
-            out[(op["family"], op["n"], op["k"])] = {"family": op["family"], "n": op["n"], "k": op["k"],
-                                                    "label": f"{m.spec['name']}:{op['name']}"}
+            for fam in core._regime_families(op["family"], f"gemm.{op['role']}"):
+                out[(fam, op["n"], op["k"])] = {"family": fam, "n": op["n"], "k": op["k"],
+                                                "label": f"{m.spec['name']}:{op['name']}"}
         e = m.spec.get("gemm", {}).get("expert")
         if e and m.expert_cfg(sec):  # one expert projection, unsharded (EP) — the grouped GEMM's per-expert shape
-            for g in m.groups:
-                if g["role"] == "expert" and g["sec"] == sec and len(g["shape"]) >= 2 and not g["is_scale"]:
-                    n, k = g["shape"][-2], g["shape"][-1] * g["factor"]
-                    out[(e, n, k)] = {"family": e, "n": n, "k": k, "label": f"{m.spec['name']}:expert"}
+            for efam in core._regime_families(e, "gemm.expert"):
+                for g in m.groups:
+                    if g["role"] == "expert" and g["sec"] == sec and len(g["shape"]) >= 2 and not g["is_scale"]:
+                        n, k = g["shape"][-2], g["shape"][-1] * g["factor"]
+                        out[(efam, n, k)] = {"family": efam, "n": n, "k": k, "label": f"{m.spec['name']}:expert"}
     return sorted(out.values(), key=lambda x: (x["family"], x["n"], x["k"]))
 
 
