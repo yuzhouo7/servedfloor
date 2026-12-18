@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-18
+
+Evidence and engineering release; no new GPU measurements. The bundled decode step estimates are unchanged; prefill estimates move where engine all-reduce exceeds 64 MiB (linear extrapolation instead of a flat clamp), and the evidence cards and validation/throughput/LOSO tables in the README, `docs/validation.md`, `docs/throughput.md` and `docs/negative-results.md` are now generated from the code and checked in CI.
 
 ### Added
 
