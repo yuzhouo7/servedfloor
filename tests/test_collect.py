@@ -34,6 +34,16 @@ class Planning(unittest.TestCase):
         self.assertTrue(any(j["label"].startswith("Amazon-FMR/Ergo") for j in jobs))
         self.assertEqual({j["m"] for j in jobs if j["label"] != "peak"}, set(C.QUICK_M))
 
+    def test_plan_wvsplitk_takes_bf16_shapes_at_skinny_m(self):
+        jobs = C.plan(["bf16", "wvsplitk_bf16"], True, [("qwen3-4b", 1)])
+        wv = [j for j in jobs if j["family"] == "wvsplitk_bf16"]
+        bf = {(j["n"], j["k"]) for j in jobs if j["family"] == "bf16" and j["label"] != "peak"}
+        self.assertEqual({j["m"] for j in wv}, {1, 2, 3, 4})
+        self.assertEqual({(j["n"], j["k"]) for j in wv}, bf)
+        self.assertFalse(any(j["label"] == "peak" for j in wv))
+        only = C.plan(["wvsplitk_bf16"], True, [("qwen3-4b", 1)])
+        self.assertTrue(any(j["label"] != "generic" for j in only))
+
     def test_collective_sizes(self):
         s = C.collective_sizes([6144], True)
         self.assertIn(6 * 6144 * 2, s)

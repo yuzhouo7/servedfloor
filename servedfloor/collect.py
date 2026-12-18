@@ -42,6 +42,9 @@ DECODE_ROWS = [1, 6, 24, 48, 96]
 POW2_SIZES = [1 << p for p in range(12, 27)]  # 4 KiB .. 64 MiB
 GENERIC = ("bf16", "fp8_pertensor_hipblaslt")
 AITER = ("fp8_pertensor_aiter", "blockscale_ck", "blockscale_bpreshuffle")
+# vLLM's own ROCm BF16 dispatcher (wvSplitK / LLMM1 skinny kernels for at most 4 rows, else hipBLASLt). Opt-in: imports vLLM.
+VLLM = ("wvsplitk_bf16",)
+SKINNY_M = [1, 2, 3, 4]
 
 
 # ------------------------------------------------------------------------------------------------ pure planning
@@ -82,11 +85,15 @@ def plan(families: list[str], quick: bool, models: list[tuple[str, int]], extra_
         for s in model_shapes(name, tp):
             if s["family"] in families:
                 shapes[(s["family"], s["n"], s["k"])] = s["label"]
+            if s["family"] == "bf16" and "wvsplitk_bf16" in families:  # the BF16 GEMMs vLLM's skinny path would take
+                shapes[("wvsplitk_bf16", s["n"], s["k"])] = s["label"]
     jobs = []
     for (f, n, k), label in sorted(shapes.items()):
-        for m in ms:
+        for m in (SKINNY_M if f in VLLM else ms):
             jobs.append({"family": f, "m": m, "n": n, "k": k, "label": label})
     for f in families:  # large-M point for the family's peak
+        if f in VLLM:
+            continue
         jobs.append({"family": f, "m": 16384, "n": PEAK_SHAPE[0], "k": PEAK_SHAPE[1], "label": "peak"})
     seen, uniq = set(), []
     for j in jobs:
@@ -378,10 +385,16 @@ class Bench:
         avail, why = [], {}
         cand = list(GENERIC) + list(AITER)
         for f in wanted or cand:
-            if f not in cand:
+            if f not in cand + list(VLLM):
                 why[f] = "unknown family"
             elif not self.cuda and f != "bf16":
                 why[f] = "needs a GPU"
+            elif f in VLLM:
+                try:
+                    from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl  # noqa: F401
+                    avail.append(f)
+                except Exception as e:
+                    why[f] = f"vLLM ROCm GEMM dispatcher not importable: {e!r}"[:160]
             elif f in AITER:
                 try:
                     import aiter  # noqa: F401
@@ -413,6 +426,15 @@ class Bench:
             def fn():
                 i[0] = (i[0] + 1) % nb
                 return torch.matmul(x, ws[i[0]].t())
+            return fn, nb
+        if fam == "wvsplitk_bf16":
+            from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl
+            x = torch.randn(m, k, device=dev, dtype=torch.bfloat16)
+            ws = [torch.randn(n, k, device=dev, dtype=torch.bfloat16) for _ in range(nb)]
+
+            def fn():
+                i[0] = (i[0] + 1) % nb
+                return rocm_unquantized_gemm_impl(x, ws[i[0]], None)
             return fn, nb
         f8 = self.fp8()
         if fam == "fp8_pertensor_hipblaslt":
@@ -462,6 +484,14 @@ class Bench:
         try:
             fn, nb = self.gemm_fn(f, m, n, k)
             t, it = self.time(fn)
+            if f in VLLM:
+                # graph replay as vLLM decodes, one call per weight buffer so each replay reads >= 1 GiB cold;
+                # the kernels that ran are recorded, since the dispatcher falls back to hipBLASLt where wvSplitK can't run
+                from .kernelbench import _time_fn
+                rec["eager_us"] = round(t * 1e6, 2)
+                rec["kernels"] = self.kernel_names(fn)
+                t, it = _time_fn(self, fn, graph_replay=True, chain=nb), None
+                rec["timing"] = "graph_replay"
             us = t * 1e6
             return rec | {"us": round(us, 2), "tflops": round(2.0 * m * n * k / (us * 1e-6) / 1e12, 2),
                           "nbuf": nb, "iters": it}
@@ -470,6 +500,19 @@ class Bench:
         finally:
             if self.cuda:
                 self.torch.cuda.empty_cache()
+
+    def kernel_names(self, fn) -> list[str] | str:
+        """Names of the GPU kernels one call of `fn` launches (profiler), or the error as a string."""
+        torch = self.torch
+        try:
+            from torch.profiler import ProfilerActivity, profile
+            with profile(activities=[ProfilerActivity.CUDA]) as prof:
+                fn()
+                self.sync()
+            names = {e.name for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA}
+            return sorted(n[:120] for n in names)
+        except Exception as e:
+            return f"profiler failed: {e!r}"[:200]
 
     def kernel_min(self, kernels: int = 256) -> dict:
         torch = self.torch
@@ -751,7 +794,8 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--name", required=True, help="device profile name")
     ap.add_argument("--device", choices=("gpu", "cpu"), default="gpu", help="cpu = smoke test of the code paths only")
     ap.add_argument("--quick", action="store_true", help="fewer M points, shapes, sizes and samples")
-    ap.add_argument("--families", nargs="*", help=f"GEMM families (default: all available of {GENERIC + AITER})")
+    ap.add_argument("--families", nargs="*", help=f"GEMM families (default: all available of {GENERIC + AITER}; "
+                    f"{VLLM[0]} times vLLM's ROCm BF16 dispatcher at M 1-4 and must be named)")
     ap.add_argument("--model", action="append", default=[], help="also time the GEMM shapes this model spec serves")
     ap.add_argument("--tp", type=int, default=8, help="TP size for --model shapes")
     ap.add_argument("--ep", type=int, default=1,
