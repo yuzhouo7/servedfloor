@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.9.0] - 2026-12-19
+
+Real GPU measurements on both bundled devices (NVIDIA A30 and AMD MI308X), multi-rank collective arrival analysis, and trace-diagnosis fixes from serving runs. Estimates move intentionally on Qwen3 (both devices) and slightly on GLM-5.3 decode (per-row sparse MLA flattening); the frozen 2026-12-09 pre-registration files (`examples/prereg/*/predictions.json`, `score.json`, raw logs) remain untouched and are re-verified as historical records, with post-hoc 0.9.0 replay reported alongside.
+
+### Added
+
+- **New A30 GPU measurements (`examples/records-a30/qwen3-attn.jsonl`)**: 180 BF16 GEMM points covering all 5 Qwen3-4B and 5 Qwen3-1.7B TP1 shapes (3 repeats each) plus 50 graph-replayed `attn_vllm_fa` decode-attention points (`B = 1..16`, `ctx = 1K..16K`). Raises A30 Qwen3 `gemm_measured_share` from `0%` to `100%` and replaces analytical decode attention with measured FlashAttention.
+- **New MI308X GPU measurements (`examples/records-mi308x/wvsplitk.jsonl`, `mla-longctx.jsonl`)**: 112 graph-replayed `wvsplitk_bf16` skinny-M GEMM points (`M = 1, 2, 3, 4, 5, 6, 8`, 3 repeats each, with `fallback` tagging when `torch.profiler` captures device events: 18/112 tagged) plus 200 Qwen3-4B/1.7B `bf16` GEMM points, and 11 additional persistent FP8 MLA decode points (`B = 2` and `ctx = 64K / 128K`, `rows = 1`; CDNA 3 AITER ASM kernels restrict `qo_len <= 4`, matching vLLM's flattened `qseqlen=1` sparse MLA dispatch).
+- **`servedfloor arrival`**: new stdlib-only subcommand (`servedfloor/arrival.py`) that aligns multi-rank Kineto traces (prefill or decode, CUDA or ROCm, captured graphs or eager) to separate collective arrival wait (`max(start) - min(start)`) from true all-rank wire overlap (`min(end) - max(start)`), checks barrier-exit coherence (`--max-end-spread-us`), separates host `GraphLaunch` submission skew from in-graph pre-AR / inter-AR GPU compute skew, identifies the dominant late rank, and checks profiler amplification (`--unprofiled-ms`).
+- **`servedfloor diagnose --rules` / `diff --rules`**: optional TOML `[[rule]]` kernel classification overrides (same format as `servedfloor rocprof --rules`) so custom/fused kernels classify accurately without editing source regexes.
+- **`servedfloor-collect` upgrades**:
+  - `wvsplitk_bf16` GEMM family (`vllm._custom_ops.wvSplitK` / `LLMM1`) with `--m` range extension, `--gemm-repeats N` median/spread reporting (`us_repeats`, `us_spread_pct`), and automatic `fallback` detection when the dispatcher falls back to hipBLASLt.
+  - `attn_vllm_fa` updated for vLLM 0.16+ (`flash_attn_varlen_func` with paged KV cache fallback when legacy `flash_attn_with_kvcache` is absent).
+- Cross-device GEMM family fallback (`GEMM_FAMILY_FALLBACK = {"wvsplitk_bf16": "bf16"}` in `core._resolve_gemm_family`) so one model TOML declaring `wvsplitk_bf16` for skinny M on ROCm automatically falls back to `bf16` on CUDA devices such as `a30`.
+
+### Changed
+
+- **`qwen3-4b.toml` and `qwen3-1.7b.toml`**: enabled `attn_family = "attn_vllm_fa"`, piecewise M-keyed `[gemm]` dispatch (`wvsplitk_bf16` for `M = 1..8` on layer projections and `M = 1` on `lm_head`, `bf16` above), and piecewise batch-keyed counts from the bundled A30 B1/B8/B16 profiler census (`small_per_layer = {1: 7.94, 8: 8.94, 16: 9.94}`, `kv_groups[].kernels = {1: 2, 16: 1}`).
+  - Bundled A30 Qwen3-4B: `gemm_measured_share` `0% -> 100%`; B1 decode `13.36 -> 12.43 ms` (`0.94× -> 1.01×` vs `12.55 ms` measured: GEMM `12.60 -> 11.23` vs `10.76 ms`, attention `0.41 -> 0.86` vs `0.98 ms`); B4 `14.39 -> 13.83 ms` (`0.92× -> 0.96×`); B8 `16.10 -> 15.83 ms` (`0.91× -> 0.93×`); B16 `19.57 -> 21.24 ms` (`0.95× -> 0.88×`, reflecting cold-KV `attn_vllm_fa` vs L2-cached shared prefix in the B16 case).
+  - Post-hoc replay of the frozen 2026-12-09 `qwen3-a30` 9 cells: median `|error|` **`5.6% -> 1.3%`** (`A-decode-b16` `+22.4% -> +1.2%`; all 7 decode cells within `−0.8%` to `+6.8%`).
+  - Post-hoc replay of the frozen 2026-12-09 `qwen3-4b-mi308x` 6 cells: `decode-b1` `5.28 -> 3.47 ms` (`−24.3% -> +15.2%`, eliminating the fast miss and reproducing the B1→B4 step jump as `+52.3%` vs `+54.5%` measured, previously `+2.8%`); `prefill-2048` `160.8 -> 96.7 ms` (now a valid floor below `137.4 ms` measured rather than overstating from borrowed hipBLASLt cliffs) and `prefill-8192` `888.3 -> 664.6 ms` (`+17.3% -> +56.7%` vs `1,041.7 ms`, still a valid floor); 6-cell median `|error|` `16.5% -> 16.1%`.
+- **Per-row sparse MLA lookup (`core.kernel_estimate`)**: for `kv_groups` with `per = "row"` (where each query row attends to its own top-k KV span), `attn_us` now flattens `(batch, rows)` to `(batch * rows, 1)`, matching vLLM's `qseqlen=1` sparse MLA kernel (`mla_a8w8_qh16_qseqlen1_gqaratio16_ps`).
+  - GLM-5.3 B1 census `26.24 -> 26.27 ms` (`attn` hits `measured` directly instead of `nearest-shape`); B4 `30.65 -> 30.97 ms` (`1.26× -> 1.25×`); B8 `47.12 -> 48.35 ms` (`1.08× -> 1.06×`, per-layer MLA `27.6 -> 43.2 µs` vs `43.5 µs` measured in serving traces).
+  - Bundled 40-cell throughput backtest: 40/40 inside ±15% band, median `|error|` `2.7% -> 2.9%`, max `14.1% -> 14.2%`, positive errors `32/40 -> 33/40`; LOSO (38 cells) median `|error|` unchanged at `2.9%` (`max 13.6% -> 13.7%`); independent 20-cell replay median `|error|` `4.7% -> 4.8%`, max `17.4%` unchanged.
+- `examples/reproduce.py`: continues verifying all frozen historical pre-reg `predictions.json`/`score.json` and frozen `roofline_ms` invariants (tol `0.01 ms`), and now prints the post-hoc current-release replay comparison instead of failing on intentional `kernel_est_ms` updates.
+
+### Fixed
+
+- **`hbm` `op="copy"` regression from 0.8.0**: `_validate_hbm_record` accepts `"copy"` alongside `"read"` and `"write"` (ignoring non-read/write ops in `build_device`, while still rejecting unknown ops).
+- **`diagnose` `draft_pass_mismatch` false withholding on fused MTP draft graphs**: when an engine fuses multiple autoregressive draft passes into fewer captured HIP/CUDA graphs (e.g. 2 graphs covering 5 modeled passes) and measured draft kernel calls align with the modeled draft calls, `diagnose` recognizes fused multi-pass capture (`model_reference.draft_graphs_fused = true`) instead of withholding `draft` and `step` useful TFLOP/s; isolated truncated boundary steps (≤10%) also no longer withhold median compute rates.
+- **`diagnose` severe cross-rank skew warning**: sets `step_summary.skew_dominated` and prints an explicit warning pointing to `servedfloor arrival` when cross-rank skew exceeds half the de-skewed step or rank kernel sums diverge by >2×.
+- Added `flashinfer` and `pa_fwd` to `diagnose._ATTN_RE`; wrapped HuggingFace safetensors URL/header parsing errors cleanly into `ServedfloorError`; hardened `rocprof.load_rules`, `rocprof.summarize_file` (`ValueError`), and `export`/`window` finite checks (`core._is_finite`).
+
 ## [0.8.0] - 2026-12-18
 
 Evidence and engineering release; no new GPU measurements. The bundled decode step estimates are unchanged; prefill estimates move where engine all-reduce exceeds 64 MiB (linear extrapolation instead of a flat clamp), and the evidence cards and validation/throughput/LOSO tables in the README, `docs/validation.md`, `docs/throughput.md` and `docs/negative-results.md` are now generated from the code and checked in CI.

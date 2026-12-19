@@ -25,7 +25,9 @@ What it does:
 
 - Splits each rank's timeline into decode steps (graph replays of the target and draft passes, or eager bursts when there are no graphs) and drops prefill chunks and any step that overlaps one.
 - Removes rank skew: a rank that waits inside a collective for a slower rank is charged the fastest rank's time for that collective (`min_rank`), and the same for host gaps and for kernels with a fused all-reduce whose arrival time differs strongly across ranks.
-- Classifies kernels (`gemm`, `moe`, `attention`, `comm`, `other`) by name and ranks kernel families by milliseconds above max(roofline time, minimum kernel duration), with a generic hint per family.
+- Classifies kernels (`gemm`, `moe`, `attention`, `comm`, `other`) by name and ranks kernel families by milliseconds above max(roofline time, minimum kernel duration), with a generic hint per family. Pass `--rules FILE` (same TOML `[[rule]]` format as `rocprof --rules`) to classify custom or fused stack kernels before the built-in rules.
+- Recognises fused multi-pass speculative draft graphs (`model_reference.draft_graphs_fused`): when an engine captures several autoregressive draft passes into fewer graphs and the measured draft kernel call count aligns with the model, `draft` and `step` useful TFLOP/s are computed rather than withheld as `draft_pass_mismatch`.
+- Sets `step_summary.skew_dominated` when cross-rank skew exceeds half the de-skewed step or rank kernel sums diverge by more than 2×, warning that collective timings may still reflect arrival jitter and pointing to `servedfloor arrival`.
 - Compares the model floor with each class duration (`roofline_eff_pct`) and divides model bytes by that duration (`achieved_gbps`). Both are estimates. Measuring HBM traffic or matrix-unit activity requires hardware counters. Without measured routing, the MoE byte estimate assumes uniform routing.
 - Flags a duration below its model floor with `below_model_floor`. The signed difference remains available. The affected roofline and read ratios, step roofline ratios and gap waterfall are null. Check the shape, expert counts and kernel classes before interpreting the gap. In a trace without graphs the draft pass cannot be separated, so its zero is not flagged. For a family with an inconsistent floor the ranking uses only the launch floor. The legacy `implied_moe_touch_ratio` is null because timing alone cannot determine how many experts were touched.
 - Sets `step_summary.profiler_dominated` when host gaps and in-graph bubbles exceed half the step. In that case the report withholds step and draft ratios and the gap waterfall. Both rankings omit collectives because they include waiting. Their durations remain in `all_kernels` and the class tables.
@@ -47,6 +49,24 @@ A mixed reference uses total FLOPs divided by the sum of each format's FLOPs div
 An observed percentage above 100% of a measured GEMM reference sets `above_measured_reference` and retains the rate. A new kernel can beat a benchmark. Without a theoretical figure, treat the flag as a prompt to check the work and timing assumptions.
 
 A missing or inconsistent sample gives a null rate and a `withheld_reason`. This includes rates above the modeled theoretical peak, draft kernels inseparable from the target and profiler-dominated step or draft times. A class below the estimated memory time may still show its compute rate: top-k fixes useful expert work while the number of distinct experts controls the weight read estimate. A low percentage alone cannot establish how much faster a bandwidth-limited workload can run.
+
+## 3b. Multi-rank collective arrival skew: `arrival`
+
+When `diagnose` flags `skew_dominated`, or when investigating collective time in prefill or decode traces, `servedfloor arrival` aligns matching collective barriers across ranks (by `hipGraphLaunch` / `cudaGraphLaunch` correlation in graph mode, or by overlapping collective intervals in eager mode):
+
+```bash
+servedfloor arrival traces/ --top 10 --json arrival.json
+servedfloor arrival traces/ --ar-pattern "cross_device_reduce" --unprofiled-ms 45.0 --strict
+```
+
+For each aligned collective site it splits collective duration into:
+
+- **arrival spread (wait)**: `max(start) - min(start)` across ranks — how long early ranks waited for the last rank to reach the barrier;
+- **all-rank wire overlap**: `min(end) - max(start)` — collective execution while all ranks are inside the barrier;
+- **barrier end spread**: `max(end) - min(end)` — coherence check (sites exceeding `--max-end-spread-us`, default 1,000 µs, or failing overlap/signature checks are rejected or fail under `--strict`);
+- **host launch vs in-graph compute skew** (graph mode): compares `GraphLaunch` CPU submission timestamps, first-kernel GPU starts, and first-kernel-to-AR / inter-AR GPU durations across ranks, and attributes skew to host launch lag vs in-graph GPU compute imbalance.
+
+All timings describe *instrumented* intervals; pass `--unprofiled-ms` to flag profiler-amplified skew (>1.2× unprofiled span).
 
 ## 4. Numbers to take back into a model spec
 
