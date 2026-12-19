@@ -42,7 +42,7 @@ DECODE_ROWS = [1, 6, 24, 48, 96]
 POW2_SIZES = [1 << p for p in range(12, 27)]  # 4 KiB .. 64 MiB
 GENERIC = ("bf16", "fp8_pertensor_hipblaslt")
 AITER = ("fp8_pertensor_aiter", "blockscale_ck", "blockscale_bpreshuffle")
-# vLLM's own ROCm BF16 dispatcher (wvSplitK / LLMM1 skinny kernels for at most 4 rows, else hipBLASLt). Opt-in: imports vLLM.
+# vLLM's own ROCm BF16 dispatcher (wvSplitK / LLMM1 skinny kernels for small M, else hipBLASLt). Opt-in: imports vLLM.
 VLLM = ("wvsplitk_bf16",)
 SKINNY_M = [1, 2, 3, 4]
 
@@ -73,10 +73,23 @@ def model_shapes(model: str, tp: int) -> list[dict]:
     return sorted(out.values(), key=lambda x: (x["family"], x["n"], x["k"]))
 
 
+def _is_wvsplitk_fallback(kernels) -> bool | None:
+    """Whether a `wvsplitk_bf16` call fell back from skinny kernels (`wvSplitK` / `LLMM1`) to hipBLASLt/GEMM."""
+    if not isinstance(kernels, list) or not kernels:
+        return None
+    low = [str(k).lower() for k in kernels]
+    if any("wvsplitk" in k or "llmm1" in k or "llgemm1" in k for k in low):
+        return False
+    if any(tok in k for k in low for tok in ("cijk_", "rocblas", "hipblas", "cutlass", "nvjet", "gemm")):
+        return True
+    return None
+
+
 def plan(families: list[str], quick: bool, models: list[tuple[str, int]], extra_m: list[int] | None = None,
          extra_nk: list[tuple[int, int]] | None = None) -> list[dict]:
     """Every (family, m, n, k) to time, deduplicated."""
     ms = m_grid(quick, extra_m)
+    vllm_ms = sorted(set(SKINNY_M) | set(extra_m or []))
     shapes = {(f, n, k): "generic" for f in families for n, k in (DEFAULT_NK[:2] if quick else DEFAULT_NK)}
     for n, k in extra_nk or []:
         for f in families:
@@ -89,7 +102,7 @@ def plan(families: list[str], quick: bool, models: list[tuple[str, int]], extra_
                 shapes[("wvsplitk_bf16", s["n"], s["k"])] = s["label"]
     jobs = []
     for (f, n, k), label in sorted(shapes.items()):
-        for m in (SKINNY_M if f in VLLM else ms):
+        for m in (vllm_ms if f in VLLM else ms):
             jobs.append({"family": f, "m": m, "n": n, "k": k, "label": label})
     for f in families:  # large-M point for the family's peak
         if f in VLLM:
@@ -416,7 +429,7 @@ class Bench:
 
     def gemm_fn(self, fam: str, m: int, n: int, k: int):
         torch, dev = self.torch, self.dev
-        es = 2 if fam == "bf16" else 1
+        es = 2 if fam in ("bf16", "wvsplitk_bf16") else 1
         nb = int(min(16, max(1, math.ceil((1 << 30) / max(1, n * k * es))))) if self.cuda else 1
         i = [0]
         if fam == "bf16":
@@ -478,7 +491,7 @@ class Bench:
             return aiter.gemm_a8w8_blockscale_bpreshuffle(xq, wq[i[0]], xs_col, wsc, dtype=torch.bfloat16)
         return fn, nb
 
-    def gemm(self, job: dict) -> dict:
+    def gemm(self, job: dict, *, repeats: int = 1) -> dict:
         f, m, n, k = job["family"], job["m"], job["n"], job["k"]
         rec = {"type": "gemm", "family": f, "label": job.get("label"), "m": m, "n": n, "k": k}
         try:
@@ -490,10 +503,24 @@ class Bench:
                 from .kernelbench import _time_fn
                 rec["eager_us"] = round(t * 1e6, 2)
                 rec["kernels"] = self.kernel_names(fn)
-                t, it = _time_fn(self, fn, graph_replay=True, chain=nb), None
+                fb = _is_wvsplitk_fallback(rec["kernels"])
+                if fb is not None:
+                    rec["fallback"] = fb
+                trials = [_time_fn(self, fn, graph_replay=True, chain=nb) * 1e6 for _ in range(max(1, repeats))]
+                us = statistics.median(trials)
+                it = None
                 rec["timing"] = "graph_replay"
-            us = t * 1e6
-            return rec | {"us": round(us, 2), "tflops": round(2.0 * m * n * k / (us * 1e-6) / 1e12, 2),
+                if len(trials) > 1:
+                    rec["us_repeats"] = [round(x, 2) for x in trials]
+                    rec["us_spread_pct"] = round(100.0 * (max(trials) - min(trials)) / us, 2) if us > 0 else 0.0
+            else:
+                trials = [t * 1e6] + [self.time(fn)[0] * 1e6 for _ in range(max(1, repeats) - 1)]
+                us = statistics.median(trials)
+                if len(trials) > 1:
+                    rec["us_repeats"] = [round(x, 2) for x in trials]
+                    rec["us_spread_pct"] = round(100.0 * (max(trials) - min(trials)) / us, 2) if us > 0 else 0.0
+            return rec | {"us": round(us, 2),
+                          "tflops": round(2.0 * m * n * k / (us * 1e-6) / 1e12, 2) if us > 0 else 0.0,
                           "nbuf": nb, "iters": it}
         except Exception as e:  # recorded, never fatal
             return rec | {"type": "gemm_error", "error": repr(e)[:300]}
@@ -795,12 +822,13 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--device", choices=("gpu", "cpu"), default="gpu", help="cpu = smoke test of the code paths only")
     ap.add_argument("--quick", action="store_true", help="fewer M points, shapes, sizes and samples")
     ap.add_argument("--families", nargs="*", help=f"GEMM families (default: all available of {GENERIC + AITER}; "
-                    f"{VLLM[0]} times vLLM's ROCm BF16 dispatcher at M 1-4 and must be named)")
+                    f"{VLLM[0]} times vLLM's ROCm BF16 dispatcher, default M 1-4 plus --m, and must be named)")
     ap.add_argument("--model", action="append", default=[], help="also time the GEMM shapes this model spec serves")
     ap.add_argument("--tp", type=int, default=8, help="TP size for --model shapes")
     ap.add_argument("--ep", type=int, default=1,
                     help="EP size for --model MoE shapes (1 = whole + TP-sharded; >1 = E // ep whole experts per rank)")
     ap.add_argument("--m", type=int, nargs="*", default=[], help="extra M values")
+    ap.add_argument("--gemm-repeats", type=int, default=1, help="repeat each GEMM point N times and record median/spread")
     ap.add_argument("--shape", action="append", default=[], help="extra N,K shape")
     ap.add_argument("--hbm-gib", type=float, nargs="*", default=[1, 4, 16])
     ap.add_argument("--tp-sizes", type=int, nargs="*", default=[2, 4, 8])
@@ -845,7 +873,7 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--skip", nargs="*", default=[], choices=("hbm", "gemm", "kernel-min", "collectives", "moe", "attention", "bmm"))
     a = ap.parse_args(argv)
     from . import core
-    core._need_positive(tp=a.tp, ep=a.ep)
+    core._need_positive(tp=a.tp, ep=a.ep, gemm_repeats=a.gemm_repeats)
     if a.fmoe_config is not None:
         core._need_file(a.fmoe_config, "fmoe config")
         os.environ["AITER_CONFIG_FMOE"] = str(a.fmoe_config.resolve())
@@ -902,7 +930,7 @@ def _main(argv: list[str] | None) -> int:
         if a.device == "cpu":
             jobs = [j for j in jobs if j["m"] * j["n"] * j["k"] <= 1 << 31]
         for i, j in enumerate(jobs):
-            _write(rec_p, [b.gemm(j)])
+            _write(rec_p, [b.gemm(j, repeats=a.gemm_repeats)])
             if i % 25 == 0:
                 print(f"gemm {i + 1}/{len(jobs)}", flush=True)
     from . import kernelbench

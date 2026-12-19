@@ -410,15 +410,33 @@ def _aiter_pa_fn(b, shape, batch, rows, ctx):
 
 
 def _vllm_fa_fn(b, shape, batch, rows, ctx):
-    from vllm.vllm_flash_attn import flash_attn_with_kvcache
     torch = b.torch
     qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
     dt = torch.bfloat16
-    q = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=dt)
-    kc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
-    vc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
-    lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
-    return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=False)
+    try:
+        from vllm.vllm_flash_attn import flash_attn_with_kvcache
+    except ImportError:
+        flash_attn_with_kvcache = None
+    if flash_attn_with_kvcache is not None:
+        q = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=dt)
+        kc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
+        vc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
+        lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
+        return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=False)
+    from vllm.vllm_flash_attn import flash_attn_varlen_func
+    block_size = 16
+    nblk = max(1, math.ceil(ctx / block_size))
+    q = torch.randn(batch * rows, qh, hd, device=b.dev, dtype=dt)
+    kc = torch.randn(batch * nblk, block_size, kvh, hd, device=b.dev, dtype=dt)
+    vc = torch.randn(batch * nblk, block_size, kvh, hd, device=b.dev, dtype=dt)
+    cu_q = torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32)
+    seqused_k = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
+    block_table = torch.arange(batch * nblk, device=b.dev, dtype=torch.int32).view(batch, nblk).contiguous()
+    fa_ver = 3 if torch.cuda.get_device_capability(b.dev)[0] >= 9 else 2
+    return lambda: flash_attn_varlen_func(
+        q, kc, vc, max_seqlen_q=rows, cu_seqlens_q=cu_q, max_seqlen_k=ctx,
+        seqused_k=seqused_k, block_table=block_table, causal=False, fa_version=fa_ver,
+    )
 
 
 def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):

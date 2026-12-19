@@ -43,6 +43,12 @@ class Planning(unittest.TestCase):
         self.assertFalse(any(j["label"] == "peak" for j in wv))
         only = C.plan(["wvsplitk_bf16"], True, [("qwen3-4b", 1)])
         self.assertTrue(any(j["label"] != "generic" for j in only))
+        ext = C.plan(["wvsplitk_bf16"], True, [("qwen3-4b", 1)], extra_m=[5, 8])
+        self.assertEqual({j["m"] for j in ext}, {1, 2, 3, 4, 5, 8})
+        self.assertIs(C._is_wvsplitk_fallback(["void wvSplitK_hf_sml_<...>()"]), False)
+        self.assertIs(C._is_wvsplitk_fallback(["void LLGemm1_kernel<bf16>(...)"]), False)
+        self.assertIs(C._is_wvsplitk_fallback(["Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_User"]), True)
+        self.assertIsNone(C._is_wvsplitk_fallback("profiler failed: ..."))
 
     def test_collective_sizes(self):
         s = C.collective_sizes([6144], True)
