@@ -342,6 +342,8 @@ def check_validate(errors: list[str]) -> None:
     rebuilt = 0
     for pname, dname, pdev in (("qwen3-a30", None, a30_dev), ("qwen3-4b-mi308x", "qwen3-4b", dev)):
         pred = _load_json(ROOT / "examples" / "prereg" / pname / "predictions.json")
+        sc = _load_json(ROOT / "examples" / "prereg" / pname / "results" / "score.json")
+        abs_old, abs_now = [], []
         for cell, e in pred["estimates"].items():
             mod = core.Model(dname or e["model"])
             if "prefill" in cell:
@@ -355,10 +357,16 @@ def check_validate(errors: list[str]) -> None:
                 ke = core.kernel_estimate(mod, pdev, ds, tp=1, ep=1, batch=b, rows=1)
                 r_ms, k_ms = ds["roofline_ms"], ke["kernel_est_ms"]
             rebuilt += 1
-            if abs(r_ms - e["roofline_ms"]) > 0.01 or abs(k_ms - e["kernel_est_ms"]) > 0.01:
-                errors.append(f"frozen estimate drift {pname}/{cell}: got ({r_ms:.4f}, {k_ms:.4f}) "
-                              f"!= ({e['roofline_ms']}, {e['kernel_est_ms']})")
-    print(f"  frozen pre-reg estimates on current release: {rebuilt} cells checked (tol 0.01 ms)")
+            if abs(r_ms - e["roofline_ms"]) > 0.01:
+                errors.append(f"frozen roofline drift {pname}/{cell}: got {r_ms:.4f} != {e['roofline_ms']}")
+            m_row = sc["results"][cell]
+            mm = m_row.get("step_ms") or m_row.get("ttft_ms")
+            if mm:
+                abs_old.append(abs(mm / e["kernel_est_ms"] - 1.0))
+                abs_now.append(abs(mm / k_ms - 1.0))
+        print(f"  post-hoc replay {pname} (frozen roofline checked; kernel_est updated in 0.9.0): "
+              f"median |err| {statistics.median(abs_old):.1%} -> {statistics.median(abs_now):.1%}")
+    print(f"  frozen pre-reg rooflines on current release: {rebuilt} cells checked (tol 0.01 ms)")
 
     svg_script = ROOT / "docs" / "img" / "make_validation_svg.py"
     if svg_script.is_file():

@@ -360,10 +360,10 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
     step_summary = "\n".join([
         "| Group | Measured ÷ estimate | Measured ÷ roofline | GEMM measured share | Not independent of the cases |",
         "|---|---|---|---:|---|",
-        f"| GLM-5.3 decode, MI308X TP8 ({len(glm_dec)} rows) | {rng(glm_dec, 'measured_to_model')} | {rng(glm_dec, 'roofline_gap')} | {sh_rng(glm_dec)} | kernel counts (the B1 census trace); MoE, indexer and BMM tables (MLA table is `rows=1` only; `rows=6` borrows `rows=1`) |",
+        f"| GLM-5.3 decode, MI308X TP8 ({len(glm_dec)} rows) | {rng(glm_dec, 'measured_to_model')} | {rng(glm_dec, 'roofline_gap')} | {sh_rng(glm_dec)} | kernel counts (the B1 census trace); MoE, indexer, BMM and MLA tables (per-row sparse MLA flattens `(B, 6)` to `(6B, 1)` matching vLLM's `qseqlen=1` dispatch) |",
         f"| GLM-5.3 prefill 8K / 128K, C1 TTFT | {g8['measured_to_model']:.2f} / {g128['measured_to_model']:.2f} | {g8['roofline_gap']:.2f} / {g128['roofline_gap']:.2f} | {g8['gemm_measured_share']:.0%} | the same counts and tables; MoE up to 16K tokens from the large-M table |",
         f"| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 ({len(dsv_dec)} cases) | {rng(dsv_dec, 'measured_to_model')} | {rng(dsv_dec, 'roofline_gap')} | {sh_rng(dsv_dec)} | kernel counts (a trace of the FP8-attention path); the MoE table (measured at its shapes); read bandwidth for `hot50k` (possibly fitted on its run) |",
-        f"| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | {rng(a30_all, 'measured_to_model')} | {rng(a30_all, 'roofline_gap')} | **{sh_rng(a30_all)}** | **all GEMMs borrowed/analytical** (5/5 shapes absent; B1 total relies on `{a30_b1_cf:.2f}×` error cancellation); kernel counts from same vLLM run; profile from same GPU |",
+        f"| Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | {rng(a30_all, 'measured_to_model')} | {rng(a30_all, 'roofline_gap')} | **{sh_rng(a30_all)}** | exact Qwen3-4B GEMMs (5/5 shapes) and graph-replayed `attn_vllm_fa` table added in 0.9.0; piecewise B1/B8/B16 kernel counts from same vLLM run; shared-prefix B8/B16 cases hit L2 KV cache faster than cold-KV table (B1 cancel `{a30_b1_cf:.2f}×`) |",
     ])
 
     prereg_a30_fmt = " / ".join(_fmt_pct_signed(pa["ratios"][k] - 1) for k in ("A-decode-b1-ctx2450", "A-decode-b4-ctx2450", "A-decode-b8-ctx2450", "A-decode-b16-ctx2450"))

@@ -11,12 +11,12 @@ Applying the bundled stock-stack GLM-5.3 calibration cases (`glm53-hot8k-b{1,4,8
 |---|---:|---:|---:|---:|---:|
 | `cold8k-c1` | 1 | 3.41 | 131.9 | 90.4 | −31.4% |
 | `hot8k-c1` | 1 | 3.37 | 147.7 | 101.0 | −31.6% |
-| `cold8k-c2` | 2 | 3.15 | 187.7 | 140.2 | −25.3% |
-| `hot8k-c2` | 2 | 3.35 | 240.2 | 180.6 | −24.8% |
+| `cold8k-c2` | 2 | 3.15 | 187.7 | 140.4 | −25.2% |
+| `hot8k-c2` | 2 | 3.35 | 240.2 | 180.8 | −24.7% |
 | `cold8k-c4` | 4 | 3.54 | 274.3 | 240.9 | −12.2% |
 | `hot8k-c4` | 4 | 3.40 | 382.8 | 332.5 | −13.1% |
-| `cold8k-c6` | 6 | 3.65 | 340.1 | 288.3 | −15.2% |
-| `hot8k-c6` | 6 | 3.43 | 491.3 | 427.9 | −12.9% |
+| `cold8k-c6` | 6 | 3.65 | 340.1 | 288.2 | −15.3% |
+| `hot8k-c6` | 6 | 3.43 | 491.3 | 427.6 | −13.0% |
 | `cold8k-c8` | 8 | 3.50 | 383.2 | 308.4 | −19.5% |
 | `hot8k-c8` | 8 | 3.27 | 588.2 | 473.5 | −19.5% |
 
@@ -26,8 +26,8 @@ Bundled step-level tuned case study (`examples/case-study/`):
 
 | Case | Kernel est ms | Measured ms | Measured ÷ est | Est ÷ meas − 1 |
 |---|---:|---:|---:|---:|
-| `glm53-mi308x-tuned-b1` | 27.84 | 22.41 | 0.81× | +24.2% |
-| `glm53-mi308x-tuned-c8` | 47.13 | 39.09 | 0.83× | +20.6% |
+| `glm53-mi308x-tuned-b1` | 27.87 | 22.41 | 0.80× | +24.4% |
+| `glm53-mi308x-tuned-c8` | 48.36 | 39.09 | 0.81× | +23.7% |
 <!-- END GEN:negative-cross-stack-table -->
 
 ## 2. Historical negative runs (not yet bundled)

@@ -23,7 +23,6 @@ the neighbour windows of `servedfloor window judge`.  The step time never comes 
 from __future__ import annotations
 
 import json
-import math
 import statistics
 import sys
 
@@ -100,11 +99,9 @@ def validation_case(summary: dict, *, model: str, layout: dict, steps: float | N
                     warn.append(f"the trace spans {span:.1f} s (median over ranks) but the judged window t0..t1 is "
                                 f"{window_s:.1f} s: steps = window step rate x t0..t1 only holds when t0..t1 is the "
                                 "collection period; pass --steps")
-    if steps is not None and (isinstance(steps, bool) or not isinstance(steps, (int, float))
-                              or not math.isfinite(steps) or steps <= 0):
+    if steps is not None and (not core._is_finite(steps) or steps <= 0):
         raise core.ServedfloorError(f"--steps must be finite and > 0 (got {steps!r})")
-    if step_ms is not None and (isinstance(step_ms, bool) or not isinstance(step_ms, (int, float))
-                                or not math.isfinite(step_ms) or step_ms <= 0):
+    if step_ms is not None and (not core._is_finite(step_ms) or step_ms <= 0):
         raise core.ServedfloorError(f"--step-ms must be finite and > 0 (got {step_ms!r})")
     if not steps or steps <= 0:
         raise core.ServedfloorError("number of steps in the profiled window unknown: pass --steps or a --window verdict with a step rate")
@@ -195,7 +192,7 @@ def derive_census(cases: list[tuple], model: core.Model | None = None) -> dict:
             if not isinstance(pc, dict):
                 raise core.ServedfloorError(f"{path.name}: each measured_classes entry needs a 'calls' object")
             for k, cv in pc.items():
-                if isinstance(cv, bool) or not isinstance(cv, (int, float)) or not math.isfinite(cv) or cv < 0:
+                if not core._is_finite(cv) or cv < 0:
                     raise core.ServedfloorError(f"{path.name}: calls[{k!r}] must be finite and >= 0")
                 c = cmap.get(k, k)
                 calls[c] = calls.get(c, 0.0) + float(cv)

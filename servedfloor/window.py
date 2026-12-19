@@ -20,7 +20,6 @@ The default metric names are vLLM's.  Stdlib only, so it runs wherever the engin
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 import urllib.parse
@@ -134,14 +133,14 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
     short = [k for k in ("before", "after") if wins[k]["covered_s"] < need_s]
     if short:
         problems.append(f"NO_STEP_RATE ({' and '.join(short)} sampled over less than {need_s:.1f} of {window_s:g} s)")
-    elif any(v is None or not math.isfinite(v) or v <= 0 for v in (before, after)):
+    elif any(not core._is_finite(v) or v <= 0 for v in (before, after)):
         problems.append("NO_STEP_RATE")
     else:
         unprofiled_step_ms = 2000.0 / (before + after)
         neighbour_ratio = min(before, after) / max(before, after)
         if neighbour_ratio < 1.0 - max_slowdown:
             problems.append(f"NEIGHBOURS_DIFFER {1 - neighbour_ratio:.1%} > {max_slowdown:.0%}")
-        if during is None or not math.isfinite(during) or during < 0:
+        if not core._is_finite(during) or during < 0:
             problems.append("NO_STEP_RATE")
         else:
             ratio = during / ((before + after) / 2)

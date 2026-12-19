@@ -16,7 +16,9 @@ import json
 import math
 import re
 import statistics
+import tomllib
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from . import core
@@ -41,8 +43,8 @@ _MOE_RE = re.compile(
     re.I,
 )
 _ATTN_RE = re.compile(
-    r"mla_|kn_mla|flash_attn|flash_fwd|paged_attention|mqa_logits|topKPerRow|top_?k_?per_?row|topk\w*(?:decode|prefill)|"
-    r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
+    r"mla_|kn_mla|flash_attn|flash_fwd|flashinfer|paged_attention|pa_fwd|mqa_logits|topKPerRow|top_?k_?per_?row|"
+    r"topk\w*(?:decode|prefill)|sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )
 # cuBLASLt's split-K reduce is a small kernel after the GEMM (the qwen3-4b spec counts it with the small kernels).
@@ -71,6 +73,40 @@ def classify_kernel(name: str) -> str:
     if _GEMM_RE.search(name):
         return "gemm"
     return "other"
+
+
+def load_diagnose_rules(path: Path | None = None) -> Callable[[str], str]:
+    """Load optional `[[rule]]` TOML kernel classification overrides (same syntax as `servedfloor rocprof --rules`)."""
+    if path is None:
+        return classify_kernel
+    core._need_file(path, "rule")
+    try:
+        doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise core.ServedfloorError(f"{path}: not readable TOML: {exc}") from exc
+    raw_rules = doc.get("rule", [])
+    if not isinstance(raw_rules, list):
+        raise core.ServedfloorError(f"{path}: 'rule' must be a list of tables")
+    rules: list[tuple[str, re.Pattern[str]]] = []
+    valid = set(KERNEL_CLASSES)
+    for i, rule in enumerate(raw_rules, 1):
+        if not isinstance(rule, dict) or not isinstance(rule.get("class"), str) or not isinstance(rule.get("pattern"), str):
+            raise core.ServedfloorError(f"{path}: rule {i} needs string 'class' and 'pattern'")
+        if rule["class"] not in valid:
+            raise core.ServedfloorError(f"{path}: rule {i} class {rule['class']!r} must be one of {', '.join(KERNEL_CLASSES)}")
+        try:
+            rules.append((rule["class"], re.compile(rule["pattern"], re.I)))
+        except re.error as exc:
+            raise core.ServedfloorError(f"{path}: rule {i} pattern does not compile: {exc}") from exc
+
+    @functools.lru_cache(maxsize=4096)
+    def classify(name: str) -> str:
+        for cls, pattern in rules:
+            if pattern.search(name):
+                return cls
+        return classify_kernel(name)
+
+    return classify
 
 
 def _demangle_itanium_prefix(sym: str) -> str | None:
@@ -250,7 +286,8 @@ def _corr_key(args) -> int | float | str | None:
 
 
 def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
-                         prefill_min_kernels: int = 100, max_steps: int | None = None) -> dict:
+                         prefill_min_kernels: int = 100, max_steps: int | None = None,
+                         classify: Callable[[str], str] = classify_kernel) -> dict:
     """Isolate pure-decode steps from one rank's Kineto events, dropping prefill chunks.
 
     Returns dict with `steps` (each containing target/draft/eager kernel buckets, host gaps, in-graph bubble,
@@ -360,7 +397,7 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
         draft_set = {id(x) for dg in draft_gs for x in dg}
         for k in all_ks:
             norm = normalize_kernel_name(k["name"])
-            cls = classify_kernel(k["name"])
+            cls = classify(k["name"])
             is_draft = id(k) in draft_set
             rec = by_family.get(norm)
             if rec is None:
@@ -621,6 +658,7 @@ def diagnose_traces(
     expert_touch: float | None = None,
     rank_touch: float | None = None,
     pmc_path: Path | None = None,
+    rules_path: Path | None = None,
     top_n: int = 15,
     max_steps: int | None = None,
 ) -> dict:
@@ -629,13 +667,14 @@ def diagnose_traces(
         raise core.ServedfloorError(f"--top must be an integer >= 0 (got {top_n!r})")
     if max_steps is not None and (not core._is_int(max_steps) or max_steps < 1):
         raise core.ServedfloorError(f"--max-steps must be an integer >= 1 (got {max_steps!r})")
+    classify = load_diagnose_rules(rules_path)
     ranked_files = discover_rank_traces(trace_paths)
     pmc_map = load_pmc_summary(pmc_path) if pmc_path else {}
 
     per_rank: list[dict] = []
     for rid, path in ranked_files:
         events = _load_trace_events(path)
-        ext = extract_decode_steps(events, max_steps=max_steps)
+        ext = extract_decode_steps(events, max_steps=max_steps, classify=classify)
         per_rank.append({"rank": rid, "file": path.name, **ext})
 
     usable = [r for r in per_rank if r["steps"]]
@@ -738,6 +777,15 @@ def diagnose_traces(
 
     waiting_share = (min_host_gap + min_bubble) / deskewed_step_ms if deskewed_step_ms > 0 else 0.0
     profiler_dominated = waiting_share > WAITING_DOMINATED
+    total_skew_ms = comm_skew_ms + sync_other_skew_ms
+    skew_dominated = (
+        n_ranks >= 2
+        and deskewed_step_ms > 0
+        and (
+            total_skew_ms > 0.5 * deskewed_step_ms
+            or (raw_kern_min > 0 and raw_kern_max / raw_kern_min > 2.0)
+        )
+    )
 
     tau = (device.get("kernel_min_us") or 0.0) if device else 0.0
     model_ref = None
@@ -818,9 +866,39 @@ def diagnose_traces(
     step_compute = None
     if model_ref is not None:
         # An eager trace blends draft work into its target classes. A partial final graph can also miss passes.
+        # Speculative decode engines can fuse several autoregressive draft passes into fewer captured graphs
+        # (e.g. 2 graphs covering 5 modeled passes); recognize fused capture when draft kernel calls match the model.
         passes = len(d_res["draft_rows"])
-        eager_draft = passes and any(r["mode"] != "graph" for r in usable)
-        draft_mismatch = any(st["draft_graphs"] != passes for r in usable for st in r["steps"][:n_steps])
+        eager_draft = bool(passes) and any(r["mode"] != "graph" for r in usable)
+        draft_graphs_all = [st["draft_graphs"] for r in usable for st in r["steps"][:n_steps]]
+        draft_graphs_med = round(statistics.median(draft_graphs_all), 2) if draft_graphs_all else 0.0
+        draft_calls_est = float((k_est.get("classes") or {}).get("draft", {}).get("calls", 0.0))
+        draft_calls_meas = float(cls_meas["draft"]["calls"])
+        # Distinguish fused multi-pass draft capture (e.g. 2 graphs covering 5 modeled passes) from truncated
+        # single-pass capture (e.g. 3 of 5 passes missing 2 graphs): require both total draft calls >= 80% of
+        # modeled calls AND calls per captured draft graph >= 1.25x modeled calls per single pass.
+        calls_per_pass_est = (draft_calls_est / passes) if passes > 0 else 0.0
+        calls_per_graph_meas = (draft_calls_meas / draft_graphs_med) if draft_graphs_med > 0 else 0.0
+        draft_graphs_fused = (
+            passes > 1
+            and not eager_draft
+            and 0 < draft_graphs_med < passes
+            and draft_calls_est > 0
+            and draft_calls_meas >= 0.80 * draft_calls_est
+            and calls_per_graph_meas >= 1.25 * calls_per_pass_est
+        )
+        if not draft_graphs_all:
+            draft_mismatch = bool(passes)
+        elif passes == 0:
+            draft_mismatch = (sum(1 for g in draft_graphs_all if g != 0) / len(draft_graphs_all)) > 0.1
+        elif draft_graphs_fused:
+            expected_fused = int(round(draft_graphs_med))
+            draft_mismatch = (sum(1 for g in draft_graphs_all if g != expected_fused) / len(draft_graphs_all)) > 0.1
+        else:
+            draft_mismatch = (sum(1 for g in draft_graphs_all if g != passes) / len(draft_graphs_all)) > 0.1
+        model_ref["draft_passes_expected"] = passes
+        model_ref["draft_graphs_median"] = draft_graphs_med
+        model_ref["draft_graphs_fused"] = draft_graphs_fused
         covered = set()
         for c in class_rows:
             key = c["class"]
@@ -954,6 +1032,7 @@ def diagnose_traces(
             "compute": step_compute,
             "waiting_share": waiting_share,
             "profiler_dominated": profiler_dominated,
+            "skew_dominated": skew_dominated,
             "raw_span_min_rank_ms": round(raw_span_min, 3),
             "raw_span_max_rank_ms": round(raw_span_max, 3),
             "raw_kernel_sum_min_rank_ms": round(raw_kern_min, 3),
@@ -991,17 +1070,18 @@ def diff_traces(
     rows: int = 6,
     expert_touch: float | None = None,
     rank_touch: float | None = None,
+    rules_path: Path | None = None,
     top_n: int = 15,
     max_steps: int | None = None,
 ) -> dict:
     """De-skewed multi-rank A/B waterfall comparing baseline vs candidate Kineto traces."""
     base = diagnose_traces(
         base_paths, model=model, device=device, tp=tp, ep=ep, batch=batch, ctx=ctx, rows=rows,
-        expert_touch=expert_touch, rank_touch=rank_touch, top_n=top_n, max_steps=max_steps,
+        expert_touch=expert_touch, rank_touch=rank_touch, rules_path=rules_path, top_n=top_n, max_steps=max_steps,
     )
     cand = diagnose_traces(
         cand_paths, model=cand_model or model, device=device, tp=tp, ep=ep, batch=batch, ctx=ctx, rows=rows,
-        expert_touch=expert_touch, rank_touch=rank_touch, top_n=top_n, max_steps=max_steps,
+        expert_touch=expert_touch, rank_touch=rank_touch, rules_path=rules_path, top_n=top_n, max_steps=max_steps,
     )
     bs = base["step_summary"]
     cs = cand["step_summary"]
@@ -1193,12 +1273,21 @@ def print_report(report: dict, top_n: int = 15) -> None:
         mismatches = [c["class"] for c in report["classes"] if c.get("below_model_floor")]
         if mismatches:
             print(f"  below model floor: {', '.join(mismatches)}. Roofline ratios withheld. Check shapes, routing and classification.")
+        if ref.get("draft_graphs_fused"):
+            print(f"  draft capture: {ref['draft_graphs_median']:g} graph(s)/step covering "
+                  f"{ref['draft_passes_expected']} modeled draft passes (fused multi-pass draft graph)")
     else:
         print(f"  de-skewed step {ss['deskewed_step_ms']:.2f} ms (kernels {ss['deskewed_kernel_ms']:.2f} ms + "
               f"min_rank host gap {ss['min_rank_host_gap_ms']:.2f} ms + in-graph bubble {ss['in_graph_bubble_ms']:.2f} ms)")
     if ss.get("profiler_dominated"):
         print(f"  host gaps and in-graph bubbles account for {ss['waiting_share']:.0%} of the step, "
               "step ratios withheld. Collectives excluded from ranking.")
+    if ss.get("skew_dominated"):
+        tot_skew = ss["comm_rank_skew_ms"] + ss["fused_sync_rank_skew_ms"]
+        print(f"  warning: severe cross-rank skew ({tot_skew:.1f} ms skew, raw kernel sum "
+              f"{ss['raw_kernel_sum_min_rank_ms']:.1f}..{ss['raw_kernel_sum_max_rank_ms']:.1f} ms); "
+              "wire AR and collective rankings may still reflect arrival jitter. "
+              "Run `servedfloor arrival` to separate launch skew from in-graph work.")
     comm_label = "collectives including wait" if ss.get("profiler_dominated") else "wire AR"
     print(f"  skew separation: {comm_label} {ss['wire_comm_ms']:.2f} ms (comm skew {ss['comm_rank_skew_ms']:.2f} ms, "
           f"fused-sync skew {ss['fused_sync_rank_skew_ms']:.2f} ms) | "

@@ -3,8 +3,9 @@
 # 28 layers, hidden 2048, GQA 16 q / 8 kv heads, head_dim 128, SwiGLU 6144, vocab 151,936, no sliding window.
 # tie_word_embeddings is true: vLLM uses the embedding matrix as the LM head and does not load the checkpoint's
 # lm_head.weight, so that tensor is unread and the embedding is read in full each step as the LM head.
-# Written for a pre-registered prediction (examples/prereg/qwen3-a30): nothing here was measured on this model. The
-# layer structure is qwen3-4b's, and its kernel counts are qwen3-4b's per-layer counts carried over unchanged.
+# Written for a pre-registered prediction (examples/prereg/qwen3-a30): nothing in [kernels] was measured on this model.
+# The layer structure and piecewise per-layer counts are carried over from qwen3-4b's A30 B1/B8/B16 profiler census.
+# As on qwen3-4b, `wvsplitk_bf16` is selected for skinny-M GEMMs on ROCm devices that measure it and falls back to `bf16` on CUDA.
 name = "Qwen/Qwen3-1.7B"
 inventory = "qwen3-1.7b.inventory.json"
 hidden_size = 2048
@@ -26,9 +27,9 @@ ffn = "bf16"
 lm_head = "bf16"
 
 [gemm]
-attn_proj = "bf16"
-ffn = "bf16"
-lm_head = "bf16"
+attn_proj = {"1" = "wvsplitk_bf16", "9" = "bf16"}
+ffn = {"1" = "wvsplitk_bf16", "9" = "bf16"}
+lm_head = {"1" = "wvsplitk_bf16", "2" = "bf16"}
 
 [fuse]
 '\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
@@ -39,10 +40,10 @@ lm_head = "bf16"
 engine = "vLLM"
 version = "0.16"
 device = "a30"
-trace = "none on this model: qwen3-4b's per-layer counts (one torch.profiler window, TP1, CUDA graphs, batch 1)"
+trace = "none on this model: qwen3-4b's piecewise per-layer counts (TP1, CUDA graphs, batches 1, 8 and 16)"
 
 [kernels]
-small_per_layer = 7.94
+small_per_layer = {"1" = 7.94, "8" = 8.94, "16" = 9.94}
 small_per_step = 9
 
 [parallel]
@@ -53,9 +54,10 @@ allreduce_per_layer = 2
 
 [[kv_groups]]
 name = "gqa"
+attn_family = "attn_vllm_fa"
 q_heads = 16
 layers = 28
 kv_heads = 8
 head_dim = 128
 kv_bytes = 2
-kernels = 2  # flash-attention split-KV + combine
+kernels = {"1" = 2, "16" = 1}  # flash-attention split-KV + combine at B<=15, single-pass at B>=16

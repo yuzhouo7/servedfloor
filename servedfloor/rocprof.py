@@ -51,7 +51,10 @@ def load_rules(path: Path | None = None) -> tuple[Callable[[str], str], tuple[st
             doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise core.ServedfloorError(f"{path}: not readable TOML: {exc}") from exc
-        for i, rule in enumerate(doc.get("rule", []), 1):
+        raw_rules = doc.get("rule", [])
+        if not isinstance(raw_rules, list):
+            raise core.ServedfloorError(f"{path}: 'rule' must be a list of tables")
+        for i, rule in enumerate(raw_rules, 1):
             if not isinstance(rule, dict) or not isinstance(rule.get("class"), str) or not isinstance(rule.get("pattern"), str):
                 raise core.ServedfloorError(f"{path}: rule {i} needs string 'class' and 'pattern'")
             try:
@@ -98,7 +101,7 @@ def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...
     classify, classes = rules or load_rules()
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise core.ServedfloorError(f"{path}: not readable JSON: {exc}") from exc
     if not isinstance(doc, dict):
         tools: list = []

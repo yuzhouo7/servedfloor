@@ -282,8 +282,8 @@ def _validate_info_record(r: dict, what: str) -> None:
 
 def _validate_hbm_record(r: dict, what: str, *, require_read_gib: bool) -> tuple[str, int | float | None, int | float]:
     op = _req_str(r, "op", what)
-    if op not in ("read", "write"):
-        raise ServedfloorError(f"{what}: 'op' must be 'read' or 'write' (got {op!r})")
+    if op not in ("read", "write", "copy"):
+        raise ServedfloorError(f"{what}: 'op' must be 'read', 'write', or 'copy' (got {op!r})")
     gib = _req_num(r, "gib", what, gt=0) if (require_read_gib and op == "read") else _opt_num(r, "gib", what, gt=0)
     gbps = _req_num(r, "gbps", what, gt=0)
     _opt_str(r, "via", what, nonempty=True)
@@ -796,6 +796,26 @@ def _same_shape_us(points: list, m: float) -> tuple[float, str] | None:
     return None
 
 
+GEMM_FAMILY_FALLBACK: dict[str, str] = {
+    "wvsplitk_bf16": "bf16",
+}
+
+
+def _resolve_gemm_family(device: dict, family: str) -> tuple[str, list]:
+    """Return `(resolved_family, table)` for `family` on `device`, falling back to a base dtype family when a
+    backend-specific dispatch table (e.g. ROCm `wvsplitk_bf16`) is not present on another vendor's device."""
+    gtable = device.get("gemm_table", {})
+    cur: str | None = family
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        table = gtable.get(cur)
+        if table:
+            return cur, table
+        seen.add(cur)
+        cur = GEMM_FAMILY_FALLBACK.get(cur)
+    raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {family!r}")
+
+
 def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float | None,
             exclude: tuple | None = None, exclude_shape: tuple | None = None,
             read_gbps: float | None = None) -> tuple[float, str]:
@@ -812,9 +832,7 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
     (leave-one-out self-check). `read_gbps` (the --board figure) prices only the analytical speed of light;
     utilisations are relative to the measured read they were derived with.
     """
-    table = device.get("gemm_table", {}).get(family)
-    if not table:
-        raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {family!r}")
+    family, table = _resolve_gemm_family(device, family)
     if exclude is not None:
         table = [r for r in table if (r[0], r[1], r[2]) != tuple(exclude)]
     if exclude_shape is not None:
@@ -1351,8 +1369,24 @@ def _header_from_url(url: str) -> dict:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.read()
 
-    (n,) = struct.unpack("<Q", get(0, 7))
-    return json.loads(get(8, 7 + n))
+    try:
+        raw_n = get(0, 7)
+        if len(raw_n) < 8:
+            raise ServedfloorError(f"safetensors URL {url}: truncated header length")
+        (n,) = struct.unpack("<Q", raw_n)
+        if n == 0 or n > _MAX_SAFETENSORS_HEADER:
+            raise ServedfloorError(f"safetensors URL {url}: invalid header length {n}")
+        body = get(8, 7 + n)
+        if len(body) != n:
+            raise ServedfloorError(f"safetensors URL {url}: expected {n} header bytes, got {len(body)}")
+        hdr = json.loads(body)
+    except ServedfloorError:
+        raise
+    except (OSError, struct.error, UnicodeDecodeError, ValueError) as e:
+        raise ServedfloorError(f"safetensors URL {url}: unreadable header ({e})") from None
+    if not isinstance(hdr, dict):
+        raise ServedfloorError(f"safetensors URL {url}: expected JSON object header")
+    return hdr
 
 
 def _flatten(headers: list[dict]) -> dict:
@@ -1360,8 +1394,16 @@ def _flatten(headers: list[dict]) -> dict:
     for hdr in headers:
         for k, v in hdr.items():
             if k != "__metadata__":
-                lo, hi = v["data_offsets"]
-                out[k] = (v["dtype"], v["shape"], hi - lo)
+                if not isinstance(v, dict):
+                    raise ServedfloorError(f"safetensors header entry {k!r}: expected JSON object")
+                offsets = v.get("data_offsets")
+                dtype = v.get("dtype")
+                shape = v.get("shape")
+                if (not isinstance(offsets, list) or len(offsets) != 2
+                        or not all(_is_int(x) for x in offsets) or offsets[0] < 0 or offsets[1] < offsets[0]
+                        or not isinstance(dtype, str) or not isinstance(shape, list)):
+                    raise ServedfloorError(f"safetensors header entry {k!r}: malformed dtype/shape/data_offsets")
+                out[k] = (dtype, shape, offsets[1] - offsets[0])
     return out
 
 
@@ -1373,13 +1415,21 @@ def finish_inventory(tensors: dict, source: dict, index_total: int | None) -> di
 
 def inventory_from_hf(repo: str, revision: str, base: str) -> dict:
     index_url = f"{base}/{repo}/resolve/{revision}/model.safetensors.index.json"
-    with urllib.request.urlopen(urllib.request.Request(index_url, headers={"User-Agent": "servedfloor"}),
-                                timeout=120) as r:
-        index = json.loads(r.read())
-    shards = sorted(set(index["weight_map"].values()))
+    try:
+        with urllib.request.urlopen(urllib.request.Request(index_url, headers={"User-Agent": "servedfloor"}),
+                                    timeout=120) as r:
+            index = json.loads(r.read())
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise ServedfloorError(f"HuggingFace index {index_url}: unreadable ({e})") from None
+    if not isinstance(index, dict) or not isinstance(index.get("weight_map"), dict):
+        raise ServedfloorError(f"HuggingFace index {index_url}: missing 'weight_map' object")
+    shards = sorted({s for s in index["weight_map"].values() if isinstance(s, str) and s})
+    if not shards:
+        raise ServedfloorError(f"HuggingFace index {index_url}: empty 'weight_map'")
     heads = [_header_from_url(f"{base}/{repo}/resolve/{revision}/{s}") for s in shards]
-    return finish_inventory(_flatten(heads), {"repo": repo, "revision": revision, "shards": len(shards)},
-                            (index.get("metadata") or {}).get("total_size"))
+    meta = index.get("metadata")
+    total = meta.get("total_size") if isinstance(meta, dict) else None
+    return finish_inventory(_flatten(heads), {"repo": repo, "revision": revision, "shards": len(shards)}, total)
 
 
 def inventory_from_dir(d: Path) -> dict:
@@ -2601,17 +2651,15 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         for o in ops:
             mo = lr if (lr is not None and o["role"] in _logits_roles(model)) else m
             ofam = _regime_family(o["family"], mo, f"gemm.{o['role']}")
+            rfam, rtable = _resolve_gemm_family(device, ofam)
             if o["folded"]:  # runs inside another kernel: no launch, no per-kernel floor, speed of light of its bytes
-                table = device["gemm_table"].get(ofam)
-                if not table:
-                    raise ServedfloorError(f"device {device.get('name')} has no GEMM records for family {ofam!r}")
-                us, src = _gemm_sol_us(device, _family_peak(table), ofam, mo, o["n"], o["k"], o["bytes"],
+                us, src = _gemm_sol_us(device, _family_peak(rtable), rfam, mo, o["n"], o["k"], o["bytes"],
                                        bw / 1e3), "folded"
                 add(gclass.get(o["role"], "gemm"), 0, o["calls"] * us, sec)
             else:
-                us, src = gemm_us(device, ofam, mo, o["n"], o["k"], o["bytes"], read_gbps=bw / 1e3)
+                us, src = gemm_us(device, rfam, mo, o["n"], o["k"], o["bytes"], read_gbps=bw / 1e3)
                 add(gclass.get(o["role"], "gemm"), o["calls"], o["calls"] * us, sec)
-            gemm_detail.append({"section": sec, "op": o["name"], "family": ofam, "m": mo, "n": o["n"],
+            gemm_detail.append({"section": sec, "op": o["name"], "family": rfam, "m": mo, "n": o["n"],
                                 "k": o["k"], "calls": o["calls"], "us_each": round(us, 2), "source": src})
         for bo in _bmm_ops(model, sec, tp):
             hit = bmm_us(device, bo["family"], bo["b"], m, bo["n"], bo["k"]) if tables else None
@@ -2643,8 +2691,14 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             k_moe = float(kspec.get("moe_per_layer", 1))
             raw_efam = spec.get("gemm", {}).get("expert")
             efam = _regime_family(raw_efam, m, "gemm.expert") if raw_efam is not None else None
-            if efam and efam in device.get("gemm_table", {}):  # grouped GEMM at its own family's best measured rate
-                epeak = _family_peak(device["gemm_table"][efam]) / 1e6  # FLOP per us
+            etable = None
+            if efam:
+                try:
+                    _, etable = _resolve_gemm_family(device, efam)
+                except ServedfloorError:
+                    etable = None
+            if etable:  # grouped GEMM at its own family's best measured rate
+                epeak = _family_peak(etable) / 1e6  # FLOP per us
             else:
                 epeak = _peak_tflops(device, COMPUTE_FAMILY[fmt]) * 1e6
             t_fl = fl / epeak
@@ -2719,9 +2773,13 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                 per_tok = (2 * kvh * int(hd) * float(spec_g.get("kv_bytes", 2))) if "kv_heads" in spec_g \
                     else float(spec_g["bytes_per_token"])
                 fph = float(spec_g.get("flops_per_head_token", 4 * int(hd)))
-                hit = attn_us(device, afam, batch,
-                              rows if sec == "target" else res["draft_rows"][pass_i], g["span"], qh, kvh,
-                              int(hd), per_tok, fph)
+                q_rows = rows if sec == "target" else res["draft_rows"][pass_i]
+                # Per-row sparse attention (each query row selects its own KV indices) flattens (batch, rows)
+                # into batch * rows independent single-row queries (qseqlen=1), matching vLLM's sparse MLA dispatch.
+                if spec_g.get("per", "request") == "row" and q_rows > 1:
+                    hit = attn_us(device, afam, batch * q_rows, 1, g["span"], qh, kvh, int(hd), per_tok, fph)
+                else:
+                    hit = attn_us(device, afam, batch, q_rows, g["span"], qh, kvh, int(hd), per_tok, fph)
                 if hit:
                     us, src = hit
             parts = _prefill_indexer_parts(device, spec_g, g, tp, bw, _peak_tflops(device, fam) * 1e6, kn, tau) \
@@ -3559,6 +3617,7 @@ def main(argv: list[str] | None = None) -> int:
     dg.add_argument("--expert-touch", type=float, help="measured distinct experts per layer (overrides uniform routing)")
     dg.add_argument("--rank-touch", type=float, help="busiest rank's distinct experts per layer (measured routing)")
     dg.add_argument("--pmc", type=Path, help="optional rocprofv3 PMC summary (JSON, JSONL, or CSV)")
+    dg.add_argument("--rules", type=Path, help="kernel-class rule file (TOML), tried before the built-in classes")
     dg.add_argument("--top", type=int, default=15, help="number of top bottleneck kernels to display (default 15)")
     dg.add_argument("--max-steps", type=int, help="cap number of pure-decode steps analyzed per rank")
     dg.add_argument("--json", type=Path, metavar="PATH", help="write full diagnostic report as JSON")
@@ -3577,9 +3636,24 @@ def main(argv: list[str] | None = None) -> int:
     df.add_argument("--rows", type=int, default=6)
     df.add_argument("--expert-touch", type=float)
     df.add_argument("--rank-touch", type=float)
+    df.add_argument("--rules", type=Path, help="kernel-class rule file (TOML), tried before the built-in classes")
     df.add_argument("--top", type=int, default=15)
     df.add_argument("--max-steps", type=int)
     df.add_argument("--json", type=Path, metavar="PATH", help="write full diff report as JSON")
+
+    ar = sub.add_parser("arrival", help="multi-rank collective arrival skew vs wire overlap in Kineto traces (prefill or decode)")
+    ar.add_argument("traces", nargs="+", type=Path, help="trace directory or rank*.pt.trace.json[.gz] files")
+    ar.add_argument("--ar-pattern", help="regex matching collective kernels to align (default: built-in comm regex)")
+    ar.add_argument("--mode", choices=("auto", "graph", "eager"), default="auto",
+                    help="alignment mode: graph launches, eager collective order, or auto (default)")
+    ar.add_argument("--max-end-spread-us", type=float, default=1000.0,
+                    help="max cross-rank completion spread (us) for a coherent collective barrier (default 1000)")
+    ar.add_argument("--unprofiled-ms", type=float,
+                    help="optional unprofiled reference duration (ms) for the same window span to check profiler amplification")
+    ar.add_argument("--strict", action="store_true",
+                    help="fail on metadata mismatch or misaligned collective sites instead of warning")
+    ar.add_argument("--top", type=int, default=10, help="top collective sites by arrival skew to display (default 10)")
+    ar.add_argument("--json", type=Path, metavar="PATH", help="write full arrival report as JSON")
 
     w = sub.add_parser("window", help="sample an engine's /metrics; judge a profiled window by steps/s against its unprofiled neighbours")
     wsub = w.add_subparsers(dest="window_cmd", required=True)
@@ -3919,7 +3993,7 @@ def _run(a: argparse.Namespace) -> int:
         report = diag_mod.diagnose_traces(
             a.traces, model=model, device=dev, tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows,
             expert_touch=a.expert_touch, rank_touch=a.rank_touch,
-            pmc_path=a.pmc, top_n=a.top, max_steps=a.max_steps,
+            pmc_path=a.pmc, rules_path=a.rules, top_n=a.top, max_steps=a.max_steps,
         )
         diag_mod.print_report(report, top_n=a.top)
         if a.json:
@@ -3936,11 +4010,14 @@ def _run(a: argparse.Namespace) -> int:
             [a.base], [a.cand], model=base_model, cand_model=cand_model, device=dev,
             tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows,
             expert_touch=a.expert_touch, rank_touch=a.rank_touch,
-            top_n=a.top, max_steps=a.max_steps,
+            rules_path=a.rules, top_n=a.top, max_steps=a.max_steps,
         )
         diag_mod.print_diff_report(diff, top_n=a.top)
         if a.json:
             _write_text(a.json, json.dumps(diff, indent=2) + "\n", "JSON output")
+    elif a.cmd == "arrival":
+        from . import arrival as arrival_mod
+        return arrival_mod.run(a)
     elif a.cmd == "window":
         from . import window as window_mod
         return window_mod.run(a)

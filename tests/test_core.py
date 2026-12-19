@@ -258,8 +258,8 @@ class SelfCheck(unittest.TestCase):
         import statistics as st
         for fam, rows in res.items():
             pts = [abs(x["err"]) for x in rows if x["mode"] == "point" and x["source"] == "measured" and x["m"] <= 128]
-            if pts:  # decode-size interpolation within a measured shape stays tight
-                self.assertLess(st.median(pts), 0.05, fam)
+            if pts:  # decode-size interpolation within a measured shape stays tight (wvSplitK switches variants M=1..8)
+                self.assertLess(st.median(pts), 0.08 if fam == "wvsplitk_bf16" else 0.05, fam)
         self.assertTrue(any(x["source"] == "nearest-shape" for rows in res.values() for x in rows))
 
 
@@ -567,7 +567,8 @@ class PublicRecords(unittest.TestCase):
         rec = ROOT / "examples/records-mi308x"
         built = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", 5325.0, "mi308x", base=ROOT,
                                 extra=[rec / "extra.jsonl", rec / "graph-replay.jsonl", rec / "moe-largem.jsonl",
-                                       rec / "moe-dsv-ep4.jsonl", rec / "prefill-indexer.jsonl"])
+                                       rec / "moe-dsv-ep4.jsonl", rec / "prefill-indexer.jsonl",
+                                       rec / "wvsplitk.jsonl", rec / "mla-longctx.jsonl"])
         self.assertEqual(built, sf.load_device("mi308x"))
 
 
@@ -585,7 +586,8 @@ class KernelMinAlias(unittest.TestCase):
 class BundledA30(unittest.TestCase):
     def test_rebuilds_from_published_measurement_records(self):
         rec = ROOT / "examples/records-a30"
-        built = sf.build_device(rec / "records.jsonl", None, 933.0, "a30", base=ROOT, extra=[rec / "extra.jsonl"])
+        built = sf.build_device(rec / "records.jsonl", None, 933.0, "a30", base=ROOT,
+                                extra=[rec / "extra.jsonl", rec / "qwen3-attn.jsonl"])
         self.assertEqual(built, sf.load_device("a30"))
         self.assertEqual(built["gemm_peak_tflops"]["bf16"]["tflops"], 119.19)
         self.assertEqual(built["hbm_read_gbps"], 874.7)
@@ -934,11 +936,16 @@ class KernelTables(unittest.TestCase):
         self.assertEqual(pre["kernel_est_ms"], pre0["kernel_est_ms"])  # prefill never uses the decode tables
 
     def test_absent_tables_leave_profile_and_selfcheck_alone(self):
+        syn = core.load_device("example-synthetic")
+        self.assertNotIn("moe_table", syn)
+        self.assertNotIn("attn_table", syn)
+        self.assertNotIn("bmm_table", syn)
+        self.assertEqual(core.kernel_selfcheck(syn), {})
         dev = core.load_device("a30")
         self.assertNotIn("moe_table", dev)
-        self.assertNotIn("attn_table", dev)
+        self.assertIn("attn_table", dev)
         self.assertNotIn("bmm_table", dev)
-        self.assertEqual(core.kernel_selfcheck(dev), {})
+        self.assertEqual(set(core.kernel_selfcheck(dev)), {"attn:attn_vllm_fa"})
         mi = core.load_device("mi308x")
         self.assertIn("moe_table", mi)
         self.assertIn("attn_table", mi)
@@ -1190,7 +1197,12 @@ class RobustnessAndFixes(unittest.TestCase):
             core.main(["check", "--device", "mi308x", str(ROOT / "examples/validation/glm53-hot8k-b1-census.json")])
         out = buf.getvalue()
         self.assertIn("(+AR 5.52 ms, gap 6.13)", out)
-        self.assertIn("attention source (all passes):", out)
+        # Sparse per-row MLA at B1 rows=6 flattens to (6, 1) which is measured; B8 rows=6 (48, 1) extrapolates.
+        self.assertNotIn("attention source (all passes):", out)
+        buf8 = io.StringIO()
+        with contextlib.redirect_stdout(buf8):
+            core.main(["check", "--device", "mi308x", str(ROOT / "examples/validation/glm53-hot8k-b8-stepfit.json")])
+        self.assertIn("attention source (all passes):", buf8.getvalue())
         # Prefill check past 64 MiB notes extrapolated all-reduce source.
         pbuf = io.StringIO()
         with contextlib.redirect_stdout(pbuf):

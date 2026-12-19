@@ -4,10 +4,13 @@
 # The checkpoint has no lm_head tensor (tie_word_embeddings): the embedding matrix is read in full as the LM head each
 # step, so it is mapped to the lm_head role; the embedding row lookup itself (B rows) is not charged.
 # vLLM fuses q/k/v into one GEMM and gate/up into one GEMM per layer, so a layer is 4 GEMMs plus the attention kernel.
-# Kernel counts come from one torch.profiler window of the same vLLM run (CUDA graphs, batch 1): 512 kernels per decode step =
-# 145 GEMMs (4 per layer + LM head), 72 attention kernels (flash-attention split-KV + combine, 2 per layer) and 295 small
-# kernels (fused RMSNorm / q-k norm / rope / SiLU-and-mul triton kernels, KV-cache write, cuBLAS split-K reduce and workspace
-# copy: 7.94 per layer, 9 outside the layers). Declared from that window, not derived; larger batches add small kernels.
+# Kernel counts come from torch.profiler windows of the same vLLM run (CUDA graphs, batches 1, 8 and 16):
+# 145 GEMMs per step (4 per layer + LM head); attention drops from 72 calls (2 per layer: split-KV + combine) at B1/B8
+# to 36 calls (1 per layer) at B16; small kernels grow from 295 at B1 (7.94/layer + 9) to 331 at B8 (8.94/layer + 9)
+# and 367 at B16 (9.94/layer + 9). Declared piecewise by batch via `servedfloor check --trace-census`.
+# On ROCm devices with `wvsplitk_bf16` records, vLLM dispatches skinny-M BF16 GEMMs through the wvSplitK path at M<=8
+# for layer projections (some shapes fall back to hipBLASLt inside the dispatcher at M>=6, recorded in the table) and
+# M=1 for lm_head (M>=2 hipBLASLt); devices without `wvsplitk_bf16` (e.g. NVIDIA A30) fall back automatically to `bf16`.
 name = "Qwen/Qwen3-4B"
 inventory = "qwen3-4b.inventory.json"
 hidden_size = 2560
@@ -28,9 +31,9 @@ ffn = "bf16"
 lm_head = "bf16"
 
 [gemm]
-attn_proj = "bf16"
-ffn = "bf16"
-lm_head = "bf16"
+attn_proj = {"1" = "wvsplitk_bf16", "9" = "bf16"}
+ffn = {"1" = "wvsplitk_bf16", "9" = "bf16"}
+lm_head = {"1" = "wvsplitk_bf16", "2" = "bf16"}
 
 [fuse]
 '\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
@@ -41,10 +44,10 @@ lm_head = "bf16"
 engine = "vLLM"
 version = "0.16"
 device = "a30"
-trace = "one torch.profiler window, TP1, CUDA graphs, batch 1"
+trace = "torch.profiler windows, TP1, CUDA graphs, batches 1, 8 and 16"
 
 [kernels]
-small_per_layer = 7.94
+small_per_layer = {"1" = 7.94, "8" = 8.94, "16" = 9.94}
 small_per_step = 9
 
 [parallel]
@@ -54,9 +57,10 @@ allreduce_per_layer = 2
 
 [[kv_groups]]
 name = "gqa"
+attn_family = "attn_vllm_fa"
 q_heads = 32
 layers = 36
 kv_heads = 8
 head_dim = 128
 kv_bytes = 2
-kernels = 2  # flash-attention split-KV + combine
+kernels = {"1" = 2, "16" = 1}  # flash-attention split-KV + combine at B<=15, single-pass at B>=16

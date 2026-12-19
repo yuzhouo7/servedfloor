@@ -561,23 +561,33 @@ class LosoAndSealedAndPrereg(unittest.TestCase):
 class ErrorBudgetAndRegimeAndDocs(unittest.TestCase):
     def test_error_budget_a30_and_glm53_and_warnings(self):
         a30_b1 = json.loads((CASES / "qwen3-4b-a30-decode-b1.json").read_text(encoding="utf-8"))
+        # Bundled A30 now has exact Qwen3-4B GEMMs and measured attn_vllm_fa (100% measured GEMM share).
         chk = sf.check_case(a30_b1, A30)
-        self.assertEqual(chk["gemm_measured_share"], 0.0)
-        self.assertGreater(chk["nearest_share"], 0.9)
-        self.assertGreater(chk["analytical_share"], 0.05)
+        self.assertEqual(chk["gemm_measured_share"], 1.0)
+        self.assertEqual(chk["nearest_share"], 0.0)
+        self.assertEqual(chk["analytical_share"], 0.0)
         self.assertAlmostEqual(sum(chk["gemm_shares"].values()), 1.0, places=5)
-        self.assertAlmostEqual(chk["cancellation_factor"], 3.4593, places=2)
-        self.assertTrue(any("0%" in w for w in chk["warnings"]))
-        self.assertTrue(any("cancellation" in w for w in chk["warnings"]))
-        self.assertTrue(any("no measured attention table" in w for w in chk["warnings"]))
-        # CLI prints warnings & validate prints 0%.
+        self.assertFalse(any("0%" in w for w in chk["warnings"]))
+        self.assertFalse(any("no measured attention table" in w for w in chk["warnings"]))
+        # Rebuilding A30 from records.jsonl + extra.jsonl only (without qwen3-attn.jsonl) verifies the
+        # 0% measured GEMM, analytical LM head, cancellation, and no-attn warnings.
+        rec_a30 = ROOT / "examples/records-a30"
+        a30_unmeas = sf.build_device(rec_a30 / "records.jsonl", None, 933.0, "a30", base=ROOT,
+                                     extra=[rec_a30 / "extra.jsonl"])
+        uchk = sf.check_case(a30_b1, a30_unmeas)
+        self.assertEqual(uchk["gemm_measured_share"], 0.0)
+        self.assertGreater(uchk["nearest_share"], 0.9)
+        self.assertGreater(uchk["analytical_share"], 0.05)
+        self.assertAlmostEqual(sum(uchk["gemm_shares"].values()), 1.0, places=5)
+        self.assertTrue(any("0%" in w for w in uchk["warnings"]))
+        self.assertTrue(any("cancellation" in w for w in uchk["warnings"]))
+        self.assertTrue(any("no measured attention table" in w for w in uchk["warnings"]))
+        # CLI prints shares & cancellation on bundled A30.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             core.main(["check", str(CASES / "qwen3-4b-a30-decode-b1.json")])
         out = buf.getvalue()
-        self.assertIn("gemm shares: measured 0%", out)
-        self.assertIn("cancellation 3.46x", out)
-        self.assertIn("warning: gemm_measured_share is 0%", out)
+        self.assertIn("gemm shares: measured 100%", out)
 
         glm_b1 = json.loads((CASES / "glm53-hot8k-b1-census.json").read_text(encoding="utf-8"))
         gchk = sf.check_case(glm_b1, MI308X)
@@ -588,8 +598,10 @@ class ErrorBudgetAndRegimeAndDocs(unittest.TestCase):
         # Prefill case exposes gemm_measured_share too.
         a30_pf = json.loads((CASES / "qwen3-4b-a30-prefill-2k.json").read_text(encoding="utf-8"))
         pchk = sf.check_case(a30_pf, A30)
-        self.assertEqual(pchk["gemm_measured_share"], 0.0)
-        self.assertTrue(any("0%" in w for w in pchk["warnings"]))
+        self.assertEqual(pchk["gemm_measured_share"], 1.0)
+        upchk = sf.check_case(a30_pf, a30_unmeas)
+        self.assertEqual(upchk["gemm_measured_share"], 0.0)
+        self.assertTrue(any("0%" in w for w in upchk["warnings"]))
         # Exact opposing cancellation (net == 0, gross > 0) warns and exact match gives 1.0.
         exact = json.loads(json.dumps(a30_b1))
         est_map = {x["class"]: x["kernel_est_ms"] for x in chk["classes"]}
@@ -633,12 +645,13 @@ class ErrorBudgetAndRegimeAndDocs(unittest.TestCase):
             d = Path(td)
             shutil.copy(ROOT / "servedfloor/models/qwen3-4b.inventory.json", d / "qwen3-4b.inventory.json")
             toml_text = (ROOT / "servedfloor/models/qwen3-4b.toml").read_text(encoding="utf-8")
-            toml_text = toml_text.replace('attn_proj = "bf16"', 'attn_proj = [[1, "bf16_skinny"], [4, "bf16"]]')
+            toml_text = toml_text.replace('attn_proj = {"1" = "wvsplitk_bf16", "9" = "bf16"}',
+                                          'attn_proj = [[1, "bf16_skinny"], [4, "bf16"]]')
             tp_path = d / "q.toml"
             tp_path.write_text(toml_text, encoding="utf-8")
             shapes = collect.model_shapes(str(tp_path), tp=1)
             fams = {s["family"] for s in shapes}
-            self.assertEqual(fams, {"bf16", "bf16_skinny"})
+            self.assertEqual(fams, {"bf16", "bf16_skinny", "wvsplitk_bf16"})
         # check_step_growth flags MI308X Qwen3-4B prereg B1->B4 jump (+54.5% vs +2.8%).
         rows = [
             {"device": "mi308x", "model": "Qwen/Qwen3-4B", "layout": "TP1/EP1", "phase": "decode",
