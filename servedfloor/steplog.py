@@ -200,7 +200,7 @@ def estimate(steps: list[dict], model, device: dict, *, tp: int, ep: int, decode
             if gr >= 1 and gt >= 1:
                 key = (gr, gt)
                 if key not in dec_cache:
-                    eff_rows = gt / gr
+                    eff_rows = max(1.0, gt / gr)
                     d_res = decode_step(model, device, tp=tp, ep=ep, batch=gr, ctx=decode_ctx, rows=eff_rows)
                     k_est = kernel_estimate(model, device, d_res, tp=tp, ep=ep, batch=gr, rows=eff_rows)
                     dec_cache[key] = (k_est["kernel_est_ms"], d_res["roofline_ms"])
@@ -279,18 +279,22 @@ def compare(steps: list[dict], res: dict, *, replay: bool = False) -> dict:
             row |= fit
         out[k] = row
 
-    # Detect sharp divergence between --replay estimated prefill intercept/full-chunk and measured prefill.
-    if replay and "prefill" in out and "prefill" in res["by_kind"]:
-        pm = res["by_kind"]["prefill"]
-        pe = out["prefill"]
-        meas_ref = pm.get("intercept_ms") if pm.get("intercept_ms") is not None else pm.get("full_chunk_p50_ms")
-        est_ref = pe.get("intercept_ms") if pe.get("intercept_ms") is not None else pe.get("full_chunk_p50_ms")
-        if meas_ref and est_ref and meas_ref > 0 and abs(est_ref / meas_ref - 1.0) > 0.20:
-            pct = (est_ref / meas_ref - 1.0) * 100.0
-            res.setdefault("warnings", []).append(
-                f"--replay prefill estimate ({est_ref:.1f} ms) diverges from measured full-chunk prefill "
-                f"({meas_ref:.1f} ms, {pct:+.1f}%); check whether bounded replay was active for this run"
-            )
+    # Detect sharp divergence between --replay estimated prefill intercept/full-chunk and measured prefill/mixed.
+    if replay:
+        ref_kind = "prefill" if ("prefill" in out and "prefill" in res["by_kind"]) else (
+            "mixed" if ("mixed" in out and "mixed" in res["by_kind"]) else None
+        )
+        if ref_kind is not None:
+            pm = res["by_kind"][ref_kind]
+            pe = out[ref_kind]
+            meas_ref = pm.get("intercept_ms") if pm.get("intercept_ms") is not None else pm.get("full_chunk_p50_ms")
+            est_ref = pe.get("intercept_ms") if pe.get("intercept_ms") is not None else pe.get("full_chunk_p50_ms")
+            if meas_ref and est_ref and meas_ref > 0 and abs(est_ref / meas_ref - 1.0) > 0.20:
+                pct = (est_ref / meas_ref - 1.0) * 100.0
+                res.setdefault("warnings", []).append(
+                    f"--replay {ref_kind} estimate ({est_ref:.1f} ms) diverges from measured full-chunk {ref_kind} "
+                    f"({meas_ref:.1f} ms, {pct:+.1f}%); check whether bounded replay was active for this run"
+                )
     return out
 
 

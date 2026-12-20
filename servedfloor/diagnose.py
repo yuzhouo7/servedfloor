@@ -76,7 +76,7 @@ def classify_kernel(name: str) -> str:
     return "other"
 
 
-def _compile_rule_list(raw_rules: object, source: str) -> list[tuple[str, re.Pattern[str]]]:
+def _compile_rule_list(raw_rules: object, source: str, *, phase: str = "decode") -> list[tuple[str, re.Pattern[str]]]:
     if not isinstance(raw_rules, list):
         raise core.ServedfloorError(f"{source}: 'rule' must be a list of tables")
     rules: list[tuple[str, re.Pattern[str]]] = []
@@ -86,6 +86,8 @@ def _compile_rule_list(raw_rules: object, source: str) -> list[tuple[str, re.Pat
             raise core.ServedfloorError(f"{source}: rule {i} needs string 'class' and 'pattern'")
         if rule["class"] not in valid:
             raise core.ServedfloorError(f"{source}: rule {i} class {rule['class']!r} must be one of {', '.join(KERNEL_CLASSES)}")
+        if phase == "prefill" and rule.get("decode_only"):
+            continue
         try:
             rules.append((rule["class"], re.compile(rule["pattern"], re.I)))
         except re.error as exc:
@@ -93,7 +95,8 @@ def _compile_rule_list(raw_rules: object, source: str) -> list[tuple[str, re.Pat
     return rules
 
 
-def load_diagnose_rules(path: Path | None = None, *, model: core.Model | None = None) -> Callable[[str], str]:
+def load_diagnose_rules(path: Path | None = None, *, model: core.Model | None = None,
+                        phase: str = "decode") -> Callable[[str], str]:
     """Load optional `[[rule]]` TOML overrides and/or model-spec `[[diagnose_rules]]` (user --rules tried first)."""
     rules: list[tuple[str, re.Pattern[str]]] = []
     if path is not None:
@@ -102,11 +105,11 @@ def load_diagnose_rules(path: Path | None = None, *, model: core.Model | None = 
             doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise core.ServedfloorError(f"{path}: not readable TOML: {exc}") from exc
-        rules.extend(_compile_rule_list(doc.get("rule", []), str(path)))
+        rules.extend(_compile_rule_list(doc.get("rule", []), str(path), phase=phase))
     if model is not None:
         model_rules = model.spec.get("diagnose_rules")
         if model_rules:
-            rules.extend(_compile_rule_list(model_rules, f"{model.path}: diagnose_rules"))
+            rules.extend(_compile_rule_list(model_rules, f"{model.path}: diagnose_rules", phase=phase))
     if not rules:
         return classify_kernel
 
@@ -207,9 +210,13 @@ def _hint_for_kernel(norm: str, cls: str, us_per_call: float, tau: float, *, raw
     if "cijk" in low:
         return "BF16 GEMM/BMM (fuse with neighbouring RoPE/quant/pad / split-K at small M)"
     if "fp8" not in low and (
-        "wvsplitk" in low or "fused_wuk" in low or "fused_wuv" in low or "bfloat16" in low
+        "wvsplitk" in low or "fused_wuk" in low or "fused_wuv" in low
+        or "_se_gu_splitk" in low or "_se_down_fused_add" in low or "_router_gemm" in low
+        or "splitk_gemm" in low or "kernel_gemm" in low or "xdl_cshuffle" in low
     ):
         return "BF16 GEMM/BMM (skinny/fused tile / split-K / fuse with neighbouring op)"
+    if "act_and_mul" in low or "swiglu" in low:
+        return "activation (SiLU-and-mul; fuse into adjacent GEMM or MoE)"
     if "memcpy" in low or "memset" in low or "copybuffer" in low or "fillbuffer" in low:
         return "host/device memcpy/memset (eliminate sync copy / overlap on copy stream)"
     if "_topp_sb" in low or "topp" in low:
@@ -306,21 +313,26 @@ def _union_duration_us(intervals: list[tuple[float, float]]) -> float:
     return sum(e - s for s, e in _merge_intervals(intervals))
 
 
-def _intervals_overlap_us(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> float:
-    """Total overlap duration between two sorted disjoint interval lists."""
+def _intervals_intersection(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Sorted disjoint intersection intervals between two sorted disjoint interval lists."""
     i = j = 0
-    total = 0.0
+    out: list[tuple[float, float]] = []
     na, nb = len(a), len(b)
     while i < na and j < nb:
         s = a[i][0] if a[i][0] > b[j][0] else b[j][0]
         e = a[i][1] if a[i][1] < b[j][1] else b[j][1]
         if e > s:
-            total += e - s
+            out.append((s, e))
         if a[i][1] < b[j][1]:
             i += 1
         else:
             j += 1
-    return total
+    return out
+
+
+def _intervals_overlap_us(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> float:
+    """Total overlap duration between two sorted disjoint interval lists."""
+    return sum(e - s for s, e in _intervals_intersection(a, b))
 
 
 def _corr_key(args) -> int | float | str | None:
@@ -522,11 +534,14 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
                     "classes": {ck: round(us / 1e3, 3) for ck, us in top_cls},
                 }
             for ck in by_class:
-                ov_us = 0.0
+                # Union of per-stream intersections guarantees self-overlap of the same class across
+                # two streams is counted once (never 2x) and class_overlap_ms[ck] <= multi_stream_overlap_ms.
+                ov_ivs: list[tuple[float, float]] = []
                 for s in stream_ids:
                     c_ivs = by_cls_stream_ivs.get((ck, s))
                     if c_ivs:
-                        ov_us += _intervals_overlap_us(_merge_intervals(c_ivs), other_by_s[s])
+                        ov_ivs.extend(_intervals_intersection(_merge_intervals(c_ivs), other_by_s[s]))
+                ov_us = _union_duration_us(ov_ivs)
                 if ov_us > 0:
                     cls_overlap_ms[ck] = ov_us / 1e3
         elif len(stream_ids) == 1:
@@ -563,10 +578,58 @@ def extract_decode_steps(events: list[dict], *, prefill_min_ms: float = 5.0,
     steps: list[dict] = []
     contaminated = 0
     if phase == "prefill":
-        # Extract prefill chunks (large eager bursts); fall back to all eager bursts if trace holds only prefill.
-        chosen = prefill_bursts if prefill_bursts else eager_bursts
-        for b in chosen:
-            steps.append(_summarize_step(b["kernels"], [], [], []))
+        # Extract prefill chunks: handle (1) hybrid eager + piecewise-graph prefill (e.g. SWA bounded replay
+        # where L0..19 run eager and L20..39 run small piecewise graphs, and Kineto may insert 5-35 ms host
+        # pauses inside one rank's eager segment), (2) eager prefill bursts embedded in decode traces, and
+        # (3) pure eager prefill traces.
+        runs: list[dict] = []
+        for k in kernels:
+            corr = k["corr"]
+            is_g = corr is not None and "GraphLaunch" in rt_name.get(corr, "")
+            if is_g:
+                if runs and runs[-1]["is_graph"] and runs[-1]["corr"] == corr:
+                    runs[-1]["kernels"].append(k)
+                    runs[-1]["t1"] = max(runs[-1]["t1"], k["end"])
+                    runs[-1]["sum_us"] += k["dur"]
+                else:
+                    runs.append({"is_graph": True, "corr": corr, "t0": k["ts"], "t1": k["end"],
+                                 "sum_us": k["dur"], "kernels": [k]})
+            else:
+                # Merge consecutive eager kernels unless separated by a >100 ms inter-chunk idle gap.
+                if runs and not runs[-1]["is_graph"] and (k["ts"] - runs[-1]["t1"]) <= 100_000.0:
+                    runs[-1]["kernels"].append(k)
+                    runs[-1]["t1"] = max(runs[-1]["t1"], k["end"])
+                    runs[-1]["sum_us"] += k["dur"]
+                else:
+                    runs.append({"is_graph": False, "corr": None, "t0": k["ts"], "t1": k["end"],
+                                 "sum_us": k["dur"], "kernels": [k]})
+
+        max_g_n = max((len(r["kernels"]) for r in runs if r["is_graph"]), default=0)
+        piecewise_only = bool(graph_groups) and max_g_n < prefill_min_kernels
+        big_eager_idxs = [
+            i for i, r in enumerate(runs)
+            if not r["is_graph"] and (
+                (r["sum_us"] / 1e3 >= prefill_min_ms and len(r["kernels"]) >= prefill_min_kernels)
+                or r["sum_us"] / 1e3 >= 50.0
+            )
+        ]
+        if big_eager_idxs:
+            for bi, start_i in enumerate(big_eager_idxs):
+                end_i = big_eager_idxs[bi + 1] if bi + 1 < len(big_eager_idxs) else len(runs)
+                if piecewise_only:
+                    chunk_ks: list[dict] = []
+                    launches: list[tuple[float, float, list[dict]]] = []
+                    for r in runs[start_i:end_i]:
+                        chunk_ks.extend(r["kernels"])
+                        if r["is_graph"]:
+                            launches.append((r["t0"], r["t1"], r["kernels"]))
+                    steps.append(_summarize_step(chunk_ks, [], [], launches))
+                else:
+                    steps.append(_summarize_step(runs[start_i]["kernels"], [], [], []))
+        else:
+            chosen = prefill_bursts if prefill_bursts else eager_bursts
+            for b in chosen:
+                steps.append(_summarize_step(b["kernels"], [], [], []))
         mode = "prefill"
         prefill_dropped = 0
     elif graph_groups:
@@ -950,13 +1013,15 @@ def diagnose_traces(
     if tokens is not None:
         core._need_pos_finite(tokens=tokens)
         eff_rows_f = float(tokens) / batch
+        if eff_rows_f < 1.0:
+            raise core.ServedfloorError(f"--tokens ({tokens:g}) must be >= --batch ({batch})")
     else:
         if not core._is_finite(rows) or rows < 1:
             raise core.ServedfloorError(f"--rows must be >= 1 (got {rows!r})")
         eff_rows_f = float(rows)
     eff_rows: int | float = int(eff_rows_f) if eff_rows_f.is_integer() else round(eff_rows_f, 4)
 
-    classify = load_diagnose_rules(rules_path, model=model)
+    classify = load_diagnose_rules(rules_path, model=model, phase=phase)
     ranked_files = discover_rank_traces(trace_paths)
     pmc_map = load_pmc_summary(pmc_path) if pmc_path else {}
 
@@ -1007,6 +1072,9 @@ def diagnose_traces(
     target_comm_has_calls = False
     target_comm_coherent = True
 
+    # First pass collects per-family metrics; second pass resolves non-comm sync-skew so real compute
+    # imbalance (e.g. EP4 MoE) is never misclassified as fused-sync skew when clocks have coherent barriers.
+    raw_split_meta: dict[tuple[bool, str], dict] = {}
     for skey in sorted(all_split_keys):
         is_draft, fn = skey
         cls = split_class[skey]
@@ -1089,6 +1157,32 @@ def diagnose_traces(
                 call_max_s.append(hi)
                 call_skew_s.append(hi - lo_active)
 
+        act_n = len(active_idxs)
+        has_aligned_calls = n_ranks >= 2 and act_n > 0 and aligned_call_steps * 2 >= act_n
+        has_coherent_barrier = has_aligned_calls and coherent_barrier_steps > 0
+        raw_split_meta[skey] = {
+            "min_s": min_s, "med_s": med_s, "max_s": max_s, "rsum_skew_s": rsum_skew_s, "calls_s": calls_s,
+            "call_eff_s": call_eff_s, "call_max_s": call_max_s, "call_skew_s": call_skew_s,
+            "active_idxs": active_idxs, "has_aligned_calls": has_aligned_calls,
+            "has_coherent_barrier": has_coherent_barrier, "any_coherent_overlap": any_coherent_overlap,
+        }
+
+    trace_has_coherent_barriers = any(
+        split_class[sk] == "comm" and m["has_aligned_calls"] and m["any_coherent_overlap"]
+        for sk, m in raw_split_meta.items()
+    )
+
+    for skey in sorted(all_split_keys):
+        is_draft, fn = skey
+        cls = split_class[skey]
+        m = raw_split_meta[skey]
+        min_s, med_s, max_s, rsum_skew_s, calls_s = m["min_s"], m["med_s"], m["max_s"], m["rsum_skew_s"], m["calls_s"]
+        call_eff_s, call_max_s, call_skew_s = m["call_eff_s"], m["call_max_s"], m["call_skew_s"]
+        active_idxs = m["active_idxs"]
+        has_aligned_calls = m["has_aligned_calls"]
+        has_coherent_barrier = m["has_coherent_barrier"]
+        any_coherent_overlap = m["any_coherent_overlap"]
+
         min_ms = statistics.median(min_s)
         med_ms = statistics.median(med_s)
         max_ms = statistics.median(max_s)
@@ -1107,11 +1201,19 @@ def diagnose_traces(
         act_cmax = statistics.median(call_max_s[i] for i in active_idxs) if act_n else 0.0
         act_cskew = statistics.median(call_skew_s[i] for i in active_idxs) if act_n else 0.0
 
-        has_aligned_calls = n_ranks >= 2 and act_n > 0 and aligned_call_steps * 2 >= act_n
-        has_coherent_barrier = has_aligned_calls and coherent_barrier_steps > 0
-        rsum_skewed = n_ranks > 1 and act_rskew >= 1.0 and act_max > 1.35 * max(act_min, 1e-6)
+        # When multi-rank clocks have coherent barriers, only kernels whose calls actually exit together
+        # as a coherent barrier (has_coherent_barrier) are treated as fused-sync kernels; EP MoE or prefill
+        # compute imbalance is never misclassified as barrier wait. Unsynchronized synthetic traces fall back
+        # to rsum_skewed for non-MoE classes.
         call_skewed = has_coherent_barrier and act_cskew >= 1.0 and act_cmax > 1.35 * max(act_ceff, 1e-6)
-        is_skewed_sync = (cls == "comm") or rsum_skewed or call_skewed
+        rsum_skewed = (
+            not trace_has_coherent_barriers
+            and cls != "moe"
+            and n_ranks > 1
+            and act_rskew >= 1.0
+            and act_max > 1.35 * max(act_min, 1e-6)
+        )
+        is_skewed_sync = (cls == "comm") or call_skewed or rsum_skewed
 
         if is_skewed_sync:
             step_eff = call_eff_s if has_aligned_calls else min_s
@@ -1230,8 +1332,10 @@ def diagnose_traces(
 
     # P0-2: strict target/draft separation -> wire_comm_ms == target comm, sum(cls_meas) == deskewed_kernel_ms.
     wire_comm_ms = cls_deskewed_raw["comm"]
-    draft_wire_comm_ms = sum(
-        v["deskewed_ms"] for (is_dr, _), v in split_stats.items() if is_dr and v["class"] == "comm"
+    draft_comm_keys = [sk for sk, v in split_stats.items() if sk[0] and v["class"] == "comm"]
+    draft_wire_comm_ms = (
+        statistics.median(sum(split_step_eff[sk][si] for sk in draft_comm_keys) for si in range(n_steps))
+        if draft_comm_keys and n_steps else 0.0
     )
     comm_skew_ms = sum(
         v["rank_skew_ms"] for (is_dr, _), v in split_stats.items() if not is_dr and v["class"] == "comm"
@@ -1246,35 +1350,83 @@ def diagnose_traces(
         raise core.ServedfloorError("trace step duration overflowed finite floating-point arithmetic")
 
     # P1-9: aggregate multi-stream concurrency & critical-path wall union.
-    all_stream_ids = sorted({sid for sg in aligned_steps for st in sg for sid in st.get("streams", {})})
+    # Different ranks can assign different raw HIP stream IDs (e.g. rank 3 using '2' while rank 0 uses '6');
+    # when raw stream ID sets diverge across ranks, align by per-rank activity order (primary, aux-1, ...).
+    rank_stream_sets = [
+        frozenset(st.get("streams", {}).keys())
+        for sg in aligned_steps for st in sg if st.get("streams")
+    ]
+    same_stream_ids = len(set(rank_stream_sets)) <= 1
     per_stream_rows: list[dict] = []
-    for sid in all_stream_ids:
-        s_calls = statistics.median(
-            statistics.median(st.get("streams", {}).get(sid, {}).get("calls", 0) for st in sg)
+    if same_stream_ids:
+        stream_keys = sorted(rank_stream_sets[0]) if rank_stream_sets else []
+        for sid in stream_keys:
+            s_calls = statistics.median(
+                statistics.median(st.get("streams", {}).get(sid, {}).get("calls", 0) for st in sg)
+                for sg in aligned_steps
+            )
+            if s_calls <= 0:
+                continue
+            s_busy = statistics.median(
+                statistics.median(st.get("streams", {}).get(sid, {}).get("busy_ms", 0.0) for st in sg)
+                for sg in aligned_steps
+            )
+            s_ov = statistics.median(
+                statistics.median(st.get("streams", {}).get(sid, {}).get("overlap_ms", 0.0) for st in sg)
+                for sg in aligned_steps
+            )
+            cls_acc: dict[str, list[float]] = defaultdict(list)
+            for sg in aligned_steps:
+                for st in sg:
+                    for ck, val in st.get("streams", {}).get(sid, {}).get("classes", {}).items():
+                        cls_acc[ck].append(val)
+            top_cls = sorted(((ck, round(statistics.median(vs), 3)) for ck, vs in cls_acc.items()), key=lambda kv: -kv[1])
+            per_stream_rows.append({
+                "stream": sid,
+                "calls": round(s_calls, 1),
+                "busy_ms": round(s_busy, 3),
+                "overlap_ms": round(s_ov, 3),
+                "overlap_pct": round(100.0 * s_ov / s_busy, 1) if s_busy > 1e-6 else 0.0,
+                "classes": dict(top_cls),
+            })
+    else:
+        max_slots = max((len(st.get("streams", {})) for sg in aligned_steps for st in sg), default=0)
+        ordered_by_st: list[list[list[tuple[str, dict]]]] = [
+            [sorted(st.get("streams", {}).items(), key=lambda kv: (-kv[1]["calls"], -kv[1]["busy_ms"], kv[0])) for st in sg]
             for sg in aligned_steps
-        )
-        s_busy = statistics.median(
-            statistics.median(st.get("streams", {}).get(sid, {}).get("busy_ms", 0.0) for st in sg)
-            for sg in aligned_steps
-        )
-        s_ov = statistics.median(
-            statistics.median(st.get("streams", {}).get(sid, {}).get("overlap_ms", 0.0) for st in sg)
-            for sg in aligned_steps
-        )
-        cls_acc: dict[str, list[float]] = defaultdict(list)
-        for sg in aligned_steps:
-            for st in sg:
-                for ck, val in st.get("streams", {}).get(sid, {}).get("classes", {}).items():
-                    cls_acc[ck].append(val)
-        top_cls = sorted(((ck, round(statistics.median(vs), 3)) for ck, vs in cls_acc.items()), key=lambda kv: -kv[1])
-        per_stream_rows.append({
-            "stream": sid,
-            "calls": round(s_calls, 1),
-            "busy_ms": round(s_busy, 3),
-            "overlap_ms": round(s_ov, 3),
-            "overlap_pct": round(100.0 * s_ov / s_busy, 1) if s_busy > 1e-6 else 0.0,
-            "classes": dict(top_cls),
-        })
+        ]
+        for slot in range(max_slots):
+            s_calls = statistics.median(
+                statistics.median(ord_s[slot][1]["calls"] if slot < len(ord_s) else 0 for ord_s in sg_ord)
+                for sg_ord in ordered_by_st
+            )
+            if s_calls <= 0:
+                continue
+            s_busy = statistics.median(
+                statistics.median(ord_s[slot][1]["busy_ms"] if slot < len(ord_s) else 0.0 for ord_s in sg_ord)
+                for sg_ord in ordered_by_st
+            )
+            s_ov = statistics.median(
+                statistics.median(ord_s[slot][1]["overlap_ms"] if slot < len(ord_s) else 0.0 for ord_s in sg_ord)
+                for sg_ord in ordered_by_st
+            )
+            cls_acc = defaultdict(list)
+            for sg_ord in ordered_by_st:
+                for ord_s in sg_ord:
+                    if slot < len(ord_s):
+                        for ck, val in ord_s[slot][1].get("classes", {}).items():
+                            cls_acc[ck].append(val)
+            top_cls = sorted(((ck, round(statistics.median(vs), 3)) for ck, vs in cls_acc.items()), key=lambda kv: -kv[1])
+            lbl = "primary" if slot == 0 else f"aux-{slot}"
+            per_stream_rows.append({
+                "stream": lbl,
+                "calls": round(s_calls, 1),
+                "busy_ms": round(s_busy, 3),
+                "overlap_ms": round(s_ov, 3),
+                "overlap_pct": round(100.0 * s_ov / s_busy, 1) if s_busy > 1e-6 else 0.0,
+                "classes": dict(top_cls),
+            })
+    streams_active = len(per_stream_rows)
     per_class_overlap: dict[str, dict] = {}
     high_overlap_classes: list[dict] = []
     for ck in class_keys:
@@ -1283,6 +1435,7 @@ def diagnose_traces(
             for sg in aligned_steps
         ]
         c_ov = statistics.median(ov_vals) if ov_vals else 0.0
+        c_ov = min(c_ov, multi_stream_overlap_ms)
         c_tot = cls_deskewed_raw[ck]
         if c_ov > 0.005 and c_tot > 0.005:
             pct = min(100.0, 100.0 * c_ov / c_tot)
@@ -1293,7 +1446,7 @@ def diagnose_traces(
     high_overlap_classes.sort(key=lambda x: -x["overlap_ms"])
     deskewed_wall_union_ms = max(0.0, deskewed_kernel_ms - multi_stream_overlap_ms)
     multi_stream_summary = {
-        "streams_active": len(all_stream_ids),
+        "streams_active": streams_active,
         "multi_stream_overlap_ms": round(multi_stream_overlap_ms, 3),
         "deskewed_critical_path_ms": round(deskewed_wall_union_ms, 3),
         "overlap_pct_of_kernels": round(100.0 * multi_stream_overlap_ms / deskewed_kernel_ms, 1) if deskewed_kernel_ms > 1e-6 else 0.0,
@@ -1744,6 +1897,12 @@ def diff_traces(
         })
     kernel_deltas.sort(key=lambda x: (-abs(x["delta_ms"]), x["delta_ms"]))
 
+    base_kern_ms = bs["deskewed_kernel_ms"]
+    cand_kern_ms = cs["deskewed_kernel_ms"]
+    base_ov_ms = bs.get("multi_stream_overlap_ms", 0.0)
+    cand_ov_ms = cs.get("multi_stream_overlap_ms", 0.0)
+    base_crit_ms = bs.get("deskewed_critical_path_ms", base_kern_ms)
+    cand_crit_ms = cs.get("deskewed_critical_path_ms", cand_kern_ms)
     return {
         "schema": "servedfloor-diff/v1",
         "phase": phase,
@@ -1757,6 +1916,14 @@ def diff_traces(
             "delta_ms": delta_ms,
             "saved_ms": saved_ms,
             "speedup_pct": speedup_pct,
+            "base_kernel_ms": base_kern_ms,
+            "cand_kernel_ms": cand_kern_ms,
+            "kernel_delta_ms": round(cand_kern_ms - base_kern_ms, 3),
+            "base_overlap_ms": base_ov_ms,
+            "cand_overlap_ms": cand_ov_ms,
+            "base_critical_path_ms": base_crit_ms,
+            "cand_critical_path_ms": cand_crit_ms,
+            "critical_path_delta_ms": round(cand_crit_ms - base_crit_ms, 3),
             "roofline_plus_comm_ms": roof_plus_ar,
             "gap_closed_pct": gap_closed_pct,
             "waiting_share": {k: round(v, 3) for k, v in waiting_share.items()},
@@ -1784,6 +1951,11 @@ def print_diff_report(diff: dict, top_n: int = 15) -> None:
     if s["roofline_plus_comm_ms"] is not None and s["gap_closed_pct"] is not None:
         line += f" | roofline+AR {s['roofline_plus_comm_ms']:.2f} ms | gap closed {s['gap_closed_pct']:.1f}%"
     print(line)
+    if (s.get("profiler_dominated") or s.get("base_overlap_ms", 0.0) >= 0.05
+            or s.get("cand_overlap_ms", 0.0) >= 0.05):
+        print(f"  kernels: {s['base_kernel_ms']:.2f} -> {s['cand_kernel_ms']:.2f} ms ({s['kernel_delta_ms']:+.2f} ms) | "
+              f"critical-path wall union: {s['base_critical_path_ms']:.2f} -> {s['cand_critical_path_ms']:.2f} ms "
+              f"({s['critical_path_delta_ms']:+.2f} ms) | overlap: {s['base_overlap_ms']:.2f} -> {s['cand_overlap_ms']:.2f} ms")
     if s.get("withheld"):
         reasons = ", ".join(s.get("withheld_reasons") or [])
         print(f"  warning: A/B waterfall attribution WITHHELD ({reasons}); compare unprofiled step times "
@@ -1880,10 +2052,15 @@ def print_report(report: dict, top_n: int = 15) -> None:
               "step ratios withheld. Collectives excluded from ranking.")
     if ss.get("skew_dominated"):
         tot_skew = ss["comm_rank_skew_ms"] + ss["fused_sync_rank_skew_ms"]
-        if ss.get("comm_overlap_coherent") and not ss.get("wire_comm_withheld"):
+        if ss.get("comm_overlap_coherent"):
+            wh_note = ""
+            if ss.get("wire_comm_withheld"):
+                wh_reasons = [lbl for lbl, on in (("profiler_amplified", ss.get("profiler_amplified")),
+                                                  ("profiler_dominated", ss.get("profiler_dominated"))) if on]
+                wh_note = f"; wire AR withheld ({', '.join(wh_reasons)})" if wh_reasons else "; wire AR withheld"
             print(f"  note: severe raw cross-rank skew ({tot_skew:.1f} ms skew, raw kernel sum "
                   f"{ss['raw_kernel_sum_min_rank_ms']:.1f}..{ss['raw_kernel_sum_max_rank_ms']:.1f} ms) "
-                  "stripped via per-call barrier overlap. Run `servedfloor arrival` to inspect launch vs in-graph skew.")
+                  f"stripped via per-call barrier overlap{wh_note}. Run `servedfloor arrival` to inspect launch vs in-graph skew.")
         else:
             print(f"  warning: severe cross-rank skew ({tot_skew:.1f} ms skew, raw kernel sum "
                   f"{ss['raw_kernel_sum_min_rank_ms']:.1f}..{ss['raw_kernel_sum_max_rank_ms']:.1f} ms); "
@@ -1896,9 +2073,10 @@ def print_report(report: dict, top_n: int = 15) -> None:
         comm_text = f"{comm_label} {ss['wire_comm_ms']:.2f} ms"
     dr_ar = ss.get("draft_wire_comm_ms", 0.0)
     dr_note = f", draft wire AR {dr_ar:.2f} ms" if dr_ar > 0.005 else ""
+    bub_note = f" | in-graph bubble {ss['in_graph_bubble_ms']:.2f} ms" if ss.get("in_graph_bubble_ms", 0.0) > 0.005 else ""
     print(f"  skew separation: {comm_text}{dr_note} (comm skew {ss['comm_rank_skew_ms']:.2f} ms, "
           f"fused-sync skew {ss['fused_sync_rank_skew_ms']:.2f} ms) | "
-          f"host gap min/max {ss['min_rank_host_gap_ms']:.2f}/{ss['max_rank_host_gap_ms']:.2f} ms | "
+          f"host gap min/max {ss['min_rank_host_gap_ms']:.2f}/{ss['max_rank_host_gap_ms']:.2f} ms{bub_note} | "
           f"raw kernel sum {ss['raw_kernel_sum_min_rank_ms']:.2f}..{ss['raw_kernel_sum_max_rank_ms']:.2f} ms")
     ms_info = report.get("multi_stream")
     if ms_info and ms_info["streams_active"] >= 2 and ms_info["multi_stream_overlap_ms"] >= 0.01:

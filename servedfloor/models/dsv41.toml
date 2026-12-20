@@ -255,6 +255,7 @@ pattern = 'topkGatingSoftplusSqrt|opus_moe_sorting|kernel_moe_gemm|dsv41_front_k
 
 [[diagnose_rules]]
 class = "other"
+decode_only = true
 pattern = 'Cijk_|wvSplitK|kernel_gemm_xdl_cshuffle|fp8gemm_|_dsv41_router_gemm_splitk|_se_gu_splitk|_se_swiglu_reduce|_se_down_fused_add|_markov_vec_step_kernel|_markov_mfma_step_kernel|_markov_last_kernel'
 
 [[diagnose_rules]]

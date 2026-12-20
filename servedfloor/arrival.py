@@ -145,6 +145,29 @@ def _extract_rank_data(path: Path, fallback_rank: int, ar_re: re.Pattern[str]) -
 
     all_ars = [k for k in kernels if _is_ar(k["name"])]
     span_ms = ((max(k["end"] for k in kernels) - kernels[0]["ts"]) / 1e3) if kernels else 0.0
+    # Count major eager steps: kernel bursts separated by > 5 ms idle gaps that carry >= 50% of the peak
+    # per-burst collective count (ignoring tiny warmup/epilogue bursts while keeping multi-layer eager
+    # prefill steps whose layers run back-to-back as 1 step).
+    eager_bursts = 0
+    if kernels:
+        burst_ars: list[int] = []
+        prev_end = kernels[0]["end"]
+        cur_ars = 1 if _is_ar(kernels[0]["name"]) else 0
+        for k in kernels[1:]:
+            if k["ts"] - prev_end > 5000.0:
+                if cur_ars > 0:
+                    burst_ars.append(cur_ars)
+                cur_ars = 1 if _is_ar(k["name"]) else 0
+            else:
+                if _is_ar(k["name"]):
+                    cur_ars += 1
+            if k["end"] > prev_end:
+                prev_end = k["end"]
+        if cur_ars > 0:
+            burst_ars.append(cur_ars)
+        if burst_ars:
+            max_ars = max(burst_ars)
+            eager_bursts = sum(1 for c in burst_ars if c >= 0.5 * max_ars)
     return {
         "rank": rank,
         "file": path.name,
@@ -155,6 +178,7 @@ def _extract_rank_data(path: Path, fallback_rank: int, ar_re: re.Pattern[str]) -
         "graphs": graphs,
         "all_ars": all_ars,
         "kernel_count": len(kernels),
+        "eager_bursts": eager_bursts,
         "span_ms": span_ms,
     }
 
@@ -509,14 +533,10 @@ def analyze_arrival(
             rank_steps.append(max(1, sum(1 for g in r["graphs"] if g["kernel_count"] >= 0.7 * rmax)))
         steps_in_span = max(steps_aligned, int(round(statistics.median(rank_steps))))
     else:
-        # Eager mode: count bursts separated by > 5 ms gaps on rank 0's aligned collectives.
-        steps_aligned = 1
-        if use_mode == "eager" and aligned_sites:
-            prev_end = aligned_sites[0][0]["end"]
-            for site in aligned_sites[1:]:
-                if site[0]["ts"] - prev_end > 5000.0:
-                    steps_aligned += 1
-                prev_end = max(prev_end, site[0]["end"])
+        # Eager mode: use median per-rank kernel-burst count (> 5 ms idle gap between any GPU kernels)
+        # so multi-layer eager prefill steps (with 15-60 ms of compute between collectives) count as 1 step.
+        burst_counts = [max(1, int(r.get("eager_bursts", 1))) for r in ranks]
+        steps_aligned = max(1, int(round(statistics.median(burst_counts))))
         steps_in_span = steps_aligned
 
     host_skew_absorbed = bool(

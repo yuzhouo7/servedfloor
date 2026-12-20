@@ -71,6 +71,39 @@ def _time_fn(b, fn, graph_replay: bool = False, chain: int = 8, fns: list | None
     return sec / chain
 
 
+def _balanced_zipf_ranks(n_exp: int, local_routed: int, alpha: float) -> list[int]:
+    """Assign Zipf popularity ranks 1..n_exp across EP shards so `[0, local_routed)` gets ~1/EP routing mass
+    with a representative hot-to-cold Zipf tail instead of concentrating all hot experts on rank 0."""
+    ep = max(2, round(n_exp / max(1, local_routed)))
+    base_cap = n_exp // ep
+    rem = n_exp % ep
+    caps = [local_routed]
+    left = n_exp - local_routed
+    for bi in range(1, ep):
+        c = min(left, base_cap + (1 if bi < rem else 0)) if bi < ep - 1 else left
+        caps.append(max(0, c))
+        left -= caps[-1]
+    buckets: list[list[int]] = [[] for _ in range(ep)]
+    sums = [0.0] * ep
+    for r in range(1, n_exp + 1):
+        w = float(r) ** (-alpha)
+        best = min((bi for bi in range(ep) if len(buckets[bi]) < caps[bi]), key=lambda bi: (sums[bi], bi))
+        buckets[best].append(r)
+        sums[best] += w
+    out: list[int] = []
+    for bkt in buckets:
+        out.extend(bkt)
+    return out
+
+
+def _shift_local_routed_ids(b, ids, shift: int, local_routed: int):
+    """Cyclically permute routed expert IDs in `[0, local_routed)` by `shift` while leaving fused-shared
+    IDs (`>= local_routed`) and remote EP IDs untouched, preserving routing skew and distinct count."""
+    if shift == 0 or local_routed <= 1:
+        return ids
+    return b.torch.where(ids < local_routed, (ids + shift) % local_routed, ids)
+
+
 # ------------------------------------------------------------------------------------------------ routed experts
 def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fused: int = 0,
             distribution: str = "uniform", zipf_alpha: float = 1.1, local_experts: int | None = None):
@@ -79,20 +112,24 @@ def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fuse
     `distribution`: `"uniform"` (default) or `"powerlaw"` / `"zipf"` (hot-expert Zipfian sampling via Gumbel-top-k
     with exponent `zipf_alpha`, matching skewed real-world MTP/DSpark expert popularity).
     When `shared_fused > 0` (e.g. GLM-5.3 with AITER fused shared experts: E=257, top_k=9, shared_fused=1), routes
-    `top_k - shared_fused` routed experts from `0 .. experts - shared_fused - 1` and deterministically appends the
-    `shared_fused` shared expert IDs (`experts - shared_fused .. experts - 1`) with weight 1.0.
-    When `local_experts` is given (< `experts`, EP > 1), routes over all `experts` (`global_experts`) and counts
-    distinct experts landing in `[0, local_experts)`.
+    `top_k - shared_fused` routed experts and deterministically appends the `shared_fused` shared expert IDs with
+    weight 1.0 (placed inside `[local_experts - shared_fused, local_experts)` under EP > 1 so they stay local).
+    When `local_experts` is given (< `experts`, EP > 1), routes over all `experts` (`global_experts`), balances
+    Zipf ranks across EP shards (~1/EP local mass), and counts distinct experts landing in `[0, local_experts)`.
     """
     if distribution not in ("uniform", "powerlaw", "zipf"):
         raise ValueError(f"unsupported routing distribution {distribution!r} (expected 'uniform', 'powerlaw', or 'zipf')")
     torch = b.torch
     g = torch.Generator(device="cpu").manual_seed(seed + tokens)
+    is_ep = local_experts is not None and 0 < local_experts < experts
 
-    def _draw_logits(n_exp: int):
+    def _draw_logits(n_exp: int, local_n: int | None):
         u = torch.rand(tokens, n_exp, generator=g).clamp_(min=1e-7, max=1.0 - 1e-7)
         if distribution in ("powerlaw", "zipf"):
-            ranks = torch.arange(1, n_exp + 1, dtype=torch.float32)
+            if local_n is not None and 0 < local_n < n_exp:
+                ranks = torch.tensor(_balanced_zipf_ranks(n_exp, local_n, float(zipf_alpha)), dtype=torch.float32)
+            else:
+                ranks = torch.arange(1, n_exp + 1, dtype=torch.float32)
             log_p = -float(zipf_alpha) * torch.log(ranks)
             # Gumbel-top-k samples top-k without replacement proportional to p_i = i^(-alpha).
             gumbel = -torch.log(-torch.log(u))
@@ -102,18 +139,24 @@ def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fuse
     if shared_fused > 0 and shared_fused < experts and shared_fused < top_k:
         r_e = experts - shared_fused
         r_k = top_k - shared_fused
-        logits = _draw_logits(r_e)
+        local_routed = (local_experts - shared_fused) if (is_ep and local_experts > shared_fused) else None
+        logits = _draw_logits(r_e, local_routed)
         rw, rids = torch.topk(logits, r_k, dim=-1)
         rw = torch.softmax(rw, dim=-1).to(torch.float32)
-        sids = torch.arange(r_e, experts, device=b.dev, dtype=rids.dtype).unsqueeze(0).expand(tokens, -1)
+        if local_routed is not None:
+            # Place local fused shared experts at [local_routed, local_experts) and shift remote routed IDs up.
+            rids = torch.where(rids >= local_routed, rids + shared_fused, rids)
+            sids = torch.arange(local_routed, local_experts, device=b.dev, dtype=rids.dtype).unsqueeze(0).expand(tokens, -1)
+        else:
+            sids = torch.arange(r_e, experts, device=b.dev, dtype=rids.dtype).unsqueeze(0).expand(tokens, -1)
         sw = torch.ones((tokens, shared_fused), device=b.dev, dtype=torch.float32)
         ids = torch.cat([rids, sids], dim=-1).contiguous()
         w = torch.cat([rw, sw], dim=-1).contiguous()
     else:
-        logits = _draw_logits(experts)
+        logits = _draw_logits(experts, local_experts if is_ep else None)
         w, ids = torch.topk(logits, top_k, dim=-1)
         w = torch.softmax(w, dim=-1).to(torch.float32)
-    if local_experts is not None and 0 < local_experts < experts:
+    if is_ep:
         local_ids = ids[ids < local_experts]
         distinct = int(local_ids.unique().numel()) if local_ids.numel() else 0
     else:
@@ -248,8 +291,11 @@ def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, expert_map=None,
         from vllm.model_executor.layers.fused_moe.config import fp8_w8a8_moe_quant_config
         kw["quant_config"] = fp8_w8a8_moe_quant_config(w1_scale=s1, w2_scale=s2, block_shape=[BLOCK, BLOCK])
     if expert_map is not None:
+        params = inspect.signature(fm.fused_experts).parameters
+        if "expert_map" not in params:
+            raise RuntimeError("vllm.fused_experts lacks parameter expert_map")
         kw["expert_map"] = expert_map
-        if global_num_experts is not None:
+        if global_num_experts is not None and "global_num_experts" in params:
             kw["global_num_experts"] = global_num_experts
     return lambda: fm.fused_experts(x, w1, w2, w, ids, **kw)
 
@@ -306,15 +352,26 @@ class _Budget:
         return time.perf_counter() > self.end
 
 
-def _moe_weight_slot_count(w_bytes: int, free_bytes: float, cold_mall_mib: float, cuda: bool) -> int:
-    """Number of rotated MoE weight slots to exceed >256 MiB MALL / L2 cache on GPU without exceeding 45% free VRAM."""
+def _moe_weight_slot_count(w_bytes: int, free_bytes: float, cold_mall_mib: float, cuda: bool,
+                           *, shuffle_extra: float = 0.0) -> int:
+    """Number of rotated MoE weight slots to exceed >256 MiB MALL / L2 cache on GPU without exceeding VRAM budget."""
     if not cuda or cold_mall_mib <= 0 or w_bytes <= 0:
         return 1
     target_bytes = cold_mall_mib * (1 << 20)
-    # Require at least 2 slots when 2x fits in 45% VRAM so small-T subsets (<256 MiB active experts) stay cold in HBM.
+    # Require at least 2 slots when 2x fits in 45% free VRAM so small-T subsets stay cold across replays.
     want = max(2, math.ceil(target_bytes / max(1, w_bytes)))
-    cap = max(1, int((0.45 * free_bytes) // max(1, w_bytes)))
+    usable = max(0.0, 0.45 * free_bytes - shuffle_extra - (256 << 20))
+    cap = max(1, int(usable // max(1, w_bytes)))
     return max(1, min(want, cap, 8))
+
+
+def _moe_cold_chain_len(active_bytes: int, cold_mall_mib: float, nb: int, cuda: bool) -> int:
+    """Number of chained calls (8..32) rotating weight slots + expert-ID shifts so cumulative active bytes
+    exceed `cold_mall_mib` even at tiny T (e.g. T=1 or skewed Zipf routing)."""
+    if not cuda or cold_mall_mib <= 0 or active_bytes <= 0:
+        return max(8, nb)
+    need = math.ceil((cold_mall_mib * (1 << 20)) / max(1, active_bytes))
+    return max(8, nb, min(need, 32))
 
 
 def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[str] | None = None,
@@ -358,7 +415,8 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                 budget.skip()
                 put(_skipped("moe", tag, "time cap", **ident))
                 continue
-            nb = _moe_weight_slot_count(w_bytes, free_b, cold_mall_mib, b.cuda)
+            shuffle_extra = w_bytes * (2 / 3) if fam.startswith("moe_aiter") else 0.0
+            nb = _moe_weight_slot_count(w_bytes, free_b, cold_mall_mib, b.cuda, shuffle_extra=shuffle_extra)
             for _ in range(nb):
                 w1_i, w2_i, s1_i, s2_i = _moe_weights(b, shape, fmt)
                 if fam.startswith("moe_aiter"):
@@ -371,6 +429,9 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
             ep_val = int(shape.get("ep", 1))
             global_e = int(shape.get("global_experts", shape["experts"]))
             use_ep_mask = bool(ep_mask and ep_val > 1 and global_e > shape["experts"])
+            local_routed = max(1, shape["experts"] - shared_fused)
+            elem_bytes = 1 if fmt == "fp8" else 2
+            per_expert_bytes = 3 * shape["n"] * shape["k"] * elem_bytes
             for t in tokens:
                 if (ok > 0 and time.perf_counter() > deadline) or budget.over():
                     put(_skipped("moe", f"{tag} T>={t}", "time cap", **ident))
@@ -390,10 +451,22 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                         lg, ids, w, distinct = routing(b, t, route_e, shape["top_k"], **r_kw)
                     else:
                         lg, ids, w, distinct = routing(b, t, route_e, shape["top_k"])
-                    slot_fns = [build(shape, x, lg, ids, w, w1_i, w2_i, s1_i, s2_i) for w1_i, w2_i, s1_i, s2_i in slots]
+                    active_bytes = max(1, distinct) * per_expert_bytes
+                    chain_n = _moe_cold_chain_len(active_bytes, cold_mall_mib, nb, b.cuda)
+                    if b.cuda and cold_mall_mib > 0 and (nb > 1 or active_bytes < cold_mall_mib * (1 << 20)):
+                        passes_per_slot = max(1, math.ceil(chain_n / nb))
+                        id_stride = max(1, local_routed // passes_per_slot)
+                        slot_fns = []
+                        for j in range(chain_n):
+                            w1_i, w2_i, s1_i, s2_i = slots[j % nb]
+                            shift_j = ((j // nb) * id_stride) % local_routed
+                            ids_j = _shift_local_routed_ids(b, ids, shift_j, local_routed)
+                            slot_fns.append(build(shape, x, lg, ids_j, w, w1_i, w2_i, s1_i, s2_i))
+                    else:
+                        slot_fns = [build(shape, x, lg, ids, w, w1_i, w2_i, s1_i, s2_i) for w1_i, w2_i, s1_i, s2_i in slots]
                     slot_fns[0]()
                     b.sync()
-                    sec = _time_fn(b, slot_fns[0], graph_replay=graph_replay,
+                    sec = _time_fn(b, slot_fns[0], graph_replay=graph_replay, chain=chain_n,
                                    fns=slot_fns if len(slot_fns) > 1 else None)
                 except Exception as e:
                     dead = f"{'probe' if not ok else 'point'} failed at T={t}: {e!r}"

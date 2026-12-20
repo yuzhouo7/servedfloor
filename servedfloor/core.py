@@ -3733,7 +3733,7 @@ def main(argv: list[str] | None = None) -> int:
     ar.add_argument("--max-end-spread-us", type=float, default=1000.0,
                     help="max cross-rank completion spread (us) for a coherent collective barrier (default 1000)")
     ar.add_argument("--unprofiled-ms", type=float,
-                    help="optional unprofiled reference duration (ms) for the same window span to check profiler amplification")
+                    help="optional unprofiled per-step duration (ms) to check profiler amplification")
     ar.add_argument("--strict", action="store_true",
                     help="fail on metadata mismatch or misaligned collective sites instead of warning")
     ar.add_argument("--top", type=int, default=10, help="top collective sites by arrival skew to display (default 10)")

@@ -125,28 +125,31 @@ def _stratum_wait_reference(durs_ms: list[float]) -> tuple[float, float]:
     """Return (reference_ms, wait_threshold_ms) for one collective (name, payload_bucket) stratum.
 
     Replaces the blanket 1 ms cutoff with a scale-free bimodal gap detector so legitimate multi-ms
-    prefill/RDMA collectives are never truncated just because a tiny 20 us barrier is also present, while
-    true staggered-window wait spikes (>= 20x jump above a lower operating mode of >= 5% and >= 2 calls)
-    are still stripped accurately.
+    prefill/RDMA collectives (whether 1.8 ms, 12 ms, or 50 ms) are never truncated just because tiny
+    20 us barriers share the same kernel name, while true staggered-window wait spikes (>= 20x jump
+    above a lower mode) are still stripped accurately.
     """
     if not durs_ms:
         return 0.0, math.inf
     s = sorted(durs_ms)
     n = len(s)
     med = statistics.median(s)
-    # Check for bimodal staggered-window split where a real lower mode (>= max(2, 5% of calls)) sits >= 20x below
-    # the upper cluster (e.g. 24 fast 14 us calls + 24 wait 25 ms calls).
+    # Check for bimodal staggered-window split where a real lower mode (>= max(2, 5% of calls)) sits >= 20x
+    # below the upper cluster (e.g. 24 fast 14 us calls + 24 wait 25 ms calls, or 10x 15 us + 2x 25 ms).
     min_mode = max(2, math.ceil(0.05 * n))
     best_split = None
     for i in range(min_mode, n):
+        # Only test genuine inter-cluster gaps, not indices inside an already-skipped upper cluster.
+        if s[i] <= 2.0 * s[i - 1]:
+            continue
         low_med = statistics.median(s[:i])
         if low_med <= 0:
             continue
         if s[i] >= WAIT_FACTOR * low_med:
-            # Guard against two distinct legitimate payload sizes (e.g. a few small barriers + tight 1.8 ms ARs):
-            # if the lower cluster is small (<15%) and the upper cluster is tight (<2x spread) and moderate (<10 ms),
-            # do not classify the dominant cluster as waits.
-            if i < 0.15 * n and s[-1] < 2.0 * s[i] and s[i] < 10.0:
+            # If the upper cluster is the STRICT majority (i < n / 2) and forms a tight mode
+            # (max < 2x min of the upper cluster), it represents legitimate larger-payload collectives
+            # (e.g. 100x 1.8 ms or 100x 12 ms RDMA ARs + a few 20 us barriers), not random wait spikes.
+            if i < n / 2.0 and s[-1] < 2.0 * s[i]:
                 continue
             best_split = (low_med, WAIT_FACTOR * low_med)
             break
@@ -251,15 +254,19 @@ def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...
     return _summarize_rows(path, pid, first, last, rows, classes)
 
 
-def _find_concurrent_wire_comm(parsed_ranks: list[tuple[Path, int | None, float | None, float | None, list[tuple]]]) -> list[set[int]]:
-    """Identify comm dispatches whose execution overlaps simultaneously across >= 2 ranks (>= 50% of duration).
+def _find_concurrent_wire_comm(
+    parsed_ranks: list[tuple[Path, int | None, float | None, float | None, list[tuple]]],
+    expect_ranks: int = 0,
+) -> list[set[int]]:
+    """Identify comm dispatches executing simultaneously across ALL present ranks (all-rank wire overlap >= 50%).
 
-    Simultaneous multi-rank collective execution represents real wire transfer (e.g. a 1.8 ms prefill/RDMA AR),
-    not one rank spinning in wait for an absent peer, so wait-splitting must never truncate it.
+    Simultaneous all-rank collective execution represents real wire transfer (e.g. a 1.8 ms or 12 ms prefill/RDMA AR),
+    not ranks spinning for an absent/late peer. Disabled when fewer than `expect_ranks` GPU processes are present
+    because a missing rank could be the late peer causing all present ranks to spin simultaneously.
     """
     n_ranks = len(parsed_ranks)
     protected: list[set[int]] = [set() for _ in range(n_ranks)]
-    if n_ranks < 2:
+    if n_ranks < 2 or (expect_ranks > 0 and n_ranks < expect_ranks):
         return protected
     # Collect sorted comm intervals per rank keyed by kernel name.
     comm_by_rank: list[dict[str, list[tuple[float, float, int]]]] = []
@@ -274,30 +281,43 @@ def _find_concurrent_wire_comm(parsed_ranks: list[tuple[Path, int | None, float 
 
     for ri in range(n_ranks):
         for name, ivs in comm_by_rank[ri].items():
-            peers = [comm_by_rank[rj].get(name, []) for rj in range(n_ranks) if rj != ri and comm_by_rank[rj].get(name)]
-            if not peers:
+            # Every other GPU rank MUST participate in `name` to prove simultaneous all-rank execution.
+            peers = [comm_by_rank[rj].get(name, []) for rj in range(n_ranks) if rj != ri]
+            if any(not plst for plst in peers):
                 continue
             cursors = [0] * len(peers)
             for st, en, idx in ivs:
                 dur = en - st
-                all_overlap = True
+                all_st = [st]
+                all_en = [en]
+                all_dur = [dur]
+                all_ok = True
                 for pi, plst in enumerate(peers):
                     cur = cursors[pi]
                     while cur < len(plst) and plst[cur][1] <= st:
                         cur += 1
                     cursors[pi] = cur
                     best_ov = 0.0
+                    best_iv = None
                     k = cur
                     while k < len(plst) and plst[k][0] < en:
                         ov = min(en, plst[k][1]) - max(st, plst[k][0])
                         if ov > best_ov:
                             best_ov = ov
+                            best_iv = plst[k]
                         k += 1
-                    if best_ov < 0.5 * dur:
-                        all_overlap = False
+                    if best_iv is None or best_ov < 0.5 * dur:
+                        all_ok = False
                         break
-                if all_overlap:
-                    protected[ri].add(idx)
+                    all_st.append(best_iv[0])
+                    all_en.append(best_iv[1])
+                    all_dur.append(best_iv[1] - best_iv[0])
+                if all_ok:
+                    sim_ov = min(all_en) - max(all_st)
+                    max_dur = max(all_dur)
+                    end_sp = max(all_en) - min(all_en)
+                    if sim_ov >= 0.5 * max_dur and end_sp <= max(1_000_000.0, 0.25 * max_dur):
+                        protected[ri].add(idx)
     return protected
 
 
@@ -313,7 +333,7 @@ def summarize_dir(trace_dir: Path, expect_ranks: int = 0,
     gpu_idxs = [i for i, item in enumerate(parsed) if item[4]]
     protected_all: list[set[int]] = [set() for _ in parsed]
     if len(gpu_idxs) >= 2:
-        gpu_prot = _find_concurrent_wire_comm([parsed[i] for i in gpu_idxs])
+        gpu_prot = _find_concurrent_wire_comm([parsed[i] for i in gpu_idxs], expect_ranks=expect_ranks)
         for gi, prot in zip(gpu_idxs, gpu_prot):
             protected_all[gi] = prot
     ranks = [

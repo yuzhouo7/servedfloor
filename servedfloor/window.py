@@ -104,10 +104,15 @@ def _period(samples: list[dict]) -> float:
 
 
 def _delta(samples: list[dict], t0: float, t1: float, key: str) -> float | None:
-    inside = [s for s in samples if t0 <= s["t"] <= t1 and s.get(key) is not None]
+    inside = sorted(
+        (s for s in samples if t0 <= s["t"] <= t1 and s.get(key) is not None),
+        key=lambda s: s["t"],
+    )
     if len(inside) < 2:
         return None
-    return float(inside[-1][key] - inside[0][key])
+    # Sum positive counter increments so mid-window engine restarts/resets cannot mask prompt_tokens growth.
+    vals = [float(s[key]) for s in inside]
+    return sum(max(0.0, b - a) for a, b in zip(vals, vals[1:]))
 
 
 def window(samples: list[dict], t0: float, t1: float) -> dict:

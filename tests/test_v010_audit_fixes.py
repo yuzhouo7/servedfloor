@@ -274,6 +274,8 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
             p = _write_trace(Path(td) / "rank0.json", _graph_step(10_000.0, [("ck::kernel_moe_gemm_bf16", 0.0, 5000.0, 6)], corr=1))
             rep = diagnose.diagnose_traces([p], model=dsv_mono, device=MI308X, tp=4, ep=4, batch=4, ctx=98304, tokens=17)
             self.assertEqual(rep["model_reference"]["rows"], 4.25)
+            with self.assertRaises(sf.ServedfloorError):
+                diagnose.diagnose_traces([p], model=dsv_mono, device=MI308X, tp=4, ep=4, batch=4, ctx=98304, tokens=2)
 
     def test_p1_2_include_memops_and_phase_prefill(self):
         with tempfile.TemporaryDirectory() as td:
@@ -321,6 +323,19 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
         h_topk = diagnose._hint_for_kernel(topk, "attention", 40.0, 2.3, raw_name=topk)
         self.assertIn("indexer top-k", h_topk)
 
+        # Non-GEMM kernels templated on BFloat16 in `other` must NOT be mislabeled as BF16 GEMM/BMM!
+        act_raw = "_ZN4vllm18act_and_mul_kernelIN3c108BFloat16E"
+        h_act = diagnose._hint_for_kernel("vllm::act_and_mul_kernel", "other", 6.3, 2.3, raw_name=act_raw)
+        self.assertNotIn("BF16 GEMM", h_act)
+        self.assertNotIn("FP8 GEMM", h_act)
+        self.assertIn("SiLU-and-mul", h_act)
+
+        ew_raw = "void at::native::vectorized_elementwise_kernel<8, c10::BFloat16>"
+        h_ew = diagnose._hint_for_kernel("at::native::vectorized_elementwise_kernel", "other", 12.0, 2.3, raw_name=ew_raw)
+        self.assertNotIn("BF16 GEMM", h_ew)
+        self.assertNotIn("FP8 GEMM", h_ew)
+        self.assertIn("elementwise", h_ew)
+
     def test_p1_9_multi_stream_overlap_and_critical_path(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -342,6 +357,88 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
             self.assertAlmostEqual(r_ser["multi_stream"]["multi_stream_overlap_ms"], 0.0, delta=0.001)
             self.assertEqual(r_ser["multi_stream"]["high_overlap_classes"], [])
 
+            # Same class (`other`) overlapping itself across 2 streams must NOT double-count overlap!
+            p_self = _write_trace(d / "self_rank0.json", _graph_step(10_000.0, [
+                ("act_and_mul_kernel", 0.0, 500.0, 6),
+                ("dynamic_per_group_scaled_quant_kernel", 0.0, 500.0, 4),
+            ], corr=1))
+            r_self = diagnose.diagnose_traces([p_self])
+            ms_self = r_self["multi_stream"]
+            self.assertAlmostEqual(ms_self["multi_stream_overlap_ms"], 0.5, delta=0.01)
+            self.assertLessEqual(ms_self["per_class_overlap"]["other"]["overlap_ms"], ms_self["multi_stream_overlap_ms"] + 0.001)
+            self.assertAlmostEqual(ms_self["per_class_overlap"]["other"]["overlap_ms"], 0.5, delta=0.01)
+
+    def test_p0_1_and_p1_2_ep_moe_imbalance_not_fused_sync_and_hybrid_piecewise_prefill(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # 1) Synchronized 2-rank trace: coherent AR barrier + imbalanced EP MoE compute (5 ms vs 2 ms).
+            # EP MoE imbalance is real compute, NOT fused-sync skew!
+            ep_paths = [
+                _write_trace(d / "ep_rank0.json", _graph_step(10_000.0, [
+                    ("ck::kernel_moe_gemm_bf16", 0.0, 5000.0, 6),
+                    ("lamportAllReduceWaveSplit", 5000.0, 20.0, 6),
+                ], corr=1)),
+                _write_trace(d / "ep_rank1.json", _graph_step(10_000.0, [
+                    ("ck::kernel_moe_gemm_bf16", 0.0, 2000.0, 6),
+                    ("lamportAllReduceWaveSplit", 2000.0, 3020.0, 6),
+                ], corr=1)),
+            ]
+            rep_ep = diagnose.diagnose_traces(ep_paths)
+            cls_ep = {c["class"]: c for c in rep_ep["classes"]}
+            # Median of (5.0, 2.0) = 3.5 ms (NOT stripped down to 2.0 ms min/overlap as fake fused-sync!)
+            self.assertAlmostEqual(cls_ep["moe"]["deskewed_ms"], 3.5, delta=0.05)
+            self.assertAlmostEqual(rep_ep["step_summary"]["fused_sync_rank_skew_ms"], 0.0, delta=0.01)
+            self.assertAlmostEqual(rep_ep["step_summary"]["wire_comm_ms"], 0.02, delta=0.005)
+
+            # 2) Hybrid eager + piecewise-graph prefill (like DSV4.1 SWA bounded replay) where rank 0 has
+            # 15 ms internal profiler host pauses between eager kernels and rank 1 does not.
+            pf_paths = []
+            for r in range(2):
+                evs: list[dict] = []
+                t = 10_000.0
+                for chunk in range(2):
+                    # Large eager segment (110 kernels) with 15 ms internal host pauses on rank 0
+                    for i in range(110):
+                        evs.append(_ev("Cijk_Alik_Bljk_BBS_MT128x128x64", t, 600.0, tid=6, corr=1000 + chunk * 200 + i))
+                        t += 600.0 + (15_000.0 if (r == 0 and i in (30, 70)) else 5.0)
+                    # Small piecewise replay graph (20 kernels)
+                    g_corr = 5000 + chunk
+                    evs.append({"ph": "X", "cat": "cuda_runtime", "name": "hipGraphLaunch", "ts": t - 10.0, "dur": 10.0,
+                                "pid": 1, "tid": 1, "args": {"correlation": g_corr}})
+                    for _ in range(20):
+                        evs.append(_ev("ck::kernel_moe_gemm_bf16", t, 500.0, tid=6, corr=g_corr))
+                        t += 505.0
+                    t += 200_000.0
+                pf_paths.append(_write_trace(d / f"pf_rank{r}.json", evs))
+
+            dsv = sf.Model("dsv41", "fp8_attention_mono")
+            rep_pf = diagnose.diagnose_traces(pf_paths, model=dsv, device=MI308X, tp=4, ep=4, phase="prefill")
+            self.assertEqual(rep_pf["steps_aligned"], 2)
+            cls_pf = {c["class"]: c for c in rep_pf["classes"]}
+            # Decode-only Cijk_->other rule is skipped in prefill, so dense GEMMs stay in `gemm` (~66 ms)
+            # AND piecewise graph MoE (~10 ms) is preserved rather than dropped!
+            self.assertAlmostEqual(cls_pf["gemm"]["deskewed_ms"], 66.0, delta=0.5)
+            self.assertAlmostEqual(cls_pf["moe"]["deskewed_ms"], 10.0, delta=0.5)
+
+            # 3) Eager prefill arrival step count: 1 step with 20 ms of compute between collectives must count as 1 step!
+            eager_arr_paths = []
+            for r in range(2):
+                evs = []
+                t = 10_000.0
+                for layer in range(5):
+                    evs.append(_ev("ck::kernel_moe_gemm_bf16", t, 20_000.0, tid=6, corr=layer * 2 + 1))
+                    t += 20_000.0
+                    evs.append(_ev("ncclDevKernel_AllReduce", t + (50.0 if r == 1 else 0.0), 500.0 - (50.0 if r == 1 else 0.0),
+                                   tid=6, corr=layer * 2 + 2))
+                    t += 500.0
+                eager_arr_paths.append(_write_trace(d / f"arr_pf_rank{r}.json", evs))
+            arr_pf = arrival.analyze_arrival(eager_arr_paths, unprofiled_ms=80.0)
+            self.assertEqual(arr_pf["mode"], "eager")
+            self.assertEqual(arr_pf["steps_aligned"], 1)
+            self.assertEqual(arr_pf["profiler_amplification"]["steps_in_span"], 1)
+            self.assertGreater(arr_pf["profiler_amplification"]["profile_over_unprofiled"], 1.2)
+            self.assertTrue(arr_pf["profiler_amplification"]["amplified"])
+
 
 class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
     """P0-6, P0-7, P0-8, P0-9, P1-4, P1-5, P1-6, P1-7, P1-8."""
@@ -358,7 +455,7 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
         self.assertEqual(tgt["global_experts"], 384)
         self.assertEqual(tgt["experts"], 96)
 
-        parsed = collect.parse_moe_shape("96,1024,5120,6,fp8,0,4")
+        parsed = collect.parse_moe_shape("96,6,1536,5120,fp8,0,4")
         self.assertEqual(parsed["ep"], 4)
         self.assertEqual(parsed["global_experts"], 384)
 
@@ -368,9 +465,64 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
         tight = kernelbench._moe_weight_slot_count(100 * 1024 * 1024, 256 * 1024**2, 384.0, True)
         self.assertEqual(tight, 1)
 
+        # Small-T cold-MALL chain length scales up so active bytes across chained rotated calls exceed 384 MiB.
+        self.assertGreaterEqual(kernelbench._moe_cold_chain_len(38 * 1024 * 1024, 384.0, 2, True), 11)
+        self.assertEqual(kernelbench._moe_cold_chain_len(38 * 1024 * 1024, 384.0, 2, False), 8)
+
+        # Balanced Zipf ranks under EP4 give local rank [0, 96) ~25% of total probability mass (not 85%!).
+        z_ranks = kernelbench._balanced_zipf_ranks(384, 96, 1.1)
+        self.assertEqual(sorted(z_ranks), list(range(1, 385)))
+        local_mass = sum(r ** (-1.1) for r in z_ranks[:96])
+        total_mass = sum(r ** (-1.1) for r in z_ranks)
+        self.assertAlmostEqual(local_mass / total_mass, 0.25, delta=0.05)
+
         fake_b = mock.MagicMock()
         self.assertEqual(kernelbench._ep_masks(fake_b, {"experts": 96, "ep": 1}, ep_mask=True), (None, None, None))
         self.assertEqual(kernelbench._ep_masks(fake_b, {"experts": 96, "ep": 4}, ep_mask=False), (None, None, None))
+
+        # Pure-Python verification of _shift_local_routed_ids (works even without torch installed).
+        class _Arr(list):
+            def __lt__(self, other):
+                return [x < other for x in self]
+
+            def __add__(self, other):
+                return _Arr([x + other for x in self])
+
+            def __mod__(self, other):
+                return _Arr([x % other for x in self])
+
+        class _FakeTorch:
+            @staticmethod
+            def where(cond, a, b):
+                return _Arr([x if c else y for c, x, y in zip(cond, a, b)])
+
+        fake_b.torch = _FakeTorch()
+        # local_routed=64, fused shared=64, remote=[65..256]
+        sample_ids = _Arr([0, 60, 63, 64, 65, 200])
+        shifted_py = kernelbench._shift_local_routed_ids(fake_b, sample_ids, 7, 64)
+        self.assertEqual(list(shifted_py), [7, 3, 6, 64, 65, 200])
+        self.assertIs(kernelbench._shift_local_routed_ids(fake_b, sample_ids, 0, 64), sample_ids)
+
+        # Test real CPU torch routing if torch is installed: EP4 + Zipf + shared_fused keeps shared experts local!
+        try:
+            import torch
+        except ImportError:
+            torch = None
+        if torch is not None:
+            b_cpu = collect.Bench("cpu")
+            _, ids_z, _, _ = kernelbench.routing(b_cpu, 64, 384, 6, distribution="zipf", zipf_alpha=1.1, local_experts=96)
+            local_frac = float((ids_z < 96).float().mean().item())
+            self.assertGreater(local_frac, 0.15)
+            self.assertLess(local_frac, 0.40)
+
+            _, ids_sf, _, dist_sf = kernelbench.routing(b_cpu, 16, 257, 9, shared_fused=1, local_experts=65)
+            # Fused shared expert sits at slot 64 (inside local [0, 65)), never masked out at slot 256!
+            self.assertTrue(bool((ids_sf[:, -1] == 64).all().item()))
+            self.assertGreaterEqual(dist_sf, 1)
+
+            shifted = kernelbench._shift_local_routed_ids(b_cpu, ids_sf, 7, 64)
+            self.assertTrue(bool((shifted[:, -1] == 64).all().item()))
+            self.assertTrue(bool(((shifted >= 65) == (ids_sf >= 65)).all().item()))
 
     def test_p0_7_throughput_replay_and_calibrated_profile_and_no_inverted_disclaimer(self):
         dsv = sf.Model("dsv41", "fp8_attention_mono")
@@ -429,6 +581,32 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
             f2.write_text(json.dumps(_rocprof_doc(waits)), encoding="utf-8")
             sw = rocprof.summarize_file(f2)
             self.assertGreater(sw["comm_wait_ms"], 45.0)
+
+            # 100x 12 ms RDMA ARs + 6x 20 us barriers AND 50x 1.8 ms + 20x 20 us must BOTH be preserved!
+            disps_12ms = [{"dispatch_info": {"kernel_id": 1}, "start_timestamp": i * 15_000_000, "end_timestamp": i * 15_000_000 + 12_000_000} for i in range(100)]
+            disps_12ms += [{"dispatch_info": {"kernel_id": 1}, "start_timestamp": (100 + i) * 15_000_000, "end_timestamp": (100 + i) * 15_000_000 + 20_000} for i in range(6)]
+            f3 = d / "rdma_12ms.json"
+            f3.write_text(json.dumps(_rocprof_doc(disps_12ms)), encoding="utf-8")
+            s3 = rocprof.summarize_file(f3)
+            self.assertAlmostEqual(s3["comm_wait_ms"], 0.0, delta=0.01)
+            self.assertAlmostEqual(s3["class_ms"]["comm"], 1200.12, delta=0.1)
+
+            disps_mix = [{"dispatch_info": {"kernel_id": 1}, "start_timestamp": i * 3_000_000, "end_timestamp": i * 3_000_000 + 1_800_000} for i in range(50)]
+            disps_mix += [{"dispatch_info": {"kernel_id": 1}, "start_timestamp": (50 + i) * 3_000_000, "end_timestamp": (50 + i) * 3_000_000 + 20_000} for i in range(20)]
+            f4 = d / "mix_1p8ms.json"
+            f4.write_text(json.dumps(_rocprof_doc(disps_mix)), encoding="utf-8")
+            s4 = rocprof.summarize_file(f4)
+            self.assertAlmostEqual(s4["comm_wait_ms"], 0.0, delta=0.01)
+            self.assertAlmostEqual(s4["class_ms"]["comm"], 90.4, delta=0.1)
+
+            # Incomplete rank set (2 of expect_ranks=4) both spinning 25 ms for an untraced rank MUST NOT protect waits!
+            sub_inc = d / "incomplete_wait"
+            sub_inc.mkdir()
+            (sub_inc / "rank0.json").write_text(json.dumps(_rocprof_doc(waits)), encoding="utf-8")
+            (sub_inc / "rank1.json").write_text(json.dumps(_rocprof_doc(waits)), encoding="utf-8")
+            s_inc = rocprof.summarize_dir(sub_inc, expect_ranks=4)
+            self.assertFalse(s_inc["complete"])
+            self.assertGreater(s_inc["ranks"][0]["comm_wait_ms"], 45.0)
 
     def test_p0_9_dsv41_engram_proj_is_tp_split(self):
         dsv = sf.Model("dsv41")
@@ -499,8 +677,15 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
         self.assertIsNotNone(buckets[(1, 6)]["est_ms"])
         self.assertIsNotNone(buckets[(4, 24)]["est_ms"])
         self.assertTrue(rep["multi_prompt_detected"])
-        self.assertIsNone(rep.get("fit"))
+        self.assertNotIn("slope_ms_per_kpos", rep["by_kind"]["prefill"])
+        self.assertEqual(rep["by_kind"]["prefill"].get("slope_withheld_reason"), "multi_prompt_no_continuous_segment")
         self.assertTrue(any("--replay prefill estimate" in w and "diverges" in w for w in rep["warnings"]))
+
+        # Partial/corrupt pure-decode row with gen_tokens < gen_reqs must not crash decode_step.
+        edge_rows = [{"idx": 0, "ctx_reqs": 0, "ctx_tokens": 0, "gen_reqs": 4, "gen_tokens": 2, "ms": 18.0}]
+        steplog.analyse(edge_rows)
+        steplog.estimate(edge_rows, dsv, MI308X, tp=4, ep=4)
+        self.assertGreater(edge_rows[0]["est_ms"], 0.0)
 
     def test_p1_7_window_judge_prefill_contamination_and_queueing(self):
         # Clean decode window with before (0..20) and after (30..50)
@@ -528,6 +713,19 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
 
         res_waived = window.judge(dirty, t0=20.0, t1=30.0, window_s=20.0, allow_mixed=True, max_waiting=2)
         self.assertTrue(res_waived["usable"], res_waived)
+
+        # Mid-window counter reset after a prefill jump must still flag PREFILL_CONTAMINATION.
+        reset_after = [
+            {"t": 0.0, "steps": 0, "running": 4, "waiting": 0, "prompt_tokens": 1000},
+            {"t": 20.0, "steps": 500, "running": 4, "waiting": 0, "prompt_tokens": 1000},
+            {"t": 25.0, "steps": 625, "running": 4, "waiting": 0, "prompt_tokens": 1000},
+            {"t": 30.0, "steps": 750, "running": 4, "waiting": 0, "prompt_tokens": 1000},
+            {"t": 40.0, "steps": 1000, "running": 4, "waiting": 0, "prompt_tokens": 51000},
+            {"t": 50.0, "steps": 1250, "running": 4, "waiting": 0, "prompt_tokens": 0},
+        ]
+        res_reset = window.judge(reset_after, t0=20.0, t1=30.0, window_s=20.0)
+        self.assertFalse(res_reset["usable"])
+        self.assertTrue(any("PREFILL_CONTAMINATION" in p for p in res_reset["problems"]))
 
     def test_p1_8_kernel_cli_help_schema_and_strict_validation(self):
         env = {"PYTHONPATH": str(ROOT)}
