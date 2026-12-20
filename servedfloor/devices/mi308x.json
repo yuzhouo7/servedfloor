@@ -9944,7 +9944,7 @@
   ],
   "sources": {
     "examples/records-mi308x/records.jsonl": "f2c0b774617f93779cf127a20a0680b20bd8b19451d05fcf027c9bac23266cf6",
-    "examples/records-mi308x/extra.jsonl": "e20ab429a055820d9428c94096dc3d0df61acd156a9a73f137d28bd5479f7be7",
+    "examples/records-mi308x/extra.jsonl": "0a0e0b3f4ec5a854a7431a4e99cbb32a7a109476fbcdf9043a89363ba8dadee3",
     "examples/records-mi308x/graph-replay.jsonl": "170622ad3c2a82803ab7fc17216a28eb0caa527a3f20a1a8cc8d456f9ce1915f",
     "examples/records-mi308x/moe-largem.jsonl": "0d47aaee90aa9b3336d0f1e7bfaffd164dba046a2fc348b76c33b0cbd9763312",
     "examples/records-mi308x/moe-dsv-ep4.jsonl": "df4cd05772530399fa41b38b6e01dcb02301a5847c4fe39204998fa801937741",
@@ -10465,6 +10465,41 @@
     ]
   },
   "attn_table": {
+    "attn_dsv41_mono_fp8": [
+      [
+        1,
+        6,
+        128,
+        16,
+        1,
+        512,
+        97.3,
+        584.0,
+        2048.0
+      ],
+      [
+        3,
+        6,
+        128,
+        16,
+        1,
+        512,
+        145.8,
+        584.0,
+        2048.0
+      ],
+      [
+        4,
+        6,
+        128,
+        16,
+        1,
+        512,
+        167.3,
+        584.0,
+        2048.0
+      ]
+    ],
     "attn_aiter_mla_fp8": [
       [
         1,
@@ -11994,5 +12029,7 @@
     "marginal read rate (regression slope of decode step time on the busiest rank's distinct experts read; 208 steps of one MoE model at batch 8, r=0.988); the 16 GiB reduction micro-benchmark reads 3,124 GB/s": 4924.3
   },
   "hbm_read_microbench_gbps": 3124.3,
-  "hbm_read_note": "marginal read rate (regression slope of decode step time on the busiest rank's distinct experts read; 208 steps of one MoE model at batch 8, r=0.988); the 16 GiB reduction micro-benchmark reads 3,124 GB/s"
+  "hbm_read_note": "marginal read rate (regression slope of decode step time on the busiest rank's distinct experts read; 208 steps of one MoE model at batch 8, r=0.988); the 16 GiB reduction micro-benchmark reads 3,124 GB/s",
+  "hbm_read_mfma_gbps": 4924.3,
+  "hbm_read_stream_gbps": 3124.3
 }

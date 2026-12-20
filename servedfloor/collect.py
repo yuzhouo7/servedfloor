@@ -34,7 +34,7 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_M = [1, 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+DEFAULT_M = [1, 2, 4, 6, 8, 12, 16, 18, 24, 30, 32, 36, 42, 48, 64, 96, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 QUICK_M = [1, 8, 64, 512, 4096]
 DEFAULT_NK = [(4096, 4096), (8192, 8192), (2048, 8192), (8192, 2048), (6144, 6144), (1536, 4096)]
 PEAK_SHAPE = (8192, 8192)
@@ -116,8 +116,8 @@ def plan(families: list[str], quick: bool, models: list[tuple[str, int]], extra_
             uniq.append(j)
     return uniq
 
-MOE_TOKENS = [1, 6, 24, 48, 96, 192]
-BMM_M = [1, 2, 6, 12, 24, 48, 96]
+MOE_TOKENS = [1, 6, 12, 18, 24, 30, 36, 42, 48, 96, 192]
+BMM_M = [1, 2, 6, 12, 18, 24, 30, 36, 42, 48, 96]
 ATTN_BATCH = [1, 4, 8, 16]
 ATTN_CTX = [1024, 8192, 32768, 131072]
 ATTN_ROWS = [1, 6]
@@ -152,6 +152,9 @@ def moe_shapes(model: str, tp: int, ep: int = 1) -> list[dict]:
                 "experts": local_e, "top_k": top_k, "n": n, "k": dims[1], "fmt": fmt,
                 "label": f"{m.spec['name']}:{sec}-experts",
             }
+            if ep > 1:
+                entry["ep"] = ep
+                entry["global_experts"] = int(e["num_experts"]) + n_shared
             if n_shared:
                 entry["shared_fused"] = n_shared
             out.setdefault((local_e, top_k, n, dims[1]), entry)
@@ -204,14 +207,18 @@ def attn_shapes(model: str, tp: int) -> list[dict]:
 
 
 def parse_moe_shape(text: str) -> dict:
-    """`E,top_k,N,K[,fmt[,shared_fused]]`: E experts, top_k, per-expert intermediate width N, hidden size K."""
+    """`E,top_k,N,K[,fmt[,shared_fused[,ep]]]`: E local experts, top_k, per-expert intermediate width N, hidden size K."""
     p = text.split(",")
-    if len(p) not in (4, 5, 6):
-        raise SystemExit(f"--moe-shape {text!r}: expected E,top_k,N,K[,fp8|bf16[,shared_fused]]")
+    if len(p) not in (4, 5, 6, 7):
+        raise SystemExit(f"--moe-shape {text!r}: expected E,top_k,N,K[,fp8|bf16[,shared_fused[,ep]]]")
     e, t, n, k = (int(v) for v in p[:4])
     d = {"experts": e, "top_k": t, "n": n, "k": k, "fmt": p[4] if len(p) >= 5 else "bf16", "label": "--moe-shape"}
-    if len(p) == 6 and int(p[5]) > 0:
+    if len(p) >= 6 and int(p[5]) > 0:
         d["shared_fused"] = int(p[5])
+    if len(p) == 7 and int(p[6]) > 1:
+        ep = int(p[6])
+        d["ep"] = ep
+        d["global_experts"] = e * ep
     return d
 
 
@@ -849,6 +856,14 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--bmm-shape", action="append", default=[], metavar="B,N,K[,bf16|fp8]",
                     help="extra batched-GEMM shape: batch heads B, output width N, inner K")
     ap.add_argument("--moe-tokens", type=int, nargs="*", default=MOE_TOKENS, help="tokens per MoE layer call")
+    ap.add_argument("--moe-routing", choices=("uniform", "powerlaw", "zipf"), default="uniform",
+                    help="expert routing distribution for MoE micro-benchmarks (default: uniform)")
+    ap.add_argument("--moe-zipf-alpha", type=float, default=1.1,
+                    help="Zipf/power-law exponent for --moe-routing powerlaw|zipf (default: 1.1)")
+    ap.add_argument("--moe-cold-mall-mib", type=float, default=384.0,
+                    help="minimum rotated MoE weight footprint in MiB on GPU to flush >256 MiB MALL/L2 (default: 384; 0 disables)")
+    ap.add_argument("--moe-ep-mask", action=argparse.BooleanOptionalAction, default=True,
+                    help="for EP > 1 shapes, route over global experts and pass local expert_mask/expert_map (default: on)")
     ap.add_argument("--moe-quant-type", choices=("per_1x128", "per_128x128", "per_token"), default="per_1x128",
                     help="AITER fused_moe QuantType for FP8 MoE benchmarks (default: per_1x128)")
     ap.add_argument("--moe-swiglu-limit", type=float, metavar="X",
@@ -944,7 +959,9 @@ def _main(argv: list[str] | None) -> int:
             recs = kernelbench.run_moe(b, shapes, a.moe_tokens, a.bench_time_cap, a.bench_impl,
                                        emit=lambda r: _write(rec_p, [r]),
                                        graph_replay=a.graph_replay, quant_type=a.moe_quant_type,
-                                       swiglu_limit=a.moe_swiglu_limit)
+                                       swiglu_limit=a.moe_swiglu_limit,
+                                       routing_dist=a.moe_routing, zipf_alpha=a.moe_zipf_alpha,
+                                       cold_mall_mib=a.moe_cold_mall_mib, ep_mask=a.moe_ep_mask)
         except Exception as e:  # a section's failure must not cost the sections after it
             recs = [kernelbench._skipped("moe", "section", f"{e!r}")]
             _write(rec_p, recs)

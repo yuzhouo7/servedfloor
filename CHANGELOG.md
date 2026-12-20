@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.10.0] - 2026-12-20
+
+Full MI308X toolchain audit release covering multi-rank trace de-skewing, target/draft collective accounting, profiler-amplification & diff-attribution safety gates, multi-stream overlap analysis, op-aware MFMA vs. streaming HBM bandwidth separation, DSV4.1 monokernel/engram model fixes, GLM-5.3 `rocm_c2_sharded`/`rocm_fq2`/`rocm_fq3` serving profiles, and hardened `steps`/`window`/`rocprof`/`kernel`/`throughput`/`collect` workflows.
+
+### Added
+
+- **Multi-stream overlap & critical-path analysis (`diagnose`)**: reports `multi_stream_overlap_ms`, `deskewed_critical_path_ms` (wall-clock stream interval union), per-stream busy/overlap shares, and `high_overlap_classes` warnings when concurrent auxiliary streams overlap ≥25% with the main stream.
+- **Profiler amplification & memops/prefill controls (`diagnose`, `diff`, `arrival`)**:
+  - `diagnose --unprofiled-ms` flags `profiler_amplified` (`>1.5×`) and withholds distorted wire AR; `diff` withholds untrusted A/B waterfalls (`withheld=true`) on `profiler_dominated`, `profiler_amplified`, `skew_dominated`, or component-sum mismatch `>1%`.
+  - `diagnose --include-memops` (`gpu_memcpy`/`gpu_memset`) and `--phase prefill` modes.
+  - `diagnose` / `decode` fractional `--rows` (≥1.0) and `diagnose --tokens T` for adaptive speculative verification.
+  - `arrival` per-step `--unprofiled-ms` normalization (`steps_in_span`) and explicit `skew_split` (`host_submit_skew` vs. `device_arrival_skew` + `host_skew_absorbed`).
+- **Op-aware HBM read rates (`hbm_read_mfma_gbps` vs. `hbm_read_stream_gbps`)**: `mi308x` splits trace-fitted MFMA/MoE read rate (`4924.3 GB/s`) from streaming micro-benchmark rate (`3124.3 GB/s`); non-MFMA streaming ops (activations, sampling, analytical KV/top-k, pure-memory `kernel_tag`) use `hbm_read_stream_gbps` while preserving whole-step `roofline_ms` backward compatibility (`t_mem_op_aware_ms` exposed alongside).
+- **DSV4.1 MI308X monokernel table & model rules**: added 3 trace-measured `attn_dsv41_mono_fp8` decode rows (`s6/s18/s24`, LOO selfcheck median `1.6%`) to `examples/records-mi308x/extra.jsonl` and `devices/mi308x.json`, `[scenarios.fp8_attention_mono.fold] decode_only = true` (prefill `gemm_measured_share` `0.21 -> 0.74`), and model-bundled `[[diagnose_rules]]` aligned 1:1 with `[gemm_class]` (auto-loaded by `diagnose --model`, overridden by user `--rules`).
+- **GLM-5.3 serving profiles (`models/glm53.toml`)**: added `rocm_c2_sharded` (`q_heads_split = true` on `indexer-scan` & `mtp-indexer-scan`, cutting 256K C8 attention `32.14 -> 5.91 ms`), `rocm_fq2` (2-graph fused MTP + C2-sharded indexer), and `rocm_fq3` (full-M unlock + Router Split-K + 60 KiB LDS single-pass Top-K).
+- **`servedfloor-collect` / `kernelbench` MoE realism**: added MTP5 multiples-of-6 (`6, 12, 18, 24, 30, 36, 42`) to `DEFAULT_M`, `MOE_TOKENS`, `BMM_M`; cold-MALL weight-slot rotation (`--moe-cold-mall-mib`, default `384 MiB`), Zipf/power-law routing (`--moe-routing`, `--moe-zipf-alpha`), and EP `local_expert_mask` (`--moe-ep-mask/--no-moe-ep-mask`, `ep` & `global_experts` metadata).
+- **`throughput --replay` & `--indexer-tables`**, **`steplog` decode bucketing (`--ctx`) / multi-prompt detection / `--replay` divergence warnings**, **`window judge` `PREFILL_CONTAMINATION` (`--allow-mixed`) & `QUEUEING_DETECTED` (`--max-waiting`)**, and **`kernel --help` JSONL schema docs + fail-fast schema validation**.
+
+### Fixed
+
+- **Rotating slow-rank collective & fused-sync de-skewing (`diagnose`)**: replaced per-step rank-sum `min` with epoch-aligned (`baseTimeNanoseconds`) per-call monotonic overlap (`min(end) - max(start)`) and 1-call boundary alignment across ranks; strictly separated target vs. draft collectives so `wire_comm_ms == target comm`, `draft_wire_comm_ms` is reported separately, and `sum(cls_meas) == deskewed_kernel_ms`.
+- **Untruncated kernel hints (`diagnose._hint_for_kernel`)**: matches full kernel names beyond 50 chars for `b_?preshuffle`, BF16 `wvSplitK`/`_fused_wu[kv]_`/`Cijk_` (even under `other`), and single-underscore `topk_?per_?row`.
+- **Stratified collective wait stripping (`rocprof`)**: replaced fixed `WAIT_FLOOR_MS = 1.0` cutoff with `(kernel, payload_bucket)` stratification, bimodal scale-free wait detection, and cross-rank concurrent overlap protection so legitimate >1 ms collectives are preserved.
+- **`dsv41.toml` `engram_proj` sharding**: moved `engram_proj` (`ColumnParallelLinear [25600, 6144]`) from `replicated` to `tp_split` (fixes 4× per-rank weight read overcount at TP4).
+- **Throughput backtest & validation improvement**: bundled MI308X 40-cell throughput backtest median `|error|` improved `2.9% -> 2.8%` (`p90 9.7% -> 9.4%`, `max 14.2% -> 14.1%`, signed median `+2.7% -> +2.6%`); `dsv41-hot50k-b8-fp8attn` `meas/model` improved `1.82× -> 1.27×`; removed hardcoded `0.68-0.93x` disclaimer from uncalibrated `throughput` output in favour of explicit `calibrated_profile`.
+
 ## [0.9.0] - 2026-12-19
 
 Real GPU measurements on both bundled devices (NVIDIA A30 and AMD MI308X), multi-rank collective arrival analysis, and trace-diagnosis fixes from serving runs. Estimates move intentionally on Qwen3 (both devices) and slightly on GLM-5.3 decode (per-row sparse MLA flattening); the frozen 2026-12-09 pre-registration files (`examples/prereg/*/predictions.json`, `score.json`, raw logs) remain untouched and are re-verified as historical records, with post-hoc 0.9.0 replay reported alongside.

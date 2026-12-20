@@ -226,7 +226,8 @@ class TestArrivalSubcommand(unittest.TestCase):
                 lag = 200.0 if rid == 0 else 0.0
                 doc = _make_rank_trace(rid, graph_lags_us=[lag, lag, lag], pre_ar_us=50.0, ar_wire_us=25.0)
                 (root / f"rank{rid}.pt.trace.json").write_text(json.dumps(doc), encoding="utf-8")
-            rep = arrival.analyze_arrival([root], unprofiled_ms=1.0)
+            # 3 graphs with ~2.52 ms total span -> ~0.84 ms/step; comparing against unprofiled 0.5 ms flags amplification.
+            rep = arrival.analyze_arrival([root], unprofiled_ms=0.5)
             self.assertEqual(rep["mode"], "graph")
             self.assertEqual(rep["graphs_aligned"], 3)
             self.assertEqual(rep["collectives_aligned"], 3)

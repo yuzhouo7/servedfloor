@@ -32,6 +32,7 @@ SCHEMA = "servedfloor-window/v1"
 VLLM_METRICS = {
     "steps": "vllm:iteration_tokens_total_count",
     "gen_tokens": "vllm:generation_tokens_total",
+    "prompt_tokens": "vllm:prompt_tokens_total",
     "running": "vllm:num_requests_running",
     "waiting": "vllm:num_requests_waiting",
 }
@@ -102,24 +103,36 @@ def _period(samples: list[dict]) -> float:
     return gaps[len(gaps) // 2] if gaps else 0.0
 
 
+def _delta(samples: list[dict], t0: float, t1: float, key: str) -> float | None:
+    inside = [s for s in samples if t0 <= s["t"] <= t1 and s.get(key) is not None]
+    if len(inside) < 2:
+        return None
+    return float(inside[-1][key] - inside[0][key])
+
+
 def window(samples: list[dict], t0: float, t1: float) -> dict:
     steps, toks = _rate(samples, t0, t1, "steps"), _rate(samples, t0, t1, "gen_tokens")
     running = [s["running"] for s in samples if t0 <= s["t"] <= t1 and s.get("running") is not None]
+    waiting = [s["waiting"] for s in samples if t0 <= s["t"] <= t1 and s.get("waiting") is not None]
+    prompt_delta = _delta(samples, t0, t1, "prompt_tokens")
     return {"t0": t0, "t1": t1, "covered_s": _covered_s(samples, t0, t1), "steps_per_s": steps, "gen_tok_per_s": toks,
             "tok_per_step": toks / steps if steps and toks is not None else None,
+            "prompt_tokens_delta": prompt_delta,
             "running_min": min(running) if running else None,
-            "running_mean": sum(running) / len(running) if running else None}
+            "running_mean": sum(running) / len(running) if running else None,
+            "waiting_max": max(waiting) if waiting else None}
 
 
 def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max_slowdown: float = 0.05,
-          min_running: float = 1.0, *, guard_t0: float | None = None, guard_t1: float | None = None) -> dict:
+          min_running: float = 1.0, *, guard_t0: float | None = None, guard_t1: float | None = None,
+          allow_mixed: bool = False, max_waiting: float = 0.0) -> dict:
     """Verdict on the profiled window t0..t1 against the unprofiled windows before and after it."""
     before_end = t0 if guard_t0 is None else guard_t0
     after_start = t1 if guard_t1 is None else guard_t1
     if not before_end <= t0 < t1 <= after_start:
         raise core.ServedfloorError("window bounds must satisfy guard-t0 <= t0 < t1 <= guard-t1")
-    if not (window_s > 0) or not (0 <= max_slowdown <= 1) or not (min_running >= 0):
-        raise core.ServedfloorError("--window-s must be positive, --max-slowdown between 0 and 1, and --min-running >= 0")
+    if not (window_s > 0) or not (0 <= max_slowdown <= 1) or not (min_running >= 0) or not (core._is_finite(max_waiting) and max_waiting >= 0):
+        raise core.ServedfloorError("--window-s must be positive, --max-slowdown between 0 and 1, --min-running >= 0, and --max-waiting >= 0")
     wins = {"before": window(samples, before_end - window_s, before_end),
             "during": window(samples, t0, t1),
             "after": window(samples, after_start, after_start + window_s)}
@@ -153,20 +166,33 @@ def judge(samples: list[dict], t0: float, t1: float, window_s: float = 20.0, max
             problems.append("LOAD_NOT_STEADY (no running-requests metric; pass --min-running 0 for an engine without one)")
         elif any(w["running_min"] is None or w["running_min"] < min_running for w in wins.values()):
             problems.append("LOAD_NOT_STEADY (a window had fewer running requests than --min-running)")
+    if not allow_mixed:
+        pf_bad = [f"{k}=+{w['prompt_tokens_delta']:.0f}" for k, w in wins.items()
+                  if w["prompt_tokens_delta"] is not None and w["prompt_tokens_delta"] > 0]
+        if pf_bad:
+            problems.append(f"PREFILL_CONTAMINATION (prompt_tokens increased in {', '.join(pf_bad)}; "
+                            "pass --allow-mixed for mixed prefill+decode windows)")
+    wait_bad = [f"{k}={w['waiting_max']:.0f}" for k, w in wins.items()
+                if w["waiting_max"] is not None and w["waiting_max"] > max_waiting]
+    if wait_bad:
+        problems.append(f"QUEUEING_DETECTED (waiting requests exceeded {max_waiting:g} in {', '.join(wait_bad)})")
     return {"schema": SCHEMA, "windows": wins,
             "steps_ratio_during_over_neighbours": ratio, "steps_ratio_during_over_each": side_ratios,
             "steps_ratio_slower_over_faster_neighbour": neighbour_ratio,
             "unprofiled_step_ms": unprofiled_step_ms,
-            "usable": not problems, "problems": problems, "max_slowdown": max_slowdown}
+            "usable": not problems, "problems": problems, "max_slowdown": max_slowdown,
+            "allow_mixed": allow_mixed, "max_waiting": max_waiting}
 
 
 def print_verdict(verdict: dict) -> None:
     def f(v, spec):
         return "n/a" if v is None else format(v, spec)
 
-    print(f"  {'window':<8} {'steps/s':>9} {'tok/step':>9} {'running min':>12}")
+    print(f"  {'window':<8} {'steps/s':>9} {'tok/step':>9} {'running min':>12} {'waiting max':>12} {'prompt +tok':>12}")
     for name, w in verdict["windows"].items():
-        print(f"  {name:<8} {f(w['steps_per_s'], '9.2f'):>9} {f(w['tok_per_step'], '9.2f'):>9} {f(w['running_min'], '12.0f'):>12}")
+        print(f"  {name:<8} {f(w['steps_per_s'], '9.2f'):>9} {f(w['tok_per_step'], '9.2f'):>9} "
+              f"{f(w['running_min'], '12.0f'):>12} {f(w.get('waiting_max'), '12.0f'):>12} "
+              f"{f(w.get('prompt_tokens_delta'), '12.0f'):>12}")
     each = verdict["steps_ratio_during_over_each"]
     print(f"  steps/s during ÷ before {f(each['before'], '.3f')}, ÷ after {f(each['after'], '.3f')}; "
           f"slower ÷ faster neighbour {f(verdict['steps_ratio_slower_over_faster_neighbour'], '.3f')}")
@@ -185,7 +211,9 @@ def run(a) -> int:
         print(f"{n} successful samples appended to {a.out}")
         return 0 if n else 1
     verdict = judge(load_samples(a.samples), a.t0, a.t1, a.window_s, a.max_slowdown, a.min_running,
-                    guard_t0=a.guard_t0, guard_t1=a.guard_t1)
+                    guard_t0=a.guard_t0, guard_t1=a.guard_t1,
+                    allow_mixed=bool(getattr(a, "allow_mixed", False)),
+                    max_waiting=float(getattr(a, "max_waiting", 0.0)))
     print_verdict(verdict)
     if a.json:
         core._write_text(a.json, json.dumps(verdict, indent=2) + "\n", "JSON output")

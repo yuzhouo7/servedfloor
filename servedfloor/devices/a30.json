@@ -3007,5 +3007,7 @@
       ]
     ]
   },
-  "kernel_min_note": "256 one-element adds in one graph, replay time per kernel; eager launch 10.43 us"
+  "kernel_min_note": "256 one-element adds in one graph, replay time per kernel; eager launch 10.43 us",
+  "hbm_read_mfma_gbps": 874.7,
+  "hbm_read_stream_gbps": 874.7
 }

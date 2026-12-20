@@ -102,10 +102,92 @@ attn_repl = "blockscale_bpreshuffle"
 extends = "fp8_attention"
 
 [scenarios.fp8_attention_mono.fold]
+decode_only = true
 target = ['\.attn\.(wq_a|wkv|wq_b|wo_a|wo_b)\.weight$']
 
 [scenarios.fp8_attention_mono.parallel]
 target_allreduce_per_layer = 1
+
+# Measured MI308X DSV4.1 monokernel (dsv41_mono_k1 + dsv41_mono_k2) decode attention curve on the 40 target
+# layers (draft layers run BF16 sparse-decode analytically). Prefill runs unfused GEMMs (`decode_only = true`).
+[[scenarios.fp8_attention_mono.kv_groups]]
+name = "swa-128"
+attn_family = "attn_dsv41_mono_fp8"
+attn_kind = "mla"
+attn_head_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2048
+attn_format = "bf16"
+layers = 40
+replay_layers = 20
+bytes_per_token = 584
+span = 128
+per = "request"
+
+[[scenarios.fp8_attention_mono.kv_groups]]
+name = "draft-swa-128"
+section = "draft"
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2048
+attn_format = "bf16"
+layers = 3
+bytes_per_token = 584
+span = 128
+per = "request"
+
+[[scenarios.fp8_attention_mono.kv_groups]]
+name = "sparse-top512"
+prefill_gather = [{family = "dequantize_and_gather_k_cache", layers = 20},
+                  {family = "dequantize_and_gather_k_cache", layers = 18, ctx_div = 2}]
+kernels = 0
+q_heads = 64
+flops_per_head_token = 2048
+attn_format = "bf16"
+layers = 38
+replay_layers = 20
+bytes_per_token = 584
+span = 512
+per = "request"
+
+[[scenarios.fp8_attention_mono.kv_groups]]
+name = "index-half"
+prefill_family = "flydsl_fp8_mqa_logits"
+prefill_topk_family = "top_k_per_row_prefill"
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64, ctx_div = 2}]
+topk = 512
+prefill_head_dim = 128
+logits_bytes = 4
+logits_budget_mb = 512
+kernels = 5.625
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+layers = 3
+bytes_per_token = 132
+ctx_div = 2
+per = "request"
+
+[[scenarios.fp8_attention_mono.kv_groups]]
+name = "index-full"
+prefill_family = "flydsl_fp8_mqa_logits"
+prefill_topk_family = "top_k_per_row_prefill"
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]
+topk = 512
+prefill_head_dim = 128
+logits_bytes = 4
+logits_budget_mb = 512
+kernels = 5.625
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+layers = 5
+replay_layers = 5
+bytes_per_token = 132
+per = "request"
 
 [scenarios.bf16_attention.served]
 attn_split = "bf16"
@@ -156,6 +238,29 @@ shared = "other"
 router = "other"
 lm_head = "other"
 
+# Model-aligned trace kernel classification rules (auto-loaded by `servedfloor diagnose --model dsv41`;
+# user `--rules` still takes precedence). Keeps trace buckets aligned 1:1 with `[gemm_class]` above so
+# shared-expert / router / lm_head / markov GEMMs land in `other` instead of an orphaned `gemm` bucket.
+[[diagnose_rules]]
+class = "comm"
+pattern = 'lamportAllReduce|allgather_lastdim|cross_device_reduce|allreduce_fusion|xgmi_ipc_allgather'
+
+[[diagnose_rules]]
+class = "attention"
+pattern = 'dsv41_mono_k[12]_|sparse_attn_decode_gfx950|paged_attn_bf16|mega_attn|topk942::topK512|topK512CompactRegs|topK512DecodeChunks|fp8_paged_mqa_logits'
+
+[[diagnose_rules]]
+class = "moe"
+pattern = 'topkGatingSoftplusSqrt|opus_moe_sorting|kernel_moe_gemm|dsv41_front_kernel|_dsv41_router_reduce_top\d+'
+
+[[diagnose_rules]]
+class = "other"
+pattern = 'Cijk_|wvSplitK|kernel_gemm_xdl_cshuffle|fp8gemm_|_dsv41_router_gemm_splitk|_se_gu_splitk|_se_swiglu_reduce|_se_down_fused_add|_markov_vec_step_kernel|_markov_mfma_step_kernel|_markov_last_kernel'
+
+[[diagnose_rules]]
+class = "other"
+pattern = 'mhc_seam|gptj_rope_tail|act_and_mul|dynamic_per_group_scaled_quant|gumbel_sample|gumbel_combine'
+
 [fuse]
 '\.attn\.compressor\.(wkv|wgate)\.weight$' = "fused_compressor"
 '\.shared_experts\.w[13]\.weight$' = "shared_gate_up"
@@ -195,8 +300,8 @@ moe_per_layer = 5
 moe_family = "moe_aiter_fp8"
 
 [parallel]
-tp_split = ["attn_split", "shared", "lm_head"]
-replicated = ["attn_repl", "indexer", "compressor", "router", "draft_proj", "markov_w2", "mhc", "engram_proj", "small"]
+tp_split = ["attn_split", "shared", "lm_head", "engram_proj"]
+replicated = ["attn_repl", "indexer", "compressor", "router", "draft_proj", "markov_w2", "mhc", "small"]
 lookup = ["embedding", "markov_w1"]
 unread = ["engram_table", "vision"]
 allreduce_per_layer = 2

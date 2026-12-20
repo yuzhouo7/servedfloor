@@ -213,8 +213,10 @@ class DiagnoseUnitTests(unittest.TestCase):
             self.assertEqual(rep["prefill_chunks_dropped"], 1)
 
             ss = rep["step_summary"]
-            # Wire AR is 2*15 us + 20 us = 0.05 ms, not the 1000 ms the waiting ranks show
-            self.assertAlmostEqual(ss["wire_comm_ms"], 0.05, places=2)
+            # Wire AR is target comm only (2*15 us = 0.03 ms); draft AR (20 us = 0.02 ms) is reported separately
+            # in draft_wire_comm_ms and booked in the draft class bucket without double counting.
+            self.assertAlmostEqual(ss["wire_comm_ms"], 0.03, places=2)
+            self.assertAlmostEqual(ss["draft_wire_comm_ms"], 0.02, places=2)
             self.assertGreater(ss["comm_rank_skew_ms"], 900.0)
             # Fused-sync attention-kernel skew (~39.5 ms) stripped out
             self.assertGreater(ss["fused_sync_rank_skew_ms"], 35.0)

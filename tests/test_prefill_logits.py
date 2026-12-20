@@ -73,7 +73,7 @@ class LogitsTraffic(unittest.TestCase):
         g0 = next(x for x in r0["kv_groups"] if x["group"] == "indexer-scan")
         g1 = next(x for x in r1["kv_groups"] if x["group"] == "indexer-scan")
         spec = _indexer(base)
-        n_l, bw = int(spec["layers"]), DEVICE["hbm_read_gbps"] * 1e3  # bytes per us
+        n_l, bw = int(spec["layers"]), core._read_gbps_for_op(DEVICE, "stream") * 1e3  # streaming bytes per us
         peak = DEVICE["gemm_peak_tflops"][core.COMPUTE_FAMILY[spec["attn_format"]]]["tflops"] * 1e6
 
         def us(g, topk):

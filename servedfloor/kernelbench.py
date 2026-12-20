@@ -32,52 +32,93 @@ def _free_bytes(b) -> float:
     return 4e9 if not b.cuda else 16e9
 
 
-def _time_fn(b, fn, graph_replay: bool = False, chain: int = 8) -> float:
-    """Seconds per call: eager via `b.time(fn)`, or captured as `chain` chained calls in one CUDA/HIP graph."""
+def _time_fn(b, fn, graph_replay: bool = False, chain: int = 8, fns: list | None = None) -> float:
+    """Seconds per call: eager via `b.time(fn)`, or captured as `chain` chained calls in one CUDA/HIP graph.
+
+    When `fns` has multiple callables (e.g. rotated cold-MALL weight slots), consecutive calls rotate across them.
+    """
+    call_list = fns if (fns and len(fns) > 1) else None
     if not (graph_replay and b.cuda):
-        sec, _ = b.time(fn)
+        if call_list is None:
+            sec, _ = b.time(fn)
+            return sec
+        idx = [0]
+
+        def rotated():
+            f = call_list[idx[0] % len(call_list)]
+            idx[0] += 1
+            return f()
+
+        sec, _ = b.time(rotated)
         return sec
     torch = b.torch
     s = torch.cuda.Stream()
     s.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(s):
-        for _ in range(3):
-            fn()
+        if call_list is not None:
+            for f in call_list:
+                f()
+        else:
+            for _ in range(3):
+                fn()
     torch.cuda.current_stream().wait_stream(s)
     g = torch.cuda.CUDAGraph()
     with torch.cuda.graph(g, stream=s):
-        for _ in range(chain):
-            fn()
+        for j in range(chain):
+            (call_list[j % len(call_list)] if call_list is not None else fn)()
     torch.cuda.current_stream().wait_stream(s)
     sec, _ = b.time(g.replay)
     return sec / chain
 
 
 # ------------------------------------------------------------------------------------------------ routed experts
-def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fused: int = 0):
-    """Uniform random top-k routing: (router logits [T, E], ids [T, k], weights [T, k], distinct experts touched).
+def routing(b, tokens: int, experts: int, top_k: int, seed: int = 0, shared_fused: int = 0,
+            distribution: str = "uniform", zipf_alpha: float = 1.1, local_experts: int | None = None):
+    """Top-k routing: (router logits [T, E], ids [T, k], weights [T, k], distinct local experts touched).
 
+    `distribution`: `"uniform"` (default) or `"powerlaw"` / `"zipf"` (hot-expert Zipfian sampling via Gumbel-top-k
+    with exponent `zipf_alpha`, matching skewed real-world MTP/DSpark expert popularity).
     When `shared_fused > 0` (e.g. GLM-5.3 with AITER fused shared experts: E=257, top_k=9, shared_fused=1), routes
-    `top_k - shared_fused` routed experts uniformly from `0 .. experts - shared_fused - 1` and deterministically
-    appends the `shared_fused` shared expert IDs (`experts - shared_fused .. experts - 1`) with weight 1.0.
+    `top_k - shared_fused` routed experts from `0 .. experts - shared_fused - 1` and deterministically appends the
+    `shared_fused` shared expert IDs (`experts - shared_fused .. experts - 1`) with weight 1.0.
+    When `local_experts` is given (< `experts`, EP > 1), routes over all `experts` (`global_experts`) and counts
+    distinct experts landing in `[0, local_experts)`.
     """
+    if distribution not in ("uniform", "powerlaw", "zipf"):
+        raise ValueError(f"unsupported routing distribution {distribution!r} (expected 'uniform', 'powerlaw', or 'zipf')")
     torch = b.torch
     g = torch.Generator(device="cpu").manual_seed(seed + tokens)
+
+    def _draw_logits(n_exp: int):
+        u = torch.rand(tokens, n_exp, generator=g).clamp_(min=1e-7, max=1.0 - 1e-7)
+        if distribution in ("powerlaw", "zipf"):
+            ranks = torch.arange(1, n_exp + 1, dtype=torch.float32)
+            log_p = -float(zipf_alpha) * torch.log(ranks)
+            # Gumbel-top-k samples top-k without replacement proportional to p_i = i^(-alpha).
+            gumbel = -torch.log(-torch.log(u))
+            return (log_p.unsqueeze(0) + gumbel).to(b.dev)
+        return u.to(b.dev)
+
     if shared_fused > 0 and shared_fused < experts and shared_fused < top_k:
         r_e = experts - shared_fused
         r_k = top_k - shared_fused
-        logits = torch.rand(tokens, r_e, generator=g).to(b.dev)
+        logits = _draw_logits(r_e)
         rw, rids = torch.topk(logits, r_k, dim=-1)
         rw = torch.softmax(rw, dim=-1).to(torch.float32)
         sids = torch.arange(r_e, experts, device=b.dev, dtype=rids.dtype).unsqueeze(0).expand(tokens, -1)
         sw = torch.ones((tokens, shared_fused), device=b.dev, dtype=torch.float32)
         ids = torch.cat([rids, sids], dim=-1).contiguous()
         w = torch.cat([rw, sw], dim=-1).contiguous()
-        return logits, ids, w, int(ids.unique().numel())
-    logits = torch.rand(tokens, experts, generator=g).to(b.dev)
-    w, ids = torch.topk(logits, top_k, dim=-1)
-    w = torch.softmax(w, dim=-1).to(torch.float32)
-    return logits, ids, w, int(ids.unique().numel())
+    else:
+        logits = _draw_logits(experts)
+        w, ids = torch.topk(logits, top_k, dim=-1)
+        w = torch.softmax(w, dim=-1).to(torch.float32)
+    if local_experts is not None and 0 < local_experts < experts:
+        local_ids = ids[ids < local_experts]
+        distinct = int(local_ids.unique().numel()) if local_ids.numel() else 0
+    else:
+        distinct = int(ids.unique().numel())
+    return logits, ids, w, distinct
 
 
 def _randn_into(b, shape, dtype, chunk_bytes=256 << 20):
@@ -116,16 +157,40 @@ def _aiter_shuffle(w1, w2):
     return shuffle_weight(w1, layout=(16, 16)), shuffle_weight(w2, layout=(16, 16))
 
 
+def _ep_masks(b, shape: dict, ep_mask: bool = True):
+    """Build (aiter_expert_mask, vllm_expert_map, global_experts) for EP > 1 shapes, or (None, None, None)."""
+    ep = int(shape.get("ep", 1))
+    local_e = int(shape["experts"])
+    global_e = int(shape.get("global_experts", local_e))
+    if not ep_mask or ep <= 1 or global_e <= local_e:
+        return None, None, None
+    torch = b.torch
+    mask = torch.zeros(global_e, device=b.dev, dtype=torch.int32)
+    mask[:local_e] = 1
+    emap = torch.full((global_e,), -1, device=b.dev, dtype=torch.int32)
+    emap[:local_e] = torch.arange(local_e, device=b.dev, dtype=torch.int32)
+    return mask, emap, global_e
+
+
 def _torch_moe(b, shape, x, ids, w, w1, w2):
     """Reference: sort token-expert pairs by expert, loop over the experts that have tokens (two GEMMs and SiLU-and-mul
-    each), scatter-add weighted rows back.  Weights bf16."""
+    each), scatter-add weighted rows back.  Weights bf16. Ignores remote EP expert IDs >= shape['experts']."""
     torch, F = b.torch, b.torch.nn.functional
     t, k_top = ids.shape
+    local_e = shape["experts"]
     flat = ids.reshape(-1)
+    flat_w = w.reshape(-1).to(x.dtype)
+    tok_all = torch.arange(t, device=ids.device).repeat_interleave(k_top)
+    keep = flat < local_e
+    flat = flat[keep]
+    flat_w = flat_w[keep]
+    tok_all = tok_all[keep]
+    if flat.numel() == 0:
+        return lambda: torch.zeros_like(x)
     order = torch.argsort(flat)
-    tok = (order // k_top)
-    counts = torch.bincount(flat, minlength=shape["experts"]).tolist()
-    wsort = w.reshape(-1)[order].to(x.dtype)
+    tok = tok_all[order]
+    counts = torch.bincount(flat, minlength=local_e).tolist()
+    wsort = flat_w[order]
     n = shape["n"]
 
     def fn():
@@ -143,7 +208,7 @@ def _torch_moe(b, shape, x, ids, w, w1, w2):
 
 
 def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False, quant_type: str = "per_1x128",
-               swiglu_limit: float | None = None):
+               swiglu_limit: float | None = None, expert_mask=None):
     import aiter  # noqa: F401
     from aiter.fused_moe import fused_moe
     kw = {}
@@ -162,13 +227,17 @@ def _aiter_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, shuffled=False,
         if "swiglu_limit" not in params:
             raise RuntimeError("aiter.fused_moe lacks parameter swiglu_limit")
         kw["swiglu_limit"] = swiglu_limit
+    if expert_mask is not None:
+        if "expert_mask" not in params:
+            raise RuntimeError("aiter.fused_moe lacks parameter expert_mask")
+        kw["expert_mask"] = expert_mask
     if not shuffled:  # run_moe shuffles once per shape and implementation and passes shuffled=True
         w1, w2 = _aiter_shuffle(w1, w2)
     ids_i32 = ids.to(b.torch.int32)
     return lambda: fused_moe(x, w1, w2, w, ids_i32, **kw)
 
 
-def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2):
+def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2, expert_map=None, global_num_experts: int | None = None):
     """vLLM's Triton fused-experts entry point, `fused_experts(x, w1, w2, topk_weights, topk_ids, quant_config=...)`.
     It takes routed ids and weights: the routing is done here, not inside the call."""
     from vllm.model_executor.layers.fused_moe import fused_moe as fm
@@ -178,26 +247,40 @@ def _vllm_moe(b, shape, fmt, x, logits, ids, w, w1, w2, s1, s2):
     if fmt == "fp8":
         from vllm.model_executor.layers.fused_moe.config import fp8_w8a8_moe_quant_config
         kw["quant_config"] = fp8_w8a8_moe_quant_config(w1_scale=s1, w2_scale=s2, block_shape=[BLOCK, BLOCK])
+    if expert_map is not None:
+        kw["expert_map"] = expert_map
+        if global_num_experts is not None:
+            kw["global_num_experts"] = global_num_experts
     return lambda: fm.fused_experts(x, w1, w2, w, ids, **kw)
 
 
-def moe_impls(b, quant_type: str = "per_1x128", swiglu_limit: float | None = None) -> list[tuple[str, str, object]]:
+def moe_impls(b, quant_type: str = "per_1x128", swiglu_limit: float | None = None,
+              *, ep_mask: bool = True) -> list[tuple[str, str, object]]:
     """(family label, weight format, builder) in the order they are attempted.  With `swiglu_limit` only the AITER
     families run: the torch reference and vLLM's fused_experts do not clamp, so their times would be for another layer."""
+    def _aiter_builder(fmt):
+        def _build(shape, x, lg, ids, w, w1, w2, s1, s2):
+            emask, _, _ = _ep_masks(b, shape, ep_mask=ep_mask)
+            return _aiter_moe(b, shape, fmt, x, lg, ids, w, w1, w2, s1, s2, shuffled=True,
+                              quant_type=quant_type, swiglu_limit=swiglu_limit, expert_mask=emask)
+        return _build
+
+    def _vllm_builder(fmt):
+        def _build(shape, x, lg, ids, w, w1, w2, s1, s2):
+            _, emap, ge = _ep_masks(b, shape, ep_mask=ep_mask)
+            return _vllm_moe(b, shape, fmt, x, lg, ids, w, w1, w2, s1, s2, expert_map=emap, global_num_experts=ge)
+        return _build
+
     if swiglu_limit is not None:
         if not b.cuda:
             return []
-        return [(f"moe_aiter_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt, q=quant_type:
-                 _aiter_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2, shuffled=True, quant_type=q,
-                            swiglu_limit=swiglu_limit)) for fmt in ("fp8", "bf16")]
+        return [(f"moe_aiter_{fmt}", fmt, _aiter_builder(fmt)) for fmt in ("fp8", "bf16")]
     out = [("moe_torch", "bf16", lambda shape, x, lg, ids, w, w1, w2, s1, s2: _torch_moe(b, shape, x, ids, w, w1, w2))]
     if b.cuda:
         for fmt in ("fp8", "bf16"):
-            out.append((f"moe_aiter_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt, q=quant_type:
-                        _aiter_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2, shuffled=True, quant_type=q)))
+            out.append((f"moe_aiter_{fmt}", fmt, _aiter_builder(fmt)))
         for fmt in ("fp8", "bf16"):
-            out.append((f"moe_vllm_{fmt}", fmt, lambda shape, x, lg, ids, w, w1, w2, s1, s2, f=fmt:
-                        _vllm_moe(b, shape, f, x, lg, ids, w, w1, w2, s1, s2)))
+            out.append((f"moe_vllm_{fmt}", fmt, _vllm_builder(fmt)))
     return out
 
 
@@ -223,9 +306,21 @@ class _Budget:
         return time.perf_counter() > self.end
 
 
+def _moe_weight_slot_count(w_bytes: int, free_bytes: float, cold_mall_mib: float, cuda: bool) -> int:
+    """Number of rotated MoE weight slots to exceed >256 MiB MALL / L2 cache on GPU without exceeding 45% free VRAM."""
+    if not cuda or cold_mall_mib <= 0 or w_bytes <= 0:
+        return 1
+    target_bytes = cold_mall_mib * (1 << 20)
+    # Require at least 2 slots when 2x fits in 45% VRAM so small-T subsets (<256 MiB active experts) stay cold in HBM.
+    want = max(2, math.ceil(target_bytes / max(1, w_bytes)))
+    cap = max(1, int((0.45 * free_bytes) // max(1, w_bytes)))
+    return max(1, min(want, cap, 8))
+
+
 def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[str] | None = None,
             emit=None, graph_replay: bool = False, quant_type: str = "per_1x128",
-            swiglu_limit: float | None = None) -> list[dict]:
+            swiglu_limit: float | None = None, routing_dist: str = "uniform", zipf_alpha: float = 1.1,
+            cold_mall_mib: float = 384.0, ep_mask: bool = True) -> list[dict]:
     """Time one full routed-expert layer per implementation, shape and token count (T tokens x top_k experts).
     Every record goes to `emit(rec)` the moment it exists (collect.py writes it to disk), so a native crash later
     loses nothing already measured; a Python exception in one unit is recorded and the next unit runs."""
@@ -238,7 +333,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
     if not shapes:
         put(_skipped("moe", "all", "no expert shape: give --model with experts or --moe-shape E,top_k,N,K"))
         return recs
-    impls = moe_impls(b, quant_type, swiglu_limit)
+    impls = moe_impls(b, quant_type, swiglu_limit) if ep_mask else moe_impls(b, quant_type, swiglu_limit, ep_mask=False)
     units = [(sh, im) for sh in shapes for im in impls if not only or any(o in im[0] for o in only)]
     if not units:
         why = "no implementation" + (" supports a SwiGLU limit" if swiglu_limit is not None else "")
@@ -248,13 +343,14 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
     for shape, (fam, fmt, build) in units:
         tag = f"{fam} E={shape['experts']} n={shape['n']} k={shape['k']}"
         ident = {"family": fam, "experts": shape["experts"], "n": shape["n"], "k": shape["k"]}
-        w1 = w2 = None
+        slots: list[tuple] = []
         deadline = None
         try:
             w_bytes = shape["experts"] * 3 * shape["n"] * shape["k"] * (1 if fmt == "fp8" else 2)
+            free_b = _free_bytes(b)
             # peak: final bytes + staging slice; AITER shuffles w1 then w2 into copies (one tensor alive twice)
             peak = w_bytes * (1 + (2 / 3 if fam.startswith("moe_aiter") else 0)) + (256 << 20)
-            if peak > 0.5 * _free_bytes(b):
+            if peak > 0.5 * free_b:
                 budget.skip()
                 put(_skipped("moe", tag, f"weights peak {peak / 2**30:.1f} GiB exceed half of free memory", **ident))
                 continue
@@ -262,28 +358,43 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                 budget.skip()
                 put(_skipped("moe", tag, "time cap", **ident))
                 continue
-            w1, w2, s1, s2 = _moe_weights(b, shape, fmt)
-            if fam.startswith("moe_aiter"):
-                w1, w2 = _aiter_shuffle(w1, w2)
+            nb = _moe_weight_slot_count(w_bytes, free_b, cold_mall_mib, b.cuda)
+            for _ in range(nb):
+                w1_i, w2_i, s1_i, s2_i = _moe_weights(b, shape, fmt)
+                if fam.startswith("moe_aiter"):
+                    w1_i, w2_i = _aiter_shuffle(w1_i, w2_i)
+                slots.append((w1_i, w2_i, s1_i, s2_i))
             # The unit's deadline starts after weight setup and shuffle, so setup does not eat the token sweep.
             deadline = budget.unit()
             dead, ok = None, 0
             shared_fused = int(shape.get("shared_fused", 0))
+            ep_val = int(shape.get("ep", 1))
+            global_e = int(shape.get("global_experts", shape["experts"]))
+            use_ep_mask = bool(ep_mask and ep_val > 1 and global_e > shape["experts"])
             for t in tokens:
                 if (ok > 0 and time.perf_counter() > deadline) or budget.over():
                     put(_skipped("moe", f"{tag} T>={t}", "time cap", **ident))
                     break
                 try:
                     x = torch.randn(t, shape["k"], device=b.dev).to(torch.bfloat16)
+                    route_e = global_e if use_ep_mask else shape["experts"]
+                    r_kw: dict = {}
                     if shared_fused:
-                        lg, ids, w, distinct = routing(b, t, shape["experts"], shape["top_k"],
-                                                       shared_fused=shared_fused)
+                        r_kw["shared_fused"] = shared_fused
+                    if routing_dist != "uniform":
+                        r_kw["distribution"] = routing_dist
+                        r_kw["zipf_alpha"] = zipf_alpha
+                    if use_ep_mask:
+                        r_kw["local_experts"] = shape["experts"]
+                    if r_kw:
+                        lg, ids, w, distinct = routing(b, t, route_e, shape["top_k"], **r_kw)
                     else:
-                        lg, ids, w, distinct = routing(b, t, shape["experts"], shape["top_k"])
-                    fn = build(shape, x, lg, ids, w, w1, w2, s1, s2)
-                    fn()
+                        lg, ids, w, distinct = routing(b, t, route_e, shape["top_k"])
+                    slot_fns = [build(shape, x, lg, ids, w, w1_i, w2_i, s1_i, s2_i) for w1_i, w2_i, s1_i, s2_i in slots]
+                    slot_fns[0]()
                     b.sync()
-                    sec = _time_fn(b, fn, graph_replay=graph_replay)
+                    sec = _time_fn(b, slot_fns[0], graph_replay=graph_replay,
+                                   fns=slot_fns if len(slot_fns) > 1 else None)
                 except Exception as e:
                     dead = f"{'probe' if not ok else 'point'} failed at T={t}: {e!r}"
                     if ok:
@@ -292,18 +403,31 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                         continue
                     break
                 ok += 1
-                route_desc = (f"uniform top-{shape['top_k'] - shared_fused} + {shared_fused} fused shared"
-                              if shared_fused else f"uniform random top-{shape['top_k']}")
+                dist_tag = f"{routing_dist}(a={zipf_alpha:g})" if routing_dist != "uniform" else "uniform"
+                route_desc = (f"{dist_tag} top-{shape['top_k'] - shared_fused} + {shared_fused} fused shared"
+                              if shared_fused else f"{dist_tag} random top-{shape['top_k']}")
+                local_e_n = shape["experts"]
+                ep_note = f", EP{ep_val} local_expert_mask ({global_e}->{local_e_n})" if use_ep_mask else ""
+                slot_note = f", {nb} cold-MALL slots" if nb > 1 else ""
                 rec = {"type": "moe", "family": fam, "tokens": t, "top_k": shape["top_k"],
-                       "experts": shape["experts"], "n": shape["n"], "k": shape["k"], "distinct": distinct,
+                       "experts": local_e_n, "n": shape["n"], "k": shape["k"], "distinct": distinct,
                        "us": round(sec * 1e6, 2), "label": shape.get("label"),
+                       "routing": routing_dist,
                        "what": f"{fam}: one routed-expert layer (gate/up, SiLU-and-mul, down, weighted combine), "
                                f"{route_desc} routing, weights {fmt}"
                                f"{f', quant {quant_type}' if fam == 'moe_aiter_fp8' else ''}"
                                f"{f', SwiGLU limit {swiglu_limit:g}' if swiglu_limit is not None else ''}"
+                               f"{ep_note}{slot_note}"
                                f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
                 if shared_fused:
                     rec["shared_fused"] = shared_fused
+                if routing_dist != "uniform":
+                    rec["zipf_alpha"] = zipf_alpha
+                if use_ep_mask:
+                    rec["ep"] = ep_val
+                    rec["global_experts"] = global_e
+                if nb > 1:
+                    rec["weight_slots"] = nb
                 if fam == "moe_aiter_fp8":
                     rec["quant_type"] = quant_type
                 if swiglu_limit is not None:
@@ -318,7 +442,7 @@ def run_moe(b, shapes: list[dict], tokens: list[int], cap_s: float, only: list[s
                 budget.skip()
             put(_skipped("moe", tag, f"unit failed: {e!r}", **ident))
         finally:
-            w1 = w2 = None
+            slots = []
             if b.cuda:
                 torch.cuda.empty_cache()
     return recs

@@ -47,7 +47,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 # Peak used for a matmul, keyed by the format the kernel computes in.  On GPUs without native FP4 (e.g. gfx942),
 # "a16w4" (BF16 activations x MXFP4 weights) runs at the BF16 peak and "a8w4" at the FP8 peak.
 COMPUTE_FAMILY = {"bf16": "bf16", "fp8": "fp8", "a16w4": "bf16", "a8w4": "fp8"}
@@ -483,6 +483,8 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
                 out["collectives"].append(_validate_collective_record(r, what))
     if out["hbm_read_gbps"] is None:
         raise ServedfloorError(f"{records}: need at least one hbm read record")
+    out["hbm_read_mfma_gbps"] = out["hbm_read_gbps"]
+    out["hbm_read_stream_gbps"] = out.get("hbm_read_microbench_gbps") or out["hbm_read_gbps"]
     if rccl:
         out["sources"][_rel(rccl, base)] = _sha256(rccl)
         for idx, r in enumerate(_read_jsonl(rccl, "measurement record"), 1):
@@ -726,8 +728,27 @@ def _read_gbps(device: dict, board: bool = False, stream: bool = False) -> float
                                    f"or drop --board")
         return device["board_hbm_gbps"]
     if stream:
-        return device.get("hbm_read_microbench_gbps") or device["hbm_read_gbps"]
+        return device.get("hbm_read_stream_gbps") or device.get("hbm_read_microbench_gbps") or device["hbm_read_gbps"]
     return device["hbm_read_gbps"]
+
+
+_STREAM_OP_KINDS = frozenset({"stream", "kv", "activation", "small", "sampling", "norm", "quant", "topk"})
+
+
+def _read_gbps_for_op(device: dict, op_kind: str = "mfma", *, board: bool = False, stream: bool = False) -> float:
+    """Operator-aware HBM read bandwidth (GB/s): MFMA/NT-load weight reads use `hbm_read_mfma_gbps`
+    (falling back to `hbm_read_gbps`), whereas non-MFMA streaming ops (KV, activations, norms, quants,
+    top-k score reads, sampling) use `hbm_read_stream_gbps` (falling back to `hbm_read_microbench_gbps`,
+    then `hbm_read_gbps`). Explicit `--board` / `--stream` flags override both."""
+    if board or stream:
+        return _read_gbps(device, board=board, stream=stream)
+    if op_kind in _STREAM_OP_KINDS:
+        return float(
+            device.get("hbm_read_stream_gbps")
+            or device.get("hbm_read_microbench_gbps")
+            or device["hbm_read_gbps"]
+        )
+    return float(device.get("hbm_read_mfma_gbps") or device["hbm_read_gbps"])
 
 
 def _roofline_by_bandwidth(device: dict, total_bytes: float, t_comp_ms: float, t_comm_ms: float,
@@ -1573,6 +1594,8 @@ class Model:
                     self.spec["kv_groups"] = list(sc["kv_groups"])
                 if "bmm_ops" in sc:
                     self.spec["bmm_ops"] = list(sc["bmm_ops"])
+                if "diagnose_rules" in sc:
+                    self.spec["diagnose_rules"] = list(sc["diagnose_rules"])
         self.served = served
         self.groups: list[dict] = []
         unmatched = []
@@ -1595,6 +1618,8 @@ class Model:
         if stray:
             raise ServedfloorError(f"{spec_path}: roles {sorted(stray)} have no parallel class")
         for sec, pats in self.spec.get("fold", {}).items():  # a fold pattern that folds nothing is a typo, not a no-op
+            if sec == "decode_only":
+                continue
             names = [g["template"] for g in self.groups if g["sec"] == sec and not g["is_scale"]]
             for pat in pats:
                 rx = re.compile(pat)
@@ -1853,14 +1878,17 @@ def _compute_s(model: Model, device: dict, sec: str, tokens: float, tp: int, ep:
     return flops, t
 
 
-def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx: int, rows: int = 1,
+def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx: int, rows: int | float = 1,
                 yield_: float | None = None, touch: float | None = None, rank_touch: float | None = None,
                 touch_pairs: float | None = None, draft_touch_pairs: float | None = None,
                 draft_touch: float | None = None, draft_rank_touch: float | None = None,
                 kv_per: str | None = None, board: bool = False, stream: bool = False,
                 ar_us: float | None = None) -> dict:
     """One engine step: a target pass verifying `rows` token rows per request, then the spec's draft passes."""
-    _need_positive(tp=tp, ep=ep, batch=batch, rows=rows, ctx=ctx)
+    _need_positive(tp=tp, ep=ep, batch=batch, ctx=ctx)
+    if not _is_finite(rows) or rows < 1:
+        raise ServedfloorError(f"--rows must be >= 1 (got {rows!r})")
+    rows = int(rows) if float(rows).is_integer() else float(rows)
     _check_yield(yield_, rows)
     _need_nonneg_finite(ar_us=ar_us, touch_pairs=touch_pairs, draft_touch_pairs=draft_touch_pairs)
     _need_pos_finite(expert_touch=touch, rank_touch=rank_touch,
@@ -1921,7 +1949,15 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
 
     total = sum(parts.values())
     bw = _read_gbps(device, board, stream) * 1e9
+    bw_mfma = _read_gbps_for_op(device, "mfma", board=board, stream=stream) * 1e9
+    bw_stream = _read_gbps_for_op(device, "stream", board=board, stream=stream) * 1e9
     t_mem = total / bw
+    stream_roles = {"small", "embedding", "markov_w1", "mhc"}
+    stream_bytes = sum(
+        v for k, v in parts.items()
+        if k.startswith("kv:") or k.split(":", 1)[-1] in stream_roles
+    )
+    t_mem_op_aware = (total - stream_bytes) / bw_mfma + stream_bytes / bw_stream
 
     ar_t, ar_d = _allreduce_count(spec)
     n_ar = ar_t + ar_d * len(draft_rows)
@@ -1954,7 +1990,10 @@ def decode_step(model: Model, device: dict, *, tp: int, ep: int, batch: int, ctx
         "total_gb_per_rank": total / 1e9,
         "flops_per_rank": flops,
         "bandwidth_gbps": bw / 1e9,
-        "t_mem_ms": t_mem * 1e3, "t_compute_ms": t_comp * 1e3, "t_attention_compute_ms": t_attn * 1e3,
+        "bandwidth_mfma_gbps": bw_mfma / 1e9,
+        "bandwidth_stream_gbps": bw_stream / 1e9,
+        "t_mem_ms": t_mem * 1e3, "t_mem_op_aware_ms": t_mem_op_aware * 1e3,
+        "t_compute_ms": t_comp * 1e3, "t_attention_compute_ms": t_attn * 1e3,
         "allreduce": {"per_step": n_ar, "bytes": ar_bytes, "us_each": ar_us, "source": ar_src},
         "t_comm_ms": t_comm * 1e3,
         "roofline_ms": t_roofline * 1e3,
@@ -2620,8 +2659,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     spec = model.spec
     kspec = spec.get("kernels", {})
     tau = device.get("kernel_min_us") or 0.0
-    bw = _read_gbps(device, board, stream) * 1e3  # bytes per us
+    bw = _read_gbps_for_op(device, "mfma", board=board, stream=stream) * 1e3  # bytes per us (MFMA weights)
+    bw_stream = _read_gbps_for_op(device, "stream", board=board, stream=stream) * 1e3  # bytes per us (non-MFMA streaming)
     prefill_chunk = bool(res.get("prefill_tokens"))
+    fold_decode_only = bool(spec.get("fold", {}).get("decode_only", False))
     regime_b = float(batch if (batch > 0 and not prefill_chunk) else 1)
     cls: dict[str, dict] = defaultdict(lambda: {"calls": 0.0, "us": 0.0})
     gemm_detail, bmm_detail, moe_detail, attn_detail = [], [], [], []
@@ -2652,7 +2693,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             mo = lr if (lr is not None and o["role"] in _logits_roles(model)) else m
             ofam = _regime_family(o["family"], mo, f"gemm.{o['role']}")
             rfam, rtable = _resolve_gemm_family(device, ofam)
-            if o["folded"]:  # runs inside another kernel: no launch, no per-kernel floor, speed of light of its bytes
+            if o["folded"] and not (prefill_chunk and fold_decode_only):  # runs inside another kernel: no launch, no per-kernel floor, speed of light of its bytes
                 us, src = _gemm_sol_us(device, _family_peak(rtable), rfam, mo, o["n"], o["k"], o["bytes"],
                                        bw / 1e3), "folded"
                 add(gclass.get(o["role"], "gemm"), 0, o["calls"] * us, sec)
@@ -2761,8 +2802,9 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             fam = COMPUTE_FAMILY[spec_g.get("attn_format", "bf16")]
             kn = _regime_float(spec_g.get("kernels", 1), regime_b, f"kv_groups[{g['group'] or '0'}].kernels")
             # The top-k pass over an indexer's scores is its own kernel after the scoring one: its read does not overlap.
+            # Non-MFMA KV/score streaming reads use bw_stream (hbm_read_stream_gbps) rather than the MFMA NT-load rate.
             topk_l = g.get("score_bytes", 0.0) / 2 / n_l
-            us = max((b_l - topk_l) / bw, f_l / (_peak_tflops(device, fam) * 1e6), kn * tau) + topk_l / bw
+            us = max((b_l - topk_l) / bw_stream, f_l / (_peak_tflops(device, fam) * 1e6), kn * tau) + topk_l / bw_stream
             src = "analytical"
             afam = spec_g.get("attn_family")
             hd = spec_g.get("head_dim", spec_g.get("attn_head_dim"))
@@ -2782,7 +2824,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                     hit = attn_us(device, afam, batch, q_rows, g["span"], qh, kvh, int(hd), per_tok, fph)
                 if hit:
                     us, src = hit
-            parts = _prefill_indexer_parts(device, spec_g, g, tp, bw, _peak_tflops(device, fam) * 1e6, kn, tau) \
+            parts = _prefill_indexer_parts(device, spec_g, g, tp, bw_stream, _peak_tflops(device, fam) * 1e6, kn, tau) \
                 if indexer_tables and res.get("prefill_tokens") else None
             if parts:
                 us = sum(p_us for _, p_us, _ in parts)
@@ -2814,7 +2856,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         small = _regime_float(kspec.get(s_key, 0), regime_b, f"kernels.{s_key}")
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
         act_bpt = float(act_spec.get("bytes_per_token_layer" if sec == "target" else "draft_bytes_per_token_layer", 0))
-        small_layer_us = max(small * tau, m * act_bpt / bw) if act_bpt > 0 else small * tau
+        small_layer_us = max(small * tau, m * act_bpt / bw_stream) if act_bpt > 0 else small * tau
         if act_bpt > 0:
             activation_floor_us += max(0.0, small_layer_us - small * tau) * n_layers
         add("other", small * n_layers, small_layer_us * n_layers, sec)
@@ -2823,7 +2865,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             s_kern = float(samp_spec.get("kernels", 1))
             s_db = float(samp_spec.get("dtype_bytes", 4))
             s_rows = lr if lr is not None else max(1, batch if sec == "draft" else m)
-            s_bw_us = (s_rows * vocab * s_db / bw) if vocab > 0 else 0.0
+            s_bw_us = (s_rows * vocab * s_db / bw_stream) if vocab > 0 else 0.0
             s_us = float(samp_spec["us_each"]) if "us_each" in samp_spec else max(s_bw_us, s_kern * tau)
             sampling_us += s_us
             add("other", s_kern, s_us, sec)
@@ -2868,6 +2910,8 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         "tok_per_s_at_estimate": out_tokens / (total_us * 1e-6) if total_us else None,
         "kernel_min_us": tau, "allreduce_us_each": ar, "allreduce_source": ar_src,
         "allreduce_sources": sorted(ar_srcs),
+        "bandwidth_mfma_gbps": bw / 1e3,
+        "bandwidth_stream_gbps": bw_stream / 1e3,
         "gemm_ops": gemm_detail,
         "bmm_ops": bmm_detail,
         "gemm_ms_by_source": {src: round(v / 1e3, 4) for src, v in gemm_us_by_src.items()},
@@ -3355,13 +3399,15 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str | 
     if flops and fam is None:
         metrics.update(flops_per_rank=flops, useful_tflops=flops / (us * 1e6), withheld_reason="missing_dtype")
     gbps = nbytes / (us * 1e3)
-    mem_pct = 100 * gbps / device["hbm_read_gbps"]
+    hbm_kind = "stream" if flops == 0 else "mfma"
+    hbm_ref_gbps = _read_gbps_for_op(device, hbm_kind)
+    mem_pct = 100 * gbps / hbm_ref_gbps
     comp_pct = metrics["pct_of_measured_peak"] if flops else 0.0
     if flops and comp_pct is None:
         tag, roofline_us = "unknown", None
     else:
         compute_us = flops / (metrics["measured_peak_tflops"] * 1e6) if flops else 0.0
-        roofline_us = max(nbytes / (device["hbm_read_gbps"] * 1e3), compute_us)
+        roofline_us = max(nbytes / (hbm_ref_gbps * 1e3), compute_us)
         tau = device.get("kernel_min_us") or 0.0
         if max(mem_pct, comp_pct or 0.0) < latency_pct or (tau and roofline_us < 2 * tau):
             tag = "latency"
@@ -3369,6 +3415,7 @@ def kernel_tag(device: dict, us: float, nbytes: float, flops: float, fmt: str | 
             tag = "memory" if mem_pct >= (comp_pct or 0.0) else "compute"
     return {"gbps": gbps, "tflops": flops / (us * 1e6),
             "mem_pct": mem_pct, "compute_pct": comp_pct, "tag": tag,
+            "hbm_read_kind": hbm_kind, "hbm_read_gbps_ref": hbm_ref_gbps,
             "roofline_us": roofline_us, "roofline_gap": us / roofline_us if roofline_us else None,
             "compute_family": fam, "board_peak_source": source if metrics["board_peak_tflops"] else None,
             **metrics}
@@ -3386,7 +3433,7 @@ def load_device(path: str | Path) -> dict:
         tf = entry.get("tflops") if isinstance(entry, dict) else None
         if not _is_finite(tf) or tf <= 0:
             raise ServedfloorError(f"device profile {p}: gemm_peak_tflops[{fmt!r}].tflops must be finite and > 0")
-    for bkey in ("board_hbm_gbps", "hbm_read_microbench_gbps"):
+    for bkey in ("board_hbm_gbps", "hbm_read_microbench_gbps", "hbm_read_mfma_gbps", "hbm_read_stream_gbps"):
         bv = dev.get(bkey)
         if bv is not None and (not _is_finite(bv) or bv <= 0):
             raise ServedfloorError(f"device profile {p}: {bkey!r} must be finite and > 0")
@@ -3407,7 +3454,8 @@ def _print_kernel_estimate(results: list[dict]) -> None:
         st = r["kernel_est"]
         c = {k: v["ms"] for k, v in st["classes"].items()}
         gpus = r["tp"] if r["ep"] <= r["tp"] else r["ep"]
-        print(f"{r['tp']:>3}/{r['ep']:<2} {r['batch']:>3} {r['rows']:>4} {r['ctx']:>7} | {r['roofline_ms']:>11.2f} "
+        rows_s = f"{r['rows']:g}" if isinstance(r["rows"], float) else str(r["rows"])
+        print(f"{r['tp']:>3}/{r['ep']:<2} {r['batch']:>3} {rows_s:>4} {r['ctx']:>7} | {r['roofline_ms']:>11.2f} "
               f"{st['kernel_est_ms']:>13.2f} {st['tok_per_s']:>12.0f} {st['tok_per_s'] / gpus:>9.1f} | "
               + " ".join(f"{c.get(k, 0):>6.2f}" for k in ("gemm", "moe", "attention", "comm", "other", "draft")))
     for key, label in (("gemm_ms_by_source", "gemm"), ("moe_ms_by_source", "moe"), ("attn_ms_by_source", "attention")):
@@ -3450,7 +3498,8 @@ def _print_decode(model: Model, results: list[dict]) -> None:
           f"{'bind':>7} {'tok/s at bound':>14} {'AR ms':>6} {'+AR at bound':>12}")
     for r in results:
         kv = sum(v for k, v in r["bytes_per_rank"].items() if k.startswith("kv:"))
-        print(f"{r['tp']:>3}/{r['ep']:<2} {r['batch']:>3} {r['rows']:>4} {r['ctx']:>7} {r['total_gb_per_rank']:>8.2f} "
+        rows_s = f"{r['rows']:g}" if isinstance(r["rows"], float) else str(r["rows"])
+        print(f"{r['tp']:>3}/{r['ep']:<2} {r['batch']:>3} {rows_s:>4} {r['ctx']:>7} {r['total_gb_per_rank']:>8.2f} "
               f"{kv/1e9:>6.2f} {r['t_mem_ms']:>7.2f} {r['t_compute_ms']:>7.2f} {r['binding']:>7} "
               f"{r['tok_per_s_at_roofline']:>14.0f} {r['t_comm_ms']:>6.2f} {r['tok_per_s_at_roofline_plus_comm']:>12.0f}")
 
@@ -3489,7 +3538,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--ep", type=int, default=1)
     c.add_argument("--batch", type=int, nargs="+", default=[1, 4, 8])
     c.add_argument("--ctx", type=int, nargs="+", default=[8192])
-    c.add_argument("--rows", type=int, default=1, help="token rows verified per request in the target pass")
+    c.add_argument("--rows", type=float, default=1, help="token rows verified per request in the target pass (int or float)")
     c.add_argument("--yield", dest="yield_", type=float, help="output tokens per request per step (accepted + 1)")
     c.add_argument("--expert-touch", type=float, help="distinct experts per layer (default: uniform routing)")
     c.add_argument("--rank-touch", type=float, help="busiest rank's distinct experts per layer (measured routing)")
@@ -3544,6 +3593,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--device", default=dev_default)
     sp.add_argument("--tp", type=int, default=8)
     sp.add_argument("--ep", type=int, default=1)
+    sp.add_argument("--ctx", type=int, default=8192,
+                    help="context length used when estimating decode buckets with --model (default 8192)")
     sp.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None)
     sp.add_argument("--replay", action="store_true")
     sp.add_argument("--indexer-tables", action="store_true")
@@ -3566,6 +3617,12 @@ def main(argv: list[str] | None = None) -> int:
     tq.add_argument("--yield-range", type=float, nargs=2, metavar=("LO", "HI"), help="widen the interval (tok/s and TPOT) over this yield range")
     tq.add_argument("--yield-grid", type=float, nargs="+", metavar="Y", help="also evaluate output tok/s across these yield values (by_yield)")
     tq.add_argument("--chunk", type=int, default=8192, help="tokens per prefill step (max-num-batched-tokens)")
+    tq.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None,
+                    help="forward --prefill-q-split to prefill_run for replicated index groups")
+    tq.add_argument("--replay", action="store_true",
+                    help="enable [prefill_replay] SWA bounded replay when pricing prefill chunks")
+    tq.add_argument("--indexer-tables", action="store_true",
+                    help="use measured prefill indexer/top-k/gather tables when pricing prefill chunks")
     tq.add_argument("--calibrate", type=Path, nargs="+", metavar="CASE",
                     help="measured decode-step cases (decode ratio per batch) and prefill TTFT cases (prefill ratio)")
     tq.add_argument("--decode-ratio", nargs="+", action="extend", metavar="B:K",
@@ -3600,8 +3657,21 @@ def main(argv: list[str] | None = None) -> int:
     va.add_argument("--loso", action="store_true", help="also run leave-one-session-out cross-validation on throughput cases")
     va.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
-    k = sub.add_parser("kernel", help="binding tag per kernel from duration + bytes + flops")
-    k.add_argument("--in", dest="inp", required=True, type=Path)
+    k = sub.add_parser(
+        "kernel",
+        help="binding tag per kernel from duration + bytes + flops",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Tag each JSONL kernel record as memory-bound, compute-bound, or launch-bound.\n\n"
+            "Input JSONL schema (one JSON object per line):\n"
+            "  kernel  (string, required)  kernel label/name (not 'name')\n"
+            "  us      (float,  required)  measured kernel duration in microseconds (> 0)\n"
+            "  bytes   (float,  optional)  HBM bytes transferred (default 0)\n"
+            "  flops   (float,  optional)  FLOPs performed (default 0)\n"
+            "  dtype   (string, optional)  compute format when flops > 0: bf16 | fp8 | a16w4 | a8w4 (not 'format')\n"
+        ),
+    )
+    k.add_argument("--in", dest="inp", required=True, type=Path, help="JSONL kernel records file (see schema above)")
     k.add_argument("--device", default=dev_default, required=dev_default is None)
 
     dg = sub.add_parser("diagnose", help="diagnose multi-rank Kineto traces against hardware roofline and kernel floor")
@@ -3613,7 +3683,14 @@ def main(argv: list[str] | None = None) -> int:
     dg.add_argument("--ep", type=int, default=1)
     dg.add_argument("--batch", type=int, default=1)
     dg.add_argument("--ctx", type=int, default=8192)
-    dg.add_argument("--rows", type=int, default=6)
+    dg.add_argument("--rows", type=float, default=6, help="verified token rows per request (int or float; default 6)")
+    dg.add_argument("--tokens", type=float, help="total verified tokens in the step (overrides --rows as tokens / batch)")
+    dg.add_argument("--unprofiled-ms", type=float,
+                    help="unprofiled step reference (ms); flags profiler amplification when de-skewed step > 1.5x")
+    dg.add_argument("--include-memops", action="store_true",
+                    help="include gpu_memcpy / gpu_memset trace events alongside GPU kernels")
+    dg.add_argument("--phase", choices=("decode", "prefill"), default="decode",
+                    help="trace phase to extract: pure decode steps (default) or prefill bursts")
     dg.add_argument("--expert-touch", type=float, help="measured distinct experts per layer (overrides uniform routing)")
     dg.add_argument("--rank-touch", type=float, help="busiest rank's distinct experts per layer (measured routing)")
     dg.add_argument("--pmc", type=Path, help="optional rocprofv3 PMC summary (JSON, JSONL, or CSV)")
@@ -3633,7 +3710,14 @@ def main(argv: list[str] | None = None) -> int:
     df.add_argument("--ep", type=int, default=1)
     df.add_argument("--batch", type=int, default=1)
     df.add_argument("--ctx", type=int, default=8192)
-    df.add_argument("--rows", type=int, default=6)
+    df.add_argument("--rows", type=float, default=6)
+    df.add_argument("--tokens", type=float, help="total verified tokens in the step (overrides --rows as tokens / batch)")
+    df.add_argument("--base-unprofiled-ms", type=float, help="unprofiled step reference (ms) for base trace")
+    df.add_argument("--cand-unprofiled-ms", type=float, help="unprofiled step reference (ms) for cand trace")
+    df.add_argument("--include-memops", action="store_true",
+                    help="include gpu_memcpy / gpu_memset trace events alongside GPU kernels")
+    df.add_argument("--phase", choices=("decode", "prefill"), default="decode",
+                    help="trace phase to compare: pure decode steps (default) or prefill bursts")
     df.add_argument("--expert-touch", type=float)
     df.add_argument("--rank-touch", type=float)
     df.add_argument("--rules", type=Path, help="kernel-class rule file (TOML), tried before the built-in classes")
@@ -3674,6 +3758,10 @@ def main(argv: list[str] | None = None) -> int:
     wj.add_argument("--window-s", type=float, default=20.0, help="length of each neighbour window (default 20)")
     wj.add_argument("--max-slowdown", type=float, default=0.05, help="allowed steps/s shortfall (default 0.05)")
     wj.add_argument("--min-running", type=float, default=1.0, help="fewest running requests in every window (default 1)")
+    wj.add_argument("--allow-mixed", action="store_true",
+                    help="permit prompt_tokens increases inside judged windows (default: flag PREFILL_CONTAMINATION)")
+    wj.add_argument("--max-waiting", type=float, default=0.0,
+                    help="maximum allowed waiting requests in any window (default 0)")
     wj.add_argument("--json", type=Path, metavar="PATH", help="write the verdict as JSON (read by `export case --window`)")
 
     rp = sub.add_parser("rocprof", help="rocprofv3 kernel-trace JSON (one file per process) -> kernel time and calls by class")
@@ -3969,7 +4057,21 @@ def _run(a: argparse.Namespace) -> int:
     elif a.cmd == "kernel":
         dev = load_device(a.device)
         _need_file(a.inp, "kernel records")
-        for r in _read_jsonl(a.inp, "kernel records file"):
+        rows_in = _read_jsonl(a.inp, "kernel records file")
+        schema_hint = 'expected JSONL fields: {"kernel": str, "us": float, "bytes": float, "flops": float, "dtype": "bf16"|"fp8"|"a16w4"|"a8w4"}'
+        for idx, r in enumerate(rows_in, 1):
+            if not isinstance(r.get("kernel"), str) or not r["kernel"].strip():
+                alias = " (found 'name' instead of 'kernel')" if "name" in r else ""
+                raise ServedfloorError(f"{a.inp}: line {idx}: missing required string field 'kernel'{alias}; {schema_hint}")
+            if "us" not in r or not _is_finite(r["us"]):
+                raise ServedfloorError(
+                    f"{a.inp}: line {idx}: missing or non-numeric required field 'us' (got {r.get('us')!r}); {schema_hint}"
+                )
+            if "format" in r and "dtype" not in r:
+                raise ServedfloorError(
+                    f"{a.inp}: line {idx}: found 'format' instead of 'dtype'; {schema_hint}"
+                )
+        for r in rows_in:
             try:
                 t = kernel_tag(dev, r["us"], r.get("bytes", 0), r.get("flops", 0), r.get("dtype"))
             except KeyError as e:
@@ -3992,8 +4094,9 @@ def _run(a: argparse.Namespace) -> int:
         model = Model(a.model, a.scenario) if a.model else None
         report = diag_mod.diagnose_traces(
             a.traces, model=model, device=dev, tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows,
-            expert_touch=a.expert_touch, rank_touch=a.rank_touch,
+            tokens=a.tokens, expert_touch=a.expert_touch, rank_touch=a.rank_touch,
             pmc_path=a.pmc, rules_path=a.rules, top_n=a.top, max_steps=a.max_steps,
+            unprofiled_ms=a.unprofiled_ms, include_memops=a.include_memops, phase=a.phase,
         )
         diag_mod.print_report(report, top_n=a.top)
         if a.json:
@@ -4008,9 +4111,11 @@ def _run(a: argparse.Namespace) -> int:
         cand_model = Model(a.model, a.cand_scenario or a.scenario) if a.model else None
         diff = diag_mod.diff_traces(
             [a.base], [a.cand], model=base_model, cand_model=cand_model, device=dev,
-            tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows,
+            tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows, tokens=a.tokens,
             expert_touch=a.expert_touch, rank_touch=a.rank_touch,
             rules_path=a.rules, top_n=a.top, max_steps=a.max_steps,
+            base_unprofiled_ms=a.base_unprofiled_ms, cand_unprofiled_ms=a.cand_unprofiled_ms,
+            include_memops=a.include_memops, phase=a.phase,
         )
         diag_mod.print_diff_report(diff, top_n=a.top)
         if a.json:

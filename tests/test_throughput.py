@@ -50,7 +50,7 @@ class Calibration(unittest.TestCase):
         full = tq.calibration(m, DEV, cases=cases + tq.load_cases([CASES / "glm53-cold8k-prefill.json"]), **kw)
         self.assertEqual(full["tier"], "calibrated")
         self.assertAlmostEqual(full["k_dec"][1], 1.171, places=2)
-        self.assertAlmostEqual(full["k_pf"], 1.655, places=2)
+        self.assertAlmostEqual(full["k_pf"], 1.641, places=2)
 
     def test_bench_cell_fits_one_ratio_and_reproduces_it(self):
         m, w = sf.Model("glm53"), glm_workload()
@@ -208,7 +208,8 @@ class Cli(unittest.TestCase):
         expected_range = f"{min(ratios):.2f}-{max(ratios):.2f}x"
         r = self.run_cli("--concurrency", "4", "--yield", "3.5")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(expected_range, r.stdout)
+        self.assertIn("calibrated_profile:", r.stdout)
+        self.assertNotIn(expected_range, r.stdout)
         self.assertEqual(s["positive_errors"], sum(c["error"] > 0 for c in cells))
         self.assertAlmostEqual(s["mean_error"], sum(c["error"] for c in cells) / len(cells), places=9)
         buf = io.StringIO()

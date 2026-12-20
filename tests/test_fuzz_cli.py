@@ -298,13 +298,14 @@ class CliFuzz(unittest.TestCase):
                         continue
                     self.fail(f"expected clean non-zero error for {argv!r}, got rc={rc} stdout={out.getvalue()!r} stderr={err.getvalue()!r}")
 
-            # Also verify `kernel` reports per-line JSON errors (exit 0) without tracebacks for bad fields.
+            # Also verify `kernel` rejects missing/non-numeric required fields with clean non-zero errors (no tracebacks).
             for fn in ("kern_missing.jsonl", "kern_str_us.jsonl"):
                 out, err = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    rc = core.main(["kernel", "--in", p(fn), "--device", "mi308x"])
-                self.assertEqual(rc, 0)
-                self.assertIn("error", out.getvalue())
+                with self.assertRaises(SystemExit) as cm:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        core.main(["kernel", "--in", p(fn), "--device", "mi308x"])
+                self.assertIn("us", str(cm.exception.code))
+                self.assertNotIn("Traceback", str(cm.exception.code))
                 self.assertNotIn("Traceback", err.getvalue())
 
             # Subprocess spot-checks covering real CLI exit codes and stderr cleanliness.

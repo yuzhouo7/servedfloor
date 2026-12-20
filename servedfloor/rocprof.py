@@ -25,9 +25,11 @@ are often C++-mangled (_ZN...): write patterns on identifiers, never on "name<".
 from __future__ import annotations
 
 import json
+import math
 import re
 import statistics
 import tomllib
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
@@ -35,11 +37,12 @@ from . import core
 from .diagnose import KERNEL_CLASSES, classify_kernel
 
 SCHEMA = "servedfloor-rocprof/v1"
-WAIT_FLOOR_MS = 1.0
+WAIT_FLOOR_MS = 1.0  # legacy constant retained for callers; wait splitting no longer truncates at a blanket 1 ms cutoff
 WAIT_FACTOR = 20.0
 FALLBACK = "other"
 
 _MEMCPY_RE = re.compile(r"^Memcpy|^Memset|copyBuffer|fillBuffer", re.I)
+_PAYLOAD_NAME_RE = re.compile(r"<(\d+)ul>|_(\d+)b\b|bytes[=_](\d+)", re.I)
 
 
 def load_rules(path: Path | None = None) -> tuple[Callable[[str], str], tuple[str, ...]]:
@@ -96,9 +99,63 @@ def _kernel_names(tool: dict) -> dict:
     return names
 
 
-def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...]] | None = None) -> dict:
-    """Per-process kernel time and call count by class, collective waits split off."""
-    classify, classes = rules or load_rules()
+def _payload_bucket(name: str, info: dict, rec: dict) -> str:
+    """Stratification bucket for collective calls using explicit payload bytes, grid size, or name payload tag."""
+    for src in (info, rec):
+        for key in ("bytes", "message_bytes", "payload_bytes", "size_bytes"):
+            val = src.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                exp = int(math.floor(math.log2(float(val))))
+                return f"b2^{exp}"
+    gs = info.get("grid_size")
+    if isinstance(gs, dict):
+        g_prod = int(gs.get("x", 1) or 1) * int(gs.get("y", 1) or 1) * int(gs.get("z", 1) or 1)
+        if g_prod > 0:
+            return f"grid:{g_prod}"
+    elif isinstance(gs, (int, float)) and not isinstance(gs, bool) and gs > 0:
+        return f"grid:{int(gs)}"
+    m = _PAYLOAD_NAME_RE.search(name)
+    if m:
+        tag = next(g for g in m.groups() if g is not None)
+        return f"tag:{tag}"
+    return "default"
+
+
+def _stratum_wait_reference(durs_ms: list[float]) -> tuple[float, float]:
+    """Return (reference_ms, wait_threshold_ms) for one collective (name, payload_bucket) stratum.
+
+    Replaces the blanket 1 ms cutoff with a scale-free bimodal gap detector so legitimate multi-ms
+    prefill/RDMA collectives are never truncated just because a tiny 20 us barrier is also present, while
+    true staggered-window wait spikes (>= 20x jump above a lower operating mode of >= 5% and >= 2 calls)
+    are still stripped accurately.
+    """
+    if not durs_ms:
+        return 0.0, math.inf
+    s = sorted(durs_ms)
+    n = len(s)
+    med = statistics.median(s)
+    # Check for bimodal staggered-window split where a real lower mode (>= max(2, 5% of calls)) sits >= 20x below
+    # the upper cluster (e.g. 24 fast 14 us calls + 24 wait 25 ms calls).
+    min_mode = max(2, math.ceil(0.05 * n))
+    best_split = None
+    for i in range(min_mode, n):
+        low_med = statistics.median(s[:i])
+        if low_med <= 0:
+            continue
+        if s[i] >= WAIT_FACTOR * low_med:
+            # Guard against two distinct legitimate payload sizes (e.g. a few small barriers + tight 1.8 ms ARs):
+            # if the lower cluster is small (<15%) and the upper cluster is tight (<2x spread) and moderate (<10 ms),
+            # do not classify the dominant cluster as waits.
+            if i < 0.15 * n and s[-1] < 2.0 * s[i] and s[i] < 10.0:
+                continue
+            best_split = (low_med, WAIT_FACTOR * low_med)
+            break
+    if best_split is not None:
+        return best_split
+    return med, WAIT_FACTOR * med
+
+
+def _parse_dispatch_rows(path: Path, classify: Callable[[str], str]) -> tuple[int | None, float | None, float | None, list[tuple]]:
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -140,33 +197,108 @@ def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...
                 raise core.ServedfloorError(f"{path}: kernel_dispatch timestamps must be numeric")
             kid = info.get("kernel_id")
             name = names.get(kid, f"kernel_id:{kid}")
-            rows.append((name, classify(name), (end - start) / 1e6))
+            cls = classify(name)
+            ms = (end - start) / 1e6
+            bucket = _payload_bucket(name, info, rec) if cls == "comm" else ""
+            rows.append((name, cls, ms, float(start), float(end), bucket))
             first = start if first is None else min(first, start)
             last = end if last is None else max(last, end)
-    comm = sorted(ms for _, cls, ms in rows if cls == "comm")
-    # Reference = median of the calls that did not wait (below the floor). The plain median fails when most
-    # calls are waits, which is the normal case on every rank but the one whose window opened first.
-    fast = [ms for ms in comm if ms <= WAIT_FLOOR_MS]
-    comm_median = statistics.median(fast) if fast else (comm[0] if comm else 0.0)
-    threshold = max(WAIT_FLOOR_MS, WAIT_FACTOR * comm_median)
+    return pid, first, last, rows
+
+
+def _summarize_rows(path: Path, pid, first, last, rows: list[tuple], classes: tuple[str, ...],
+                    concurrent_wire_indices: set[int] | None = None) -> dict:
+    # Stratify collectives by (kernel_name, payload_bucket) so distinct message sizes never distort one another.
+    by_stratum: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for name, cls, ms, _st, _en, bucket in rows:
+        if cls == "comm":
+            by_stratum[(name, bucket)].append(ms)
+    stratum_ref = {key: _stratum_wait_reference(vals) for key, vals in by_stratum.items()}
+
     by_class = dict.fromkeys(classes, 0.0)
     calls = dict.fromkeys(classes, 0)
-    per_name, wait_ms, wait_calls = {}, 0.0, 0
-    for name, cls, ms in rows:
-        if cls == "comm" and ms > threshold:
-            wait_ms += ms - comm_median
-            wait_calls += 1
-            ms = comm_median
+    per_name: dict[str, list] = {}
+    wait_ms, wait_calls = 0.0, 0
+    unwaited_comm_durs: list[float] = []
+    protected = concurrent_wire_indices or set()
+
+    for idx, (name, cls, ms, _st, _en, bucket) in enumerate(rows):
+        if cls == "comm":
+            ref_ms, thresh_ms = stratum_ref[(name, bucket)]
+            if idx not in protected and ms > thresh_ms:
+                wait_ms += ms - ref_ms
+                wait_calls += 1
+                ms = ref_ms
+            unwaited_comm_durs.append(ms)
         by_class[cls] += ms
         calls[cls] += 1
         entry = per_name.setdefault(name, [0.0, 0, cls])
         entry[0] += ms
         entry[1] += 1
+
+    comm_median = statistics.median(unwaited_comm_durs) if unwaited_comm_durs else 0.0
     top = sorted(per_name.items(), key=lambda kv: kv[1][0], reverse=True)[:25]
     return {"file": Path(path).name, "pid": pid, "kernels": len(rows), "class_ms": by_class, "class_calls": calls,
             "comm_wait_ms": wait_ms, "comm_wait_calls": wait_calls, "comm_median_ms": comm_median,
             "span_ms": (last - first) / 1e6 if rows else 0.0, "first_ns": first, "last_ns": last,
             "top_kernels": [{"name": n[:160], "ms": round(v[0], 3), "count": v[1], "class": v[2]} for n, v in top]}
+
+
+def summarize_file(path: Path, rules: tuple[Callable[[str], str], tuple[str, ...]] | None = None) -> dict:
+    """Per-process kernel time and call count by class, collective waits split off."""
+    classify, classes = rules or load_rules()
+    pid, first, last, rows = _parse_dispatch_rows(path, classify)
+    return _summarize_rows(path, pid, first, last, rows, classes)
+
+
+def _find_concurrent_wire_comm(parsed_ranks: list[tuple[Path, int | None, float | None, float | None, list[tuple]]]) -> list[set[int]]:
+    """Identify comm dispatches whose execution overlaps simultaneously across >= 2 ranks (>= 50% of duration).
+
+    Simultaneous multi-rank collective execution represents real wire transfer (e.g. a 1.8 ms prefill/RDMA AR),
+    not one rank spinning in wait for an absent peer, so wait-splitting must never truncate it.
+    """
+    n_ranks = len(parsed_ranks)
+    protected: list[set[int]] = [set() for _ in range(n_ranks)]
+    if n_ranks < 2:
+        return protected
+    # Collect sorted comm intervals per rank keyed by kernel name.
+    comm_by_rank: list[dict[str, list[tuple[float, float, int]]]] = []
+    for _, _, _, _, rows in parsed_ranks:
+        by_n: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
+        for idx, (name, cls, _ms, st, en, _bkt) in enumerate(rows):
+            if cls == "comm" and en > st:
+                by_n[name].append((st, en, idx))
+        for lst in by_n.values():
+            lst.sort()
+        comm_by_rank.append(by_n)
+
+    for ri in range(n_ranks):
+        for name, ivs in comm_by_rank[ri].items():
+            peers = [comm_by_rank[rj].get(name, []) for rj in range(n_ranks) if rj != ri and comm_by_rank[rj].get(name)]
+            if not peers:
+                continue
+            cursors = [0] * len(peers)
+            for st, en, idx in ivs:
+                dur = en - st
+                all_overlap = True
+                for pi, plst in enumerate(peers):
+                    cur = cursors[pi]
+                    while cur < len(plst) and plst[cur][1] <= st:
+                        cur += 1
+                    cursors[pi] = cur
+                    best_ov = 0.0
+                    k = cur
+                    while k < len(plst) and plst[k][0] < en:
+                        ov = min(en, plst[k][1]) - max(st, plst[k][0])
+                        if ov > best_ov:
+                            best_ov = ov
+                        k += 1
+                    if best_ov < 0.5 * dur:
+                        all_overlap = False
+                        break
+                if all_overlap:
+                    protected[ri].add(idx)
+    return protected
 
 
 def summarize_dir(trace_dir: Path, expect_ranks: int = 0,
@@ -175,9 +307,19 @@ def summarize_dir(trace_dir: Path, expect_ranks: int = 0,
     if not Path(trace_dir).is_dir():
         raise core.ServedfloorError(f"no trace directory {str(trace_dir)!r}")
     rules = rules or load_rules()
-    classes = rules[1]
+    classify, classes = rules
     files = sorted(p for p in Path(trace_dir).rglob("*.json") if p.is_file())
-    ranks = [summarize_file(p, rules) for p in files]
+    parsed = [(p, *_parse_dispatch_rows(p, classify)) for p in files]
+    gpu_idxs = [i for i, item in enumerate(parsed) if item[4]]
+    protected_all: list[set[int]] = [set() for _ in parsed]
+    if len(gpu_idxs) >= 2:
+        gpu_prot = _find_concurrent_wire_comm([parsed[i] for i in gpu_idxs])
+        for gi, prot in zip(gpu_idxs, gpu_prot):
+            protected_all[gi] = prot
+    ranks = [
+        _summarize_rows(p, pid, first, last, rows, classes, protected_all[i])
+        for i, (p, pid, first, last, rows) in enumerate(parsed)
+    ]
     gpu = [r for r in ranks if r["kernels"] > 0]
     return {"schema": SCHEMA, "trace_dir": Path(trace_dir).name, "files": len(files),
             "processes_with_kernels": len(gpu),

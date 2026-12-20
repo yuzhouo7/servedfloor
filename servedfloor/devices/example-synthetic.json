@@ -200,5 +200,7 @@
     "examples/records-synthetic/rccl.jsonl": "b7bd344816eefdc472860f784e55d428c7dc08bde5cd36c361091d9e5919a559"
   },
   "note": "Illustrative values for docs and tests only.",
-  "kernel_min_note": "SYNTHETIC example"
+  "kernel_min_note": "SYNTHETIC example",
+  "hbm_read_mfma_gbps": 4000.0,
+  "hbm_read_stream_gbps": 4000.0
 }

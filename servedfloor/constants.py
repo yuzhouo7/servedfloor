@@ -29,28 +29,28 @@ TIER_NOTE: dict[str, str] = {
 BACKTEST_SOURCE = "bundled MI308X backtest (docs/throughput.md)"
 BACKTEST_N = 40
 BACKTEST_POSITIVE = 33
-BACKTEST_MEDIAN_ABS_ERROR = 0.029070
-BACKTEST_MAX_ABS_ERROR = 0.142347
-BACKTEST_SIGNED_MEDIAN_ERROR = 0.026802
-BACKTEST_SIGNED_MEAN_ERROR = 0.033722
-BACKTEST_UNSCALED_RATIO_RANGE: tuple[float, float] = (0.683878, 0.932550)  # measured / at-estimate tok/s
+BACKTEST_MEDIAN_ABS_ERROR = 0.027917
+BACKTEST_MAX_ABS_ERROR = 0.140835
+BACKTEST_SIGNED_MEDIAN_ERROR = 0.025599
+BACKTEST_SIGNED_MEAN_ERROR = 0.033401
+BACKTEST_UNSCALED_RATIO_RANGE: tuple[float, float] = (0.687063, 0.974400)  # measured / at-estimate tok/s
 
 # Empirical signed error quantiles (P / M - 1) on the 40-cell bundled backtest (calibrated tier).
 BACKTEST_ERROR_QUANTILES: dict[str, float] = {
-    "min": -0.040510,
-    "p10": -0.023972,
-    "p50": 0.026802,
-    "p90": 0.096758,
-    "max": 0.142347,
+    "min": -0.035332,
+    "p10": -0.023964,
+    "p50": 0.025599,
+    "p90": 0.094491,
+    "max": 0.140835,
 }
 
 # Equivalent asymmetric empirical rate-relative quantiles (M / P - 1) on the 40-cell bundled backtest.
 BACKTEST_RATE_REL_QUANTILES: dict[str, float] = {
-    "min": -0.124609,
-    "p10": -0.088222,
-    "p50": -0.026102,
-    "p90": 0.024561,
-    "max": 0.042220,
+    "min": -0.123449,
+    "p10": -0.086334,
+    "p50": -0.024960,
+    "p90": 0.024552,
+    "max": 0.036626,
 }
 
 # Observed signed median errors (P / M - 1) on the 20-cell independent node-transfer set

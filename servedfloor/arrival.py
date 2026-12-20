@@ -499,10 +499,45 @@ def analyze_arrival(
         if use_mode == "graph" else None
     )
 
+    # Estimate aligned step count and full-span step count so --unprofiled-ms is compared per step.
+    if use_mode == "graph" and aligned_graphs:
+        max_kc = max(g[0]["kernel_count"] for g in aligned_graphs)
+        steps_aligned = max(1, sum(1 for g in aligned_graphs if g[0]["kernel_count"] >= 0.7 * max_kc))
+        rank_steps = []
+        for r in ranks:
+            rmax = max((g["kernel_count"] for g in r["graphs"]), default=1)
+            rank_steps.append(max(1, sum(1 for g in r["graphs"] if g["kernel_count"] >= 0.7 * rmax)))
+        steps_in_span = max(steps_aligned, int(round(statistics.median(rank_steps))))
+    else:
+        # Eager mode: count bursts separated by > 5 ms gaps on rank 0's aligned collectives.
+        steps_aligned = 1
+        if use_mode == "eager" and aligned_sites:
+            prev_end = aligned_sites[0][0]["end"]
+            for site in aligned_sites[1:]:
+                if site[0]["ts"] - prev_end > 5000.0:
+                    steps_aligned += 1
+                prev_end = max(prev_end, site[0]["end"])
+        steps_in_span = steps_aligned
+
+    host_skew_absorbed = bool(
+        launch_stats is not None
+        and launch_stats["median_us"] >= 100.0
+        and arr_stats["median_us"] < 0.1 * launch_stats["median_us"]
+        and arr_stats["median_us"] < 50.0
+    )
+    skew_split = {
+        "host_submit_skew": launch_stats,
+        "device_arrival_skew": arr_stats,
+        "host_skew_absorbed": host_skew_absorbed,
+    }
+
     # Automatic 1-line attribution of what drives arrival skew.
     arr_med = arr_stats["median_us"]
     if arr_med < 10.0 and arr_stats["p90_us"] < 50.0:
-        diagnosis = "balanced rank arrival (minimal skew)"
+        if host_skew_absorbed:
+            diagnosis = "balanced rank arrival (minimal device skew; host submit skew absorbed before GPU barriers)"
+        else:
+            diagnosis = "balanced rank arrival (minimal skew)"
     elif use_mode == "graph" and launch_stats and pre_ar_stats:
         l_med = launch_stats["median_us"]
         p_med = pre_ar_stats["median_us"]
@@ -521,20 +556,24 @@ def analyze_arrival(
     profiler_amp = None
     if unprofiled_ms is not None:
         med_span = statistics.median(r["span_ms"] for r in ranks)
-        ratio = med_span / unprofiled_ms
+        profiled_step_ms = med_span / steps_in_span
+        ratio = profiled_step_ms / unprofiled_ms
         if not math.isfinite(ratio):
             raise core.ServedfloorError("profiler amplification ratio overflowed finite floating-point arithmetic")
         profiler_amp = {
             "unprofiled_ms": round(unprofiled_ms, 3),
             "profiled_span_ms": round(med_span, 3),
+            "steps_aligned": steps_aligned,
+            "steps_in_span": steps_in_span,
+            "profiled_step_ms": round(profiled_step_ms, 3),
             "aligned_collectives_span_ms": aligned_span_ms,
             "profile_over_unprofiled": round(ratio, 3),
             "amplified": ratio > 1.2,
         }
         if ratio > 1.2:
             warnings.append(
-                f"instrumented trace span ({med_span:.2f} ms) is {ratio:.2f}x the unprofiled reference "
-                f"({unprofiled_ms:.2f} ms); arrival skew may be profiler-amplified"
+                f"instrumented trace step ({profiled_step_ms:.2f} ms/step = {med_span:.2f} ms / {steps_in_span} steps) "
+                f"is {ratio:.2f}x the unprofiled reference ({unprofiled_ms:.2f} ms); arrival skew may be profiler-amplified"
             )
 
     site_records.sort(key=lambda x: (-x["arrival_spread_us"], x["site_index"]))
@@ -551,11 +590,13 @@ def analyze_arrival(
         },
         "graphs_aligned": graphs_aligned if use_mode == "graph" else None,
         "graphs_unmatched": graphs_unmatched if use_mode == "graph" else None,
+        "steps_aligned": steps_aligned,
         "collectives_aligned": total_aligned,
         "collectives_rejected": rejected_sites,
         "arrival_spread": arr_stats,
         "overlap_exec": ov_stats,
         "end_spread": end_stats,
+        "skew_split": skew_split,
         "latest_rank_counts": {str(k): v for k, v in latest_counts.items()},
         "tied_latest_count": tied_count,
         "dominant_late_rank": {"rank": dom_rank, "count": max_late, "share": round(dom_share, 4)},
@@ -612,10 +653,15 @@ def print_arrival_report(report: dict, top_n: int = 10) -> None:
         if lc:
             by_r = ", ".join(f"r{k}:{v:.0f}" for k, v in (gt.get("graph_launch_cpu_median_by_rank_us") or {}).items())
             print(f"  GraphLaunch CPU dur:    median {lc['median_us']:.1f} us | p90 {lc['p90_us']:.1f} us ({by_r})")
+        ss = report.get("skew_split") or {}
+        abs_tag = " [host submit skew absorbed on device]" if ss.get("host_skew_absorbed") else ""
+        print(f"  skew split (host/dev):  host submit median {ls['median_us']:.1f} us (max {ls['max_us']:.1f} us) vs "
+              f"device arrival median {arr['median_us']:.1f} us (sum {arr['sum_ms']:.2f} ms){abs_tag}")
     amp = report.get("profiler_amplification")
     if amp:
         tag = "AMPLIFIED" if amp["amplified"] else "within 1.2x"
-        print(f"  profiler check:         profiled span {amp['profiled_span_ms']:.2f} ms vs unprofiled "
+        print(f"  profiler check:         profiled step {amp['profiled_step_ms']:.2f} ms/step "
+              f"({amp['profiled_span_ms']:.2f} ms / {amp['steps_in_span']} steps) vs unprofiled "
               f"{amp['unprofiled_ms']:.2f} ms ({amp['profile_over_unprofiled']:.2f}x, {tag})")
     for w in report.get("warnings", []):
         print(f"  warning: {w}")

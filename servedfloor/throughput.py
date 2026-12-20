@@ -30,7 +30,6 @@ from .constants import (
     BACKTEST_SIGNED_MEAN_ERROR,
     BACKTEST_SIGNED_MEDIAN_ERROR,
     BACKTEST_SOURCE,
-    BACKTEST_UNSCALED_RATIO_RANGE,
     BANDS,
     INDEPENDENT_N,
     INDEPENDENT_POSITIVE,
@@ -167,9 +166,12 @@ def decode_est_ms(model: Model, device: dict, *, tp: int, ep: int, batch: int, c
 
 
 def prefill_est(model: Model, device: dict, *, tp: int, ep: int, new: int, cached: int, chunk: int,
-                decode_batch: int = 0, decode_rows: int = 1, decode_ctx: int | None = None) -> tuple[float, int]:
+                decode_batch: int = 0, decode_rows: int = 1, decode_ctx: int | None = None,
+                replay: bool = False, indexer_tables: bool = False,
+                q_split: bool | None = None) -> tuple[float, int]:
     run = prefill_run(model, device, tp=tp, ep=ep, new=new, chunk=chunk, cached=cached, decode_batch=decode_batch,
-                      decode_rows=decode_rows, decode_ctx=decode_ctx if decode_batch else None)
+                      decode_rows=decode_rows, decode_ctx=decode_ctx if decode_batch else None,
+                      replay=replay, indexer_tables=indexer_tables, q_split=q_split)
     return run["kernel_est_ms"], run["chunks"]
 
 
@@ -209,7 +211,8 @@ def _closed_loop(t_dec: float, t_mix: float, chunks: int, c: int, output: int, y
 
 class Workload:
     def __init__(self, model: Model, device: dict, *, tp: int, ep: int, rows: int, input_len: int, cached: int,
-                 output: int, chunk: int = 8192):
+                 output: int, chunk: int = 8192, replay: bool = False, indexer_tables: bool = False,
+                 q_split: bool | None = None):
         _need_positive(tp=tp, ep=ep, rows=rows)
         if (not _is_int(input_len) or input_len < 1 or not _is_int(output) or output < 2
                 or not _is_int(cached) or not 0 <= cached < input_len or not _is_int(chunk) or chunk < 1):
@@ -218,6 +221,9 @@ class Workload:
         self.model, self.device = model, device
         self.tp, self.ep, self.rows = tp, ep, rows
         self.input, self.cached, self.output, self.chunk = input_len, cached, output, chunk
+        self.replay = bool(replay)
+        self.indexer_tables = bool(indexer_tables)
+        self.q_split = q_split
         self.new = input_len - cached
         self.ctx = int(input_len + output / 2)
         self._est: dict[int, tuple[float, float, int]] = {}
@@ -228,7 +234,8 @@ class Workload:
             kw = dict(tp=self.tp, ep=self.ep)
             t_dec = decode_est_ms(self.model, self.device, batch=c, ctx=self.ctx, rows=self.rows, **kw)
             t_mix, n = prefill_est(self.model, self.device, new=self.new, cached=self.cached, chunk=self.chunk,
-                                   decode_batch=c - 1, decode_rows=self.rows, decode_ctx=self.ctx, **kw)
+                                   decode_batch=c - 1, decode_rows=self.rows, decode_ctx=self.ctx,
+                                   replay=self.replay, indexer_tables=self.indexer_tables, q_split=self.q_split, **kw)
             self._est[c] = (t_dec, t_mix, n)
         return self._est[c]
 
@@ -295,7 +302,8 @@ def calibration(model: Model, device: dict, *, tp: int, ep: int, rows: int, chun
                 cases: list[tuple[str, dict]] = (),
                 decode_ratio: dict[int, float | list[float] | tuple[float, ...]] | None = None,
                 prefill_ratio: float | list[float] | tuple[float, ...] | None = None,
-                bench: list[dict] = ()) -> dict:
+                bench: list[dict] = (),
+                replay: bool = False, indexer_tables: bool = False, q_split: bool | None = None) -> dict:
     """Ratios from measured decode-step cases (k_dec per batch), prefill TTFT cases (k_pf) and benchmark cells.
 
     A benchmark cell fits k_pf when decode ratios are known, otherwise one ratio for both phases.  Repeated
@@ -332,7 +340,8 @@ def calibration(model: Model, device: dict, *, tp: int, ep: int, rows: int, chun
             c_new = _req_int(lay, "new", f"calibration case {name} layout")
             c_cached = _req_int(lay, "cached", f"calibration case {name} layout", min_val=0, default=0)
             c_chunk = _req_int(lay, "chunk", f"calibration case {name} layout", default=chunk)
-            est, _ = prefill_est(cm, device, tp=c_tp, ep=c_ep, new=c_new, cached=c_cached, chunk=c_chunk)
+            est, _ = prefill_est(cm, device, tp=c_tp, ep=c_ep, new=c_new, cached=c_cached, chunk=c_chunk,
+                                 replay=replay, indexer_tables=indexer_tables, q_split=q_split)
             k = case["measured_ttft_s"] * 1e3 / est
             k_pf.append(k)
             pf_new.append(c_new)
@@ -389,7 +398,8 @@ def calibration(model: Model, device: dict, *, tp: int, ep: int, rows: int, chun
                                    f"output {key[3]}, yield {key[4]:g}) with tok_s {shapes[key]['output_tok_s']:g} and "
                                    f"{meas:g}; give one (their mean, if they are repeats)")
         shapes[key] = cell
-        w = Workload(model, device, tp=tp, ep=ep, rows=rows, input_len=inp, cached=cached, output=out, chunk=ch)
+        w = Workload(model, device, tp=tp, ep=ep, rows=rows, input_len=inp, cached=cached, output=out, chunk=ch,
+                     replay=replay, indexer_tables=indexer_tables, q_split=q_split)
         tag = cell.get("label", f"C{c} in {inp} cached {cached}")
         check_yield(y, rows)
         if kd and kp is None:
@@ -645,13 +655,33 @@ def _calibration_cost(cal: dict, n_cells: int) -> dict:
     }
 
 
+def _calibrated_profile_summary(model: Model) -> dict:
+    cal_on = model.spec.get("calibrated_on") or {}
+    return {
+        "model": model.spec["name"],
+        "scenario": model.scenario,
+        "engine": cal_on.get("engine"),
+        "version": cal_on.get("version"),
+        "device": cal_on.get("device"),
+        "trace": cal_on.get("trace"),
+    }
+
+
 def print_prediction(w: Workload, cal: dict, res: list[dict]) -> None:
     if not res:
         return
     m = w.model
     scen = f" ({m.scenario})" if m.scenario else ""
+    pf_opts = [lbl for lbl, on in (("replay", w.replay), ("indexer-tables", w.indexer_tables),
+                                   ("prefill-q-split", w.q_split)) if on]
+    pf_tag = ("  prefill: " + ", ".join(pf_opts)) if pf_opts else ""
     print(f"{m.spec['name']}{scen} on {w.device['name']}  TP{w.tp}/EP{w.ep}  rows {w.rows}  closed loop: input {w.input} "
-          f"(cached {w.cached}), output {w.output}, chunk {w.chunk}, yield {res[0]['yield']:g}")
+          f"(cached {w.cached}), output {w.output}, chunk {w.chunk}, yield {res[0]['yield']:g}{pf_tag}")
+    prof = _calibrated_profile_summary(m)
+    stack_parts = [str(prof[k]) for k in ("engine", "version") if prof.get(k)]
+    stack_desc = " ".join(stack_parts) if stack_parts else "unrecorded engine version"
+    dev_desc = f" on {prof['device']}" if prof.get("device") else ""
+    print(f"calibrated_profile: {m.spec['name']}{scen} (counts calibrated on {stack_desc}{dev_desc})")
     print(f"calibration: {cal['tier']} - {TIER_NOTE[cal['tier']]}")
     for s in cal["sources"]:
         print(f"  {s['kind']:<22} {s['case']:<34} ratio {s['ratio']:.3f}" + (f" at B{s['batch']}" if "batch" in s else ""))
@@ -666,9 +696,9 @@ def print_prediction(w: Workload, cal: dict, res: list[dict]) -> None:
             parts.append(f"k_pf n={kpr['n']} {kpr['min']:.3f}-{kpr['max']:.3f} (spread {kpr['spread']:.3f})")
         print("  repeatability spread (propagated): " + "; ".join(parts))
     if cal["tier"] == "uncalibrated":
-        rlo, rhi = BACKTEST_UNSCALED_RATIO_RANGE
-        print(f"  on the bundled MI308X benchmarks the measured rate was {rlo:.2f}-{rhi:.2f}x this number; calibrate with "
-              "--calibrate or --bench before using it")
+        print(f"  uncalibrated kernel-level estimate from calibrated_profile {m.spec['name']}{scen} "
+              f"({stack_desc}{dev_desc}); live serving rates can be faster or slower depending on stack — "
+              "calibrate with --calibrate or --bench before treating as a prediction")
     band = res[0]["band"]
     interval_rows = [r for r in res if band is not None and r["output_tok_s"]["low"] is not None]
     has_interval = bool(interval_rows)
@@ -1266,11 +1296,15 @@ def run_cli(a) -> int:
     pf_ratio = getattr(a, "prefill_ratio", None)
     if isinstance(pf_ratio, list) and len(pf_ratio) == 1:
         pf_ratio = pf_ratio[0]
+    replay = bool(getattr(a, "replay", False))
+    indexer_tables = bool(getattr(a, "indexer_tables", False))
+    q_split = getattr(a, "prefill_q_split", None)
     cal = calibration(model, dev, tp=a.tp, ep=a.ep, rows=a.rows, chunk=a.chunk, cases=load_cases(a.calibrate or []),
                       decode_ratio=kd or None, prefill_ratio=pf_ratio,
-                      bench=[parse_bench(s) for s in a.bench or []])
+                      bench=[parse_bench(s) for s in a.bench or []],
+                      replay=replay, indexer_tables=indexer_tables, q_split=q_split)
     w = Workload(model, dev, tp=a.tp, ep=a.ep, rows=a.rows, input_len=a.input, cached=a.cached, output=a.output,
-                 chunk=a.chunk)
+                 chunk=a.chunk, replay=replay, indexer_tables=indexer_tables, q_split=q_split)
     bias = getattr(a, "bias", 0.0)
     yield_grid = getattr(a, "yield_grid", None)
     res = predict(w, cal, a.concurrency, yld, tuple(a.yield_range) if a.yield_range else None,
@@ -1279,8 +1313,10 @@ def run_cli(a) -> int:
     if a.json:
         _write_text(a.json, json.dumps({
             "model": str(a.model), "device": dev["name"],
+            "calibrated_profile": _calibrated_profile_summary(model),
             "workload": {"tp": a.tp, "ep": a.ep, "rows": a.rows, "input": a.input,
                          "cached": a.cached, "output": a.output, "chunk": a.chunk,
+                         "replay": replay, "indexer_tables": indexer_tables, "prefill_q_split": q_split,
                          "yield": yld, "yield_range": a.yield_range, "yield_grid": yield_grid,
                          "bias": bias},
             "calibration": cal,
