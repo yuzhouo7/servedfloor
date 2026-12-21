@@ -67,7 +67,7 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
             paths = []
             # 4 ranks, 3 steps. On each of 4 AllReduce calls, a DIFFERENT rank is slow by 5 ms
             # so every rank sums to ~5.04 ms, while true concurrent wire time is 4 * 10 us = 0.04 ms!
-            # Also include dsv41_mono_k2 (fused internal sync) and 1 extra boundary AR on rank 1 ([4,5,4,4]).
+            # Also include fused_attn_decode (fused internal sync) and 1 extra boundary AR on rank 1 ([4,5,4,4]).
             for r in range(4):
                 evs: list[dict] = []
                 for s in range(3):
@@ -76,7 +76,7 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
                     t = 0.0
                     for call in range(4):
                         slow = 5000.0 if call == r else 0.0
-                        k.append(("aiter::dsv41_mono_k2_s6_tp4", t, 50.0, 6))
+                        k.append(("aiter::fused_attn_decode_k2_s6_tp4", t, 50.0, 6))
                         k.append(("lamportAllReduceWaveSplit", t + 50.0 + (5000.0 - slow), 10.0 + slow, 6))
                         t += 5070.0
                     if r == 1:
@@ -150,14 +150,14 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
 
     def test_p0_3_builtin_and_model_diagnose_rules_and_user_precedence(self):
         for attn_name in (
-            "aiter::dsv41_mono_k1_s6_tp4_r1_tl0_f1_i0_m0",
-            "aiter::dsv41_mono_k2_s24_tp4_r1_tl0_i0_m0",
+            "aiter::fused_attn_decode_k1_s6_tp4",
+            "aiter::fused_attn_decode_k2_s24_tp4",
             "topk942::topK512CompactRegs",
-            "sparse_attn_decode_gfx950_bf16",
+            "sparse_attn_decode_bf16",
             "paged_attn_bf16_v2",
         ):
             self.assertEqual(diagnose.classify_kernel(attn_name), "attention", attn_name)
-        for moe_name in ("dsv41_front_kernel", "_dsv41_router_reduce_top6"):
+        for moe_name in ("topkGatingSoftplusSqrt", "opus_moe_sorting_kernel"):
             self.assertEqual(diagnose.classify_kernel(moe_name), "moe", moe_name)
 
         dsv = sf.Model("dsv41", "fp8_attention_mono")
@@ -165,11 +165,10 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
         for other_name in (
             "Cijk_Ailk_Bljk_BBS_BH_MT16x16x512",
             "wvSplitK_hf_sml_<__hip_bfloat16>",
-            "_dsv41_router_gemm_splitk",
-            "_se_gu_splitk",
-            "_se_swiglu_reduce",
-            "_se_down_fused_add",
-            "_markov_vec_step_kernel",
+            "kernel_gemm_xdl_cshuffle_v3",
+            "fp8gemm_blockscale_tn",
+            "act_and_mul_kernel",
+            "dynamic_per_group_scaled_quant_kernel",
         ):
             self.assertEqual(cls_dsv(other_name), "other", other_name)
 
@@ -253,7 +252,7 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
             self.assertTrue(diff_amp["summary"]["withheld"])
             self.assertTrue(any("profiler_amplified" in r for r in diff_amp["summary"]["withheld_reasons"]))
 
-    def test_p1_1_float_rows_and_tokens_and_dsv41_mono_tables(self):
+    def test_p1_1_float_rows_and_tokens_and_fused_mla_tables(self):
         dsv_mono = sf.Model("dsv41", "fp8_attention_mono")
         r_flt = core.decode_step(dsv_mono, MI308X, tp=4, ep=4, batch=4, ctx=98304, rows=4.25)
         self.assertEqual(r_flt["rows"], 4.25)
@@ -267,7 +266,7 @@ class P0DiagnoseAndArrivalFixes(unittest.TestCase):
         pf = core.prefill_run(dsv_mono, MI308X, tp=4, ep=4, new=8192, chunk=8192)
         self.assertGreater(pf["gemm_measured_share"], 0.70)
 
-        sc = core.kernel_selfcheck(MI308X)["attn:attn_dsv41_mono_fp8"]
+        sc = core.kernel_selfcheck(MI308X)["attn:attn_fused_mla_fp8"]
         self.assertEqual(len(sc), 3)
         self.assertLess(max(abs(x["err"]) for x in sc), 0.10)
 
@@ -608,6 +607,35 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
             s_inc = rocprof.summarize_dir(sub_inc, expect_ranks=4)
             self.assertFalse(s_inc["complete"])
             self.assertGreater(s_inc["ranks"][0]["comm_wait_ms"], 45.0)
+
+            # All-stalled wide-spread stratum (e.g. single-rank staggered-window excerpt: 17x cross_device_reduce
+            # spanning 2.57..224.3 ms + 1 fast 36 us / 1 waited 21 ms allgather) MUST strip waits cleanly!
+            stalled_doc = {
+                "rocprofiler-sdk-tool": [{
+                    "metadata": {"pid": 101},
+                    "kernel_symbols": [
+                        {"kernel_id": 1, "formatted_kernel_name": "_ZN5aiter26cross_device_reduce_2stageEv"},
+                        {"kernel_id": 2, "formatted_kernel_name": "ddaAllGatherIpc"},
+                    ],
+                    "buffer_records": {"kernel_dispatch": []},
+                }]
+            }
+            st_disps = stalled_doc["rocprofiler-sdk-tool"][0]["buffer_records"]["kernel_dispatch"]
+            t = 1_000_000
+            st_disps.append({"dispatch_info": {"kernel_id": 2, "grid_size": 12288}, "start_timestamp": t, "end_timestamp": t + 36_000})
+            t += 100_000
+            st_disps.append({"dispatch_info": {"kernel_id": 2, "grid_size": 4608}, "start_timestamp": t, "end_timestamp": t + 21_020_000})
+            t += 22_000_000
+            for dur_ms in (2.57, 23.3, 23.5, 23.7, 24.2, 24.6, 46.8, 47.0, 47.6, 47.6, 47.8, 47.8, 47.8, 47.8, 54.9, 166.8, 224.3):
+                dur_ns = int(dur_ms * 1_000_000)
+                st_disps.append({"dispatch_info": {"kernel_id": 1, "grid_size": 30720}, "start_timestamp": t, "end_timestamp": t + dur_ns})
+                t += dur_ns + 500_000
+            f_st = d / "all_stalled.json"
+            f_st.write_text(json.dumps(stalled_doc), encoding="utf-8")
+            s_st = rocprof.summarize_file(f_st)
+            self.assertEqual(s_st["comm_wait_calls"], 18)
+            self.assertGreater(s_st["comm_wait_ms"], 10 * s_st["class_ms"]["comm"])
+            self.assertLess(s_st["comm_median_ms"], 1.0)
 
     def test_p0_9_dsv41_engram_proj_is_tp_split(self):
         dsv = sf.Model("dsv41")

@@ -39,12 +39,12 @@ _COMM_RE = re.compile(
 )
 _MOE_RE = re.compile(
     r"fmoe|moe_gemm|moe_ck|fused_moe|moe_align|moe_sort|MoeSortingMultiPhaseKernel|topk_reg|topkGating|"
-    r"grouped_gemm|ep_dispatch|ep_combine|dsv41_front_kernel|_dsv41_router_reduce_top\d+",
+    r"grouped_gemm|ep_dispatch|ep_combine",
     re.I,
 )
 _ATTN_RE = re.compile(
     r"mla_|kn_mla|flash_attn|flash_fwd|flashinfer|paged_attention|paged_attn|pa_fwd|mqa_logits|topKPerRow|top_?k_?per_?row|"
-    r"topk\w*(?:decode|prefill)|topk942|topK512|dsv41_mono_k[12]_|mega_attn|"
+    r"topk\w*(?:decode|prefill)|topk942|topK512|"
     r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
     re.I,
 )
@@ -1192,7 +1192,7 @@ def diagnose_traces(
         calls = statistics.median(calls_s)
 
         # Evaluate sync-skew & alignment over active steps so adaptive-verification kernel variants
-        # (e.g. mono_k2_s24 on half the steps, mono_k2_s28 on the other half) are still detected cleanly.
+        # (e.g. an s24 fused-sync kernel on half the steps and an s28 variant on the other half) are still detected cleanly.
         act_n = len(active_idxs)
         act_min = statistics.median(min_s[i] for i in active_idxs) if act_n else 0.0
         act_max = statistics.median(max_s[i] for i in active_idxs) if act_n else 0.0

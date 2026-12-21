@@ -108,11 +108,11 @@ target = ['\.attn\.(wq_a|wkv|wq_b|wo_a|wo_b)\.weight$']
 [scenarios.fp8_attention_mono.parallel]
 target_allreduce_per_layer = 1
 
-# Measured MI308X DSV4.1 monokernel (dsv41_mono_k1 + dsv41_mono_k2) decode attention curve on the 40 target
-# layers (draft layers run BF16 sparse-decode analytically). Prefill runs unfused GEMMs (`decode_only = true`).
+# Measured MI308X fused FP8 MLA decode attention curve on the 40 target layers
+# (draft layers run BF16 sparse-decode analytically). Prefill runs unfused GEMMs (`decode_only = true`).
 [[scenarios.fp8_attention_mono.kv_groups]]
 name = "swa-128"
-attn_family = "attn_dsv41_mono_fp8"
+attn_family = "attn_fused_mla_fp8"
 attn_kind = "mla"
 attn_head_dim = 512
 kernels = 2
@@ -240,27 +240,27 @@ lm_head = "other"
 
 # Model-aligned trace kernel classification rules (auto-loaded by `servedfloor diagnose --model dsv41`;
 # user `--rules` still takes precedence). Keeps trace buckets aligned 1:1 with `[gemm_class]` above so
-# shared-expert / router / lm_head / markov GEMMs land in `other` instead of an orphaned `gemm` bucket.
+# shared-expert / router / lm_head GEMMs land in `other` instead of an orphaned `gemm` bucket.
 [[diagnose_rules]]
 class = "comm"
-pattern = 'lamportAllReduce|allgather_lastdim|cross_device_reduce|allreduce_fusion|xgmi_ipc_allgather'
+pattern = 'lamportAllReduce|allgather_lastdim|cross_device_reduce|allreduce_fusion'
 
 [[diagnose_rules]]
 class = "attention"
-pattern = 'dsv41_mono_k[12]_|sparse_attn_decode_gfx950|paged_attn_bf16|mega_attn|topk942::topK512|topK512CompactRegs|topK512DecodeChunks|fp8_paged_mqa_logits'
+pattern = 'fused_attn_decode|sparse_attn_decode|paged_attn_bf16|topk942::topK512|topK512CompactRegs|topK512DecodeChunks|fp8_paged_mqa_logits'
 
 [[diagnose_rules]]
 class = "moe"
-pattern = 'topkGatingSoftplusSqrt|opus_moe_sorting|kernel_moe_gemm|dsv41_front_kernel|_dsv41_router_reduce_top\d+'
+pattern = 'topkGatingSoftplusSqrt|opus_moe_sorting|kernel_moe_gemm'
 
 [[diagnose_rules]]
 class = "other"
 decode_only = true
-pattern = 'Cijk_|wvSplitK|kernel_gemm_xdl_cshuffle|fp8gemm_|_dsv41_router_gemm_splitk|_se_gu_splitk|_se_swiglu_reduce|_se_down_fused_add|_markov_vec_step_kernel|_markov_mfma_step_kernel|_markov_last_kernel'
+pattern = 'Cijk_|wvSplitK|kernel_gemm_xdl_cshuffle|fp8gemm_'
 
 [[diagnose_rules]]
 class = "other"
-pattern = 'mhc_seam|gptj_rope_tail|act_and_mul|dynamic_per_group_scaled_quant|gumbel_sample|gumbel_combine'
+pattern = 'act_and_mul|dynamic_per_group_scaled_quant|gumbel_sample|gumbel_combine'
 
 [fuse]
 '\.attn\.compressor\.(wkv|wgate)\.weight$' = "fused_compressor"

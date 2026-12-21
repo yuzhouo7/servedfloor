@@ -121,20 +121,25 @@ def _payload_bucket(name: str, info: dict, rec: dict) -> str:
     return "default"
 
 
-def _stratum_wait_reference(durs_ms: list[float]) -> tuple[float, float]:
+def _stratum_wait_reference(
+    durs_ms: list[float],
+    rank_fast_ref_ms: float | None = None,
+    same_kernel_fast_ref_ms: float | None = None,
+) -> tuple[float, float]:
     """Return (reference_ms, wait_threshold_ms) for one collective (name, payload_bucket) stratum.
 
     Replaces the blanket 1 ms cutoff with a scale-free bimodal gap detector so legitimate multi-ms
     prefill/RDMA collectives (whether 1.8 ms, 12 ms, or 50 ms) are never truncated just because tiny
     20 us barriers share the same kernel name, while true staggered-window wait spikes (>= 20x jump
-    above a lower mode) are still stripped accurately.
+    above a lower mode, or an all-stalled wide-spread stratum with max >= 20x min and max >= 2x median)
+    are still stripped accurately.
     """
     if not durs_ms:
         return 0.0, math.inf
     s = sorted(durs_ms)
     n = len(s)
     med = statistics.median(s)
-    # Check for bimodal staggered-window split where a real lower mode (>= max(2, 5% of calls)) sits >= 20x
+    # 1. Bimodal staggered-window split where a real lower mode (>= max(2, 5% of calls)) sits >= 20x
     # below the upper cluster (e.g. 24 fast 14 us calls + 24 wait 25 ms calls, or 10x 15 us + 2x 25 ms).
     min_mode = max(2, math.ceil(0.05 * n))
     best_split = None
@@ -155,6 +160,25 @@ def _stratum_wait_reference(durs_ms: list[float]) -> tuple[float, float]:
             break
     if best_split is not None:
         return best_split
+    # 2. All-stalled / wide-spread stratum: a single (kernel, payload_bucket) spanning >= 20x from min to max
+    # whose upper tail is NOT a tight payload mode (max >= 2x median) reflects staggered-window peer waits.
+    if n >= 2 and s[0] > 0 and s[-1] >= WAIT_FACTOR * s[0] and s[-1] >= 2.0 * med:
+        if (
+            rank_fast_ref_ms is not None
+            and 0 < rank_fast_ref_ms < WAIT_FLOOR_MS
+            and s[0] > max(WAIT_FLOOR_MS, WAIT_FACTOR * rank_fast_ref_ms)
+        ):
+            return rank_fast_ref_ms, max(WAIT_FLOOR_MS, WAIT_FACTOR * rank_fast_ref_ms)
+        thresh = WAIT_FACTOR * s[0] if s[0] <= WAIT_FLOOR_MS else max(WAIT_FLOOR_MS, 2.0 * s[0])
+        return s[0], thresh
+    # 3. Single-call bucket whose same kernel already has a sub-ms fast bucket on this rank.
+    if (
+        n == 1
+        and same_kernel_fast_ref_ms is not None
+        and 0 < same_kernel_fast_ref_ms < WAIT_FLOOR_MS
+        and s[0] > max(WAIT_FLOOR_MS, WAIT_FACTOR * same_kernel_fast_ref_ms)
+    ):
+        return same_kernel_fast_ref_ms, max(WAIT_FLOOR_MS, WAIT_FACTOR * same_kernel_fast_ref_ms)
     return med, WAIT_FACTOR * med
 
 
@@ -213,10 +237,23 @@ def _summarize_rows(path: Path, pid, first, last, rows: list[tuple], classes: tu
                     concurrent_wire_indices: set[int] | None = None) -> dict:
     # Stratify collectives by (kernel_name, payload_bucket) so distinct message sizes never distort one another.
     by_stratum: dict[tuple[str, str], list[float]] = defaultdict(list)
+    fast_by_kernel: dict[str, list[float]] = defaultdict(list)
+    fast_all: list[float] = []
     for name, cls, ms, _st, _en, bucket in rows:
         if cls == "comm":
             by_stratum[(name, bucket)].append(ms)
-    stratum_ref = {key: _stratum_wait_reference(vals) for key, vals in by_stratum.items()}
+            if 0 < ms < WAIT_FLOOR_MS:
+                fast_by_kernel[name].append(ms)
+                fast_all.append(ms)
+    rank_fast_ref = statistics.median(fast_all) if fast_all else None
+    stratum_ref = {
+        key: _stratum_wait_reference(
+            vals,
+            rank_fast_ref_ms=rank_fast_ref,
+            same_kernel_fast_ref_ms=statistics.median(fast_by_kernel[key[0]]) if fast_by_kernel.get(key[0]) else None,
+        )
+        for key, vals in by_stratum.items()
+    }
 
     by_class = dict.fromkeys(classes, 0.0)
     calls = dict.fromkeys(classes, 0)

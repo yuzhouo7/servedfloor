@@ -85,8 +85,8 @@ moe:moe_aiter_bf16         point    extrapolated      3        44.5%      46.4% 
 moe:moe_aiter_bf16         point    measured          5        16.5%      28.3%          -
 moe:moe_aiter_fp8          point    extrapolated      7         8.0%      40.5%          -
 moe:moe_aiter_fp8          point    measured         41         4.0%      15.8%          -
-attn:attn_dsv41_mono_fp8   point    extrapolated      2         3.6%       5.7%          -
-attn:attn_dsv41_mono_fp8   point    measured          1         1.3%       1.3%          -
+attn:attn_fused_mla_fp8    point    extrapolated      2         3.6%       5.7%          -
+attn:attn_fused_mla_fp8    point    measured          1         1.3%       1.3%          -
 attn:attn_aiter_mla_fp8    point    extrapolated      8         2.1%       5.4%          -
 attn:attn_aiter_mla_fp8    point    measured         12         0.9%       4.0%          -
 attn:attn_indexer_fp8      point    extrapolated     12        19.3%      66.4%          -

@@ -118,4 +118,4 @@ A worked case: [one ROCm optimisation of this model](https://github.com/yuzhouo7
 
 ## Status
 
-0.10.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
+0.10.1, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.

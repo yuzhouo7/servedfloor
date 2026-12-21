@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (0.y.z: the model TOML, device-profile and validation-case formats may still change in a minor release).
 
+## [0.10.1] - 2026-12-21
+
+Patch release fixing `rocprof` collective wait stripping on all-stalled single-rank traces and replacing stack-specific kernel pattern tokens with generic public names.
+
+### Fixed
+
+- **`rocprof` all-stalled stratum wait stripping**: `_stratum_wait_reference` now detects single-rank staggered-window traces where every call of a collective stratum is stalled (`max >= 20× min` and `max >= 2× median`, plus single-call outliers when the same kernel has a sub-ms bucket on that rank), stripping peer wait spikes against the rank's sub-ms collective baseline while preserving tight legitimate multi-ms prefill/RDMA collectives (`100× 1.8 ms`, `100× 12 ms`).
+- **Public kernel family & rule naming**: renamed the bundled fused FP8 MLA decode table from stack-specific naming to `attn_fused_mla_fp8` and restricted built-in `diagnose` / `dsv41.toml` `[[diagnose_rules]]` regexes to generic upstream vLLM/AITER/CK/hipBLASLt kernels (stack-specific custom kernels belong in `--rules FILE`).
+
 ## [0.10.0] - 2026-12-21
 
 Full MI308X toolchain audit release covering multi-rank trace de-skewing, target/draft collective accounting, profiler-amplification & diff-attribution safety gates, multi-stream overlap analysis, op-aware MFMA vs. streaming HBM bandwidth separation, DSV4.1 monokernel/engram model fixes, GLM-5.3 `rocm_sharded_indexer`/`rocm_fused_mtp`/`rocm_fused_mtp_topk` serving profiles, and hardened `steps`/`window`/`rocprof`/`kernel`/`throughput`/`collect` workflows.
@@ -15,7 +24,7 @@ Full MI308X toolchain audit release covering multi-rank trace de-skewing, target
   - `diagnose` / `decode` fractional `--rows` (≥1.0) and `diagnose --tokens T` for adaptive speculative verification.
   - `arrival` per-step `--unprofiled-ms` normalization (`steps_in_span`) and explicit `skew_split` (`host_submit_skew` vs. `device_arrival_skew` + `host_skew_absorbed`).
 - **Op-aware HBM read rates (`hbm_read_mfma_gbps` vs. `hbm_read_stream_gbps`)**: `mi308x` splits trace-fitted MFMA/MoE read rate (`4924.3 GB/s`) from streaming micro-benchmark rate (`3124.3 GB/s`); non-MFMA streaming ops (activations, sampling, analytical KV/top-k, pure-memory `kernel_tag`) use `hbm_read_stream_gbps` while preserving whole-step `roofline_ms` backward compatibility (`t_mem_op_aware_ms` exposed alongside).
-- **DSV4.1 MI308X monokernel table & model rules**: added 3 trace-measured `attn_dsv41_mono_fp8` decode rows (`s6/s18/s24`, overall LOO selfcheck median `1.6%`: `1.3%` in-range / `3.6%` extrapolated) to `examples/records-mi308x/extra.jsonl` and `devices/mi308x.json`, `[scenarios.fp8_attention_mono.fold] decode_only = true` (prefill `gemm_measured_share` `0.21 -> 0.74`), and model-bundled `[[diagnose_rules]]` aligned 1:1 with `[gemm_class]` (auto-loaded by `diagnose --model`, overridden by user `--rules`).
+- **DSV4.1 MI308X fused FP8 MLA table & model rules**: added 3 trace-measured fused FP8 MLA decode rows (`B=1/3/4 × rows=6`, overall LOO selfcheck median `1.6%`: `1.3%` in-range / `3.6%` extrapolated) to `examples/records-mi308x/extra.jsonl` and `devices/mi308x.json`, `[scenarios.fp8_attention_mono.fold] decode_only = true` (prefill `gemm_measured_share` `0.21 -> 0.74`), and model-bundled `[[diagnose_rules]]` aligned 1:1 with `[gemm_class]` (auto-loaded by `diagnose --model`, overridden by user `--rules`).
 - **GLM-5.3 serving profiles (`models/glm53.toml`)**: added `rocm_sharded_indexer` (`q_heads_split = true` on `indexer-scan` & `mtp-indexer-scan`, cutting 256K C8 attention `32.14 -> 5.91 ms`), `rocm_fused_mtp` (2-graph fused MTP + TP-sharded indexer), and `rocm_fused_mtp_topk` (fused MTP + single-pass LDS Top-K, 2 indexer kernels/layer).
 - **`servedfloor-collect` / `kernelbench` MoE realism**: added MTP5 multiples-of-6 (`6, 12, 18, 24, 30, 36, 42`) to `DEFAULT_M`, `MOE_TOKENS`, `BMM_M`; cold-MALL weight-slot rotation (`--moe-cold-mall-mib`, default `384 MiB`), Zipf/power-law routing (`--moe-routing`, `--moe-zipf-alpha`), and EP `local_expert_mask` (`--moe-ep-mask/--no-moe-ep-mask`, `ep` & `global_experts` metadata).
 - **`throughput --replay` & `--indexer-tables`**, **`steplog` decode bucketing (`--ctx`) / multi-prompt detection / `--replay` divergence warnings**, **`window judge` `PREFILL_CONTAMINATION` (`--allow-mixed`) & `QUEUEING_DETECTED` (`--max-waiting`)**, and **`kernel --help` JSONL schema docs + fail-fast schema validation**.
