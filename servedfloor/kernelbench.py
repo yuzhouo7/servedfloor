@@ -606,10 +606,23 @@ def _aiter_pa_fn(b, shape, batch, rows, ctx):
                                               None, "auto", one, one)
 
 
+def _vllm_fa_version(torch, dev) -> int:
+    """The FlashAttention version vLLM's FLASH_ATTN backend picks on this GPU, from vLLM's own selector (FA3 on Hopper,
+    FA4 on SM100 where built, else FA2); without it, the same default by compute capability."""
+    for mod in ("vllm.v1.attention.backends.fa_utils", "vllm.attention.utils.fa_utils"):
+        try:
+            v = __import__(mod, fromlist=["get_flash_attn_version"]).get_flash_attn_version()
+        except Exception:
+            continue
+        if v:
+            return int(v)
+    return 3 if torch.cuda.get_device_capability(dev)[0] == 9 else 2
+
+
 def _vllm_fa_fn(b, shape, batch, rows, ctx, causal=False):
     """vLLM's FLASH_ATTN backend call: `flash_attn_varlen_func` over a paged cache (block size 16, `block_table`,
-    `seqused_k`), the call the engine makes for decode and prefill, at the FlashAttention version vLLM picks (3 on
-    Hopper and later, else 2). Only a build without it falls back to `flash_attn_with_kvcache` on a contiguous cache,
+    `seqused_k`), the call the engine makes for decode and prefill, at the FlashAttention version vLLM's selector picks
+    (2 on Ampere and Ada). Only a build without it falls back to `flash_attn_with_kvcache` on a contiguous cache,
     a different kernel launch; the returned callable names its entry point (`.entry`) and each record keeps it."""
     torch = b.torch
     qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
@@ -635,7 +648,7 @@ def _vllm_fa_fn(b, shape, batch, rows, ctx, causal=False):
     cu_q = torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32)
     seqused_k = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
     block_table = torch.arange(batch * nblk, device=b.dev, dtype=torch.int32).view(batch, nblk).contiguous()
-    fa_ver = 3 if torch.cuda.get_device_capability(b.dev)[0] >= 9 else 2
+    fa_ver = _vllm_fa_version(torch, b.dev)
     fn = lambda: flash_attn_varlen_func(  # noqa: E731
         q, kc, vc, max_seqlen_q=rows, cu_seqlens_q=cu_q, max_seqlen_k=ctx,
         seqused_k=seqused_k, block_table=block_table, causal=causal, fa_version=fa_ver,
