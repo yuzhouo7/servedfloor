@@ -607,20 +607,26 @@ def _aiter_pa_fn(b, shape, batch, rows, ctx):
 
 
 def _vllm_fa_fn(b, shape, batch, rows, ctx, causal=False):
+    """vLLM's FLASH_ATTN backend call: `flash_attn_varlen_func` over a paged cache (block size 16, `block_table`,
+    `seqused_k`), the call the engine makes for decode and prefill, at the FlashAttention version vLLM picks (3 on
+    Hopper and later, else 2). Only a build without it falls back to `flash_attn_with_kvcache` on a contiguous cache,
+    a different kernel launch; the returned callable names its entry point (`.entry`) and each record keeps it."""
     torch = b.torch
     qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
     dt = torch.bfloat16
     try:
-        from vllm.vllm_flash_attn import flash_attn_with_kvcache
+        from vllm.vllm_flash_attn import flash_attn_varlen_func
     except ImportError:
-        flash_attn_with_kvcache = None
-    if flash_attn_with_kvcache is not None:
+        flash_attn_varlen_func = None
+    if flash_attn_varlen_func is None:
+        from vllm.vllm_flash_attn import flash_attn_with_kvcache
         q = torch.randn(batch, rows, qh, hd, device=b.dev, dtype=dt)
         kc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
         vc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
         lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
-        return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=causal)
-    from vllm.vllm_flash_attn import flash_attn_varlen_func
+        fn = lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=causal)  # noqa: E731
+        fn.entry = "flash_attn_with_kvcache(contiguous)"
+        return fn
     block_size = 16
     nblk = max(1, math.ceil(ctx / block_size))
     q = torch.randn(batch * rows, qh, hd, device=b.dev, dtype=dt)
@@ -630,10 +636,12 @@ def _vllm_fa_fn(b, shape, batch, rows, ctx, causal=False):
     seqused_k = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
     block_table = torch.arange(batch * nblk, device=b.dev, dtype=torch.int32).view(batch, nblk).contiguous()
     fa_ver = 3 if torch.cuda.get_device_capability(b.dev)[0] >= 9 else 2
-    return lambda: flash_attn_varlen_func(
+    fn = lambda: flash_attn_varlen_func(  # noqa: E731
         q, kc, vc, max_seqlen_q=rows, cu_seqlens_q=cu_q, max_seqlen_k=ctx,
         seqused_k=seqused_k, block_table=block_table, causal=causal, fa_version=fa_ver,
     )
+    fn.entry = f"flash_attn_varlen_func(paged,fa{fa_ver})"
+    return fn
 
 
 def _vllm_rocm_fn(b, shape, batch, rows, ctx, causal=False):
@@ -884,7 +892,8 @@ def run_attn_prefill(b, shapes: list[dict], tokens: list[int], cached: list[int]
                      "q_heads": shape["q_heads"], "kv_heads": shape["kv_heads"], "head_dim": shape["head_dim"],
                      "flops_per_head_token": shape["flops_per_head_token"], "us": round(sec * 1e6, 2),
                      "label": shape.get("label"),
-                     "what": f"{fam}: one causal prefill-attention layer, {n} new tokens after {c} cached"})
+                     "what": f"{fam}: one causal prefill-attention layer, {n} new tokens after {c} cached"}
+                    | ({"entry": fn.entry} if hasattr(fn, "entry") else {}))
                 if b.cuda:
                     b.torch.cuda.empty_cache()
         if dead:
@@ -953,6 +962,8 @@ def run_attn(b, shapes: list[dict], batches: list[int], ctxs: list[int], rows_li
                                        f"{', graph replay' if (graph_replay and b.cuda) else ''}"}
                         if graph_replay and b.cuda:
                             rec["graph_replay"] = True
+                        if hasattr(fn, "entry"):
+                            rec["entry"] = fn.entry
                         put(rec)
                         if b.cuda:
                             torch.cuda.empty_cache()
