@@ -1,6 +1,6 @@
 # Qwen3-32B, TP4 on MI308X: protocol
 
-This is the second public blind test. It follows [`docs/prereg-template.md`](../../../docs/prereg-template.md). The predictions, this protocol and the scorer are frozen in `freeze-manifest.json` on `main`, and that commit is pushed to GitHub before any GPU runs this model. The push time on GitHub is the timestamp. Nothing in the frozen files changes after the push. The result is published whatever it is, including failed and inconclusive attempts.
+This is the second public blind test. It follows [`docs/prereg-template.md`](../../../docs/prereg-template.md). Both tiers of predictions, this protocol, the measurement code and the scorer are frozen in `freeze-manifest.json` on `main`, and that commit is pushed to GitHub before any engine serves this model on the test node. The push time on GitHub is the timestamp. Nothing in the frozen files changes after the push. The result is published whatever it is, including failed and inconclusive attempts.
 
 ## What is new for servedfloor
 
@@ -11,26 +11,39 @@ This is the second public blind test. It follows [`docs/prereg-template.md`](../
 
 Not covered: speculative decoding (Qwen3-32B has no MTP head) and MoE.
 
-## Two tiers
+## Two tiers, two cards
 
-| Tier | Inputs | When it is made |
+| Tier | Inputs | Made by |
 |---|---|---|
-| **collect** (primary) | a device profile that `servedfloor-collect` measures on the serving node, at this model's shapes, with the frozen command below | on the node, after the idle gate and before the serving engine starts |
-| **zero-shot** (secondary) | the bundled `mi308x` profile at the freeze commit | at the freeze, in `predictions.json` |
+| **collect** (primary) | a device profile that `servedfloor-collect` measures on the test node, at this model's shapes, with the registered command below | the collect card, before the freeze: `collect/collect-tier.json` |
+| **zero-shot** (secondary) | the bundled `mi308x` profile at the freeze commit | `make_predictions.py` at the freeze: `predictions.json` |
 
-The collect tier is the claim the tool makes to a user: measure your node at your shapes, then estimate. It is made by the frozen code from the frozen command, not by hand. The receipt records the collected profile, `collect-tier.json`, their sha256 and the time each was written, all before the engine's boot time. Nothing from the serving measurement is an input to either tier.
+The collect tier is the claim the tool makes to a user: measure your node at your shapes, then estimate. The measurement runs as two cards on the same node, in this order:
 
-Collect command, run with `HIP_VISIBLE_DEVICES=0,1,2,3` from the servedfloor tree at the freeze commit:
+1. **Collect card** (`measure/run.py collect`). It checks that every GPU is idle, runs the collect command below on GPUs 0–3, and prices the 20 cells with the profile it measured. It times kernels at this model's shapes on random tensors. It does not load Qwen3-32B and serves no request. Its device profile, `collect-tier.json` and its receipt are committed into `collect/` and frozen with the zero-shot tier. The receipt lists the sha256 of every file the card ran. The scorer checks that the servedfloor package and `make_predictions.py` in it are the freeze commit's, so neither tier was made by code that changed after the collect card.
+2. **Serving card** (`measure/run.py serve`), after the push. It refuses to start unless `collect/collect-tier.json` is the file whose sha256 the collect card's receipt records. Only then does it measure the cells.
+
+Nothing from the serving measurement is an input to either tier: when both tiers are pushed, no serving number exists.
+
+Collect command, run with `HIP_VISIBLE_DEVICES=0,1,2,3`:
 
 ```
 servedfloor-collect --out collect --name mi308x-node --model qwen3-32b --tp 4 --tp-sizes 4 --gpus 4 --vllm-ar \
   --families bf16 wvsplitk_bf16 --gemm-repeats 3 --bench-impl vllm_rocm --graph-replay \
-  --attn-batch 1 2 4 8 16 32 --attn-ctx 1024 2048 4096 8192 16384 --attn-rows 1 \
+  --attn-batch 1 2 4 8 16 32 --attn-ctx 1024 2048 4096 8192 16384 32768 --attn-rows 1 \
   --attn-prefill-tokens 512 2048 8192 16384 --attn-prefill-cached 0 8192 --bench-time-cap 900
 python3 examples/prereg/qwen3-32b-mi308x/make_predictions.py --device collect/mi308x-node.json --out collect-tier.json
 ```
 
-`--vllm-ar` times the engine's own TP all-reduce (AITER's custom all-reduce in a graph), as the bundled profile did. The attention grid uses powers of two, not the cells' contexts, so the estimate still interpolates. If the collector exits non-zero, or a table that the estimate needs is missing, there is no collect tier. The primary endpoint is then INCONCLUSIVE.
+`--vllm-ar` times the engine's own TP all-reduce (AITER's custom all-reduce in a graph), as the bundled profile did. The attention grid uses powers of two, not the cells' contexts, so the estimate still interpolates.
+
+`make_predictions.py --device` refuses to write a collect tier unless, in every cell:
+
+- every GEMM is priced from this node's measurements inside their measured range;
+- decode attention and prefill attention are priced from measured `attn_vllm_rocm` tables, the ROCM_ATTN kernels the engine runs;
+- every all-reduce is priced from the engine's graph-captured all-reduce at 4 ranks, inside its measured sizes.
+
+Each cell lists these sources in `collect-tier.json`. If the collect card cannot produce a tier, it is fixed and run again before the freeze, and every attempt's receipt is published with the results. No collect tier is ever written by hand.
 
 ## Cells
 
@@ -45,8 +58,8 @@ The decode context is the midpoint of the scored window: a prompt of context −
 
 ## Stack
 
-- Model: [Qwen/Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) at revision `9216db5781bf21249d130ec9da846c4624c16137`, BF16. The run's gate checks the sha256 of `config.json` (`97e295b6…`) and `model.safetensors.index.json` (`bed42c6c…`) against that revision.
-- Node: one 8-GPU MI308X node. The engine runs on GPUs 0–3 and GPUs 4–7 stay idle. Every GPU is idle before the run, and again after it.
+- Model: [Qwen/Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) at revision `9216db5781bf21249d130ec9da846c4624c16137`, BF16. The serving card checks the sha256 of `config.json` (`97e295b6…`) and `model.safetensors.index.json` (`bed42c6c…`) against that revision.
+- Node: one 8-GPU MI308X node, the same for both cards. Each receipt records a fingerprint of GPUs 0–3 (a sha256 prefix of their UUIDs), and the score says whether the two match. The engine runs on GPUs 0–3 and GPUs 4–7 stay idle. Every GPU is idle before each card and again after its measurement.
 - Engine: the same vLLM 0.34 pre-release ROCm image as the [first MI308X test](../qwen3-4b-mi308x/), stock, with AITER defaults. The attention backend is the image's default for this model, ROCM_ATTN. Flags:
 
   ```
@@ -55,19 +68,21 @@ The decode context is the midpoint of the scored window: a prompt of context −
   ```
 
   No speculative decoding. No other flag changes performance. `HIP_VISIBLE_DEVICES=0,1,2,3`.
+- Versions: each receipt records the vLLM, torch, AITER, Triton and HIP versions. A local build suffix is replaced by a sha256 prefix of the full version string.
 
 ## Measurement
 
 The client is the stdlib client of the first MI308X test. It sends token-id prompts from a seeded generator, with temperature 0, EOS ignored and streaming on.
 
 - **Decode.** B requests are sent at once. Each has its own random prompt of context − 450 tokens and generates 900 tokens. Every wave uses new prompts. The step time is 1000 ÷ the engine's iteration-counter rate, scraped at 5 Hz over the window. The window runs from 1 s after the last request's first token to 1 s before the first request ends. Each cell runs 3 waves and scores the median over the waves that pass the gate. No profiler runs.
-  - If the window is shorter than 2 s only because the steps were fast, the wave's step is the median over its requests of (last token − first token) ÷ 899. A fast miss is still scored as a miss.
+  - If the window is shorter than 2 s only because the steps were fast, the wave's step is the median over its requests of (last token − first token) ÷ 899. The requests must have decoded together for at least half of that time. A fast miss is still scored as a miss.
 - **Prefill.** Each length sends three distinct cold prompts, generating one token each. No prompt shares a prefix with anything cached. The cell scores the median client time to first token over the requests that pass the gate. No profiler runs.
-- **Diagnostics (no claim).** After the timed engine retires, a second engine with the torch profiler records:
+- **Failures.** A request that fails, a wave that raises, or a client killed at its time limit yields rows that fail the gate, or no rows. The card goes on to the next cell. The receipt is rewritten after every phase.
+- **Diagnostics (no claim).** The timed engine retires, and the idle gate runs and the verdict is written. Then a second engine with the torch profiler records:
   - one decode window each at B1 and B16, context 2,450;
   - one prefill each at 8,192 and 16,384.
-  
-  These traces explain a result and are not scored. Only kernel durations are read from them, because the profiler stalls the host on this stack.
+
+  A failure here cannot change the verdict. These traces explain a result and are not scored. Only kernel durations are read from them, because the profiler stalls the host on this stack.
 
 ## Gates
 
@@ -75,14 +90,19 @@ A wave or prompt passes when:
 
 - every response reports exactly the prompt and output token counts that were sent;
 - the preemption counter did not move;
-- for a decode wave, the window is ≥ 2 s or the fast-step rule above applies.
+- for a decode wave, the counter samples cover the window (none more than 1 s from either end or from each other), or the fast-step rule above applies.
 
-A cell is **conclusive** when at least 2 of its 3 waves or prompts pass, and, for decode, the median measured context is within 5% of the cell's context. Otherwise the cell is INCONCLUSIVE. The whole run is INCONCLUSIVE if any of the following fails:
+A cell is **conclusive** when at least 2 of its 3 waves or prompts pass, and, for decode, the median measured context is within 5% of the cell's context. Otherwise the cell is INCONCLUSIVE.
+
+The whole run is INCONCLUSIVE if any of the following fails:
 
 - the model gate;
-- the idle gate before or after;
+- the idle gate before or after the timed phase;
 - the receipt's record of the engine argv (it must match the flags above);
-- the collect-tier hashes and times.
+- the serving card's record of the collect tier it checked (it must be the bundle's);
+- the tree check: every file the serving card ran is the freeze commit's.
+
+If the bundle's collect tier is not vouched for by a complete collect card running the frozen code, the primary endpoint is INCONCLUSIVE. The secondary endpoints are still scored.
 
 An inconclusive run is published. The same frozen bundle may be run again, and every attempt is published. A run whose timed phase completed with the gates passing is the scored run. It is not repeated to get a different number.
 
@@ -90,7 +110,7 @@ An inconclusive run is published. The same frozen bundle may be run again, and e
 
 Error is `e = measured / estimate − 1` for each cell.
 
-**Primary endpoint (one):** collect tier, all 20 cells: **at least 16 of the 20 cells have |e| ≤ 15%, and the median |e| over the conclusive cells is ≤ 10%.** An inconclusive cell counts as outside 15%. If fewer than 16 cells are conclusive, the primary endpoint is INCONCLUSIVE, not passed.
+**Primary endpoint (one):** collect tier, all 20 cells: **at least 16 of the 20 cells have |e| ≤ 15%, and the median |e| over the conclusive cells is ≤ 10%.** An inconclusive cell counts as outside 15%. If fewer than 16 cells are conclusive, the primary endpoint is INCONCLUSIVE, not passed. It is FAIL even then if the conclusive misses already exceed four, so that no outcome of the inconclusive cells could pass it.
 
 Secondary endpoints, each reported with its own verdict:
 
@@ -101,16 +121,16 @@ Secondary endpoints, each reported with its own verdict:
 | S3 | collect tier, by phase | decode: ≥ 12 of 15 within 15% and median ≤ 10%; prefill: ≥ 4 of 5 within 15% and median ≤ 10% |
 | S4 | the roofline is a lower bound | measured ≥ the zero-shot tier's `roofline_ms` in every conclusive cell |
 
-S1 tests what the bundled data alone predicts for a stack it has not measured. A pass is not expected: the bundled MI308X tables were never measured at this model's per-rank shapes or at TP4.
+A secondary endpoint made of several verdicts (S2, S3) is FAIL if any part fails, otherwise INCONCLUSIVE if any part is, otherwise PASS. S1 tests what the bundled data alone predicts for a stack it has not measured. A pass is not expected, because the bundled MI308X GEMM and attention tables were never measured at this model's per-rank shapes. S4 tests the tool's own roofline: it is priced at the profile's measured bandwidths and peaks, not the datasheet's, so it is a claim that can fail, not a physical certainty.
 
 ## Publication
 
-The results go in `results/` in a later commit, whatever the verdicts, together with every failed or inconclusive attempt:
+The collect card's device profile, `collect-tier.json` and receipt are in `collect/` from the freeze on. The serving results go in `results/` in a later commit, whatever the verdicts, together with every failed or inconclusive attempt of either card:
 
-- `raw/`: the receipt, `collect-tier.json`, the collected device profile and its measurement records, the client logs, and the GPU process lists from before and after the run;
+- `raw/`: the serving card's receipt, the client logs, and the GPU process lists from before and after the run;
 - `score.json`, written by the frozen scorer.
 
-Engine logs and profiler traces carry local build and container identifiers, so only sanitized copies are published. Each copy lists what was removed and gives the sha256 of the original. Any other file that has to be redacted gets the same treatment. Nothing is removed from the files the scorer reads.
+Engine logs, collector logs and profiler traces carry local build and container identifiers, so only sanitized copies are published. Each copy lists what was removed and gives the sha256 of the original. Any other file that has to be redacted gets the same treatment. Nothing is removed from the files the scorer reads.
 
 ## Scoring
 
@@ -119,4 +139,4 @@ python3 scripts/prereg_freeze.py verify --strict examples/prereg/qwen3-32b-mi308
 python3 examples/prereg/qwen3-32b-mi308x/score.py RAWDIR
 ```
 
-`RAWDIR` holds the run's receipt, the collect-tier file and the client logs. `score.py` writes `score.json` next to `RAWDIR` and prints every verdict. It runs with stdlib only and does not import servedfloor, so the verdicts do not depend on any later version of the tool.
+`RAWDIR` holds the serving card's receipt and client logs. `score.py` reads both tiers from the frozen bundle, writes `score.json` next to `RAWDIR` and prints every verdict. It runs with stdlib only and does not import servedfloor, so the verdicts do not depend on any later version of the tool.

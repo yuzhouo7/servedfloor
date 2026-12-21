@@ -43,6 +43,29 @@ def cell_ids() -> list[str]:
     return [f"decode-b{b}-ctx{ctx}" for b, ctx in DECODE] + [f"prefill-{n}" for n in PREFILL]
 
 
+def _used(by_source: dict) -> list[str]:
+    return sorted(k for k, v in by_source.items() if v > 0)
+
+
+def tier_problems(device: dict, cells: dict[str, dict]) -> list[str]:
+    """Why a collected profile cannot price the collect tier: every cell's GEMMs, attention and all-reduces must come
+    from this node's measurements of the kernels the engine runs (inside the measured ranges), nothing else."""
+    out = []
+    for cid, c in cells.items():
+        for part, srcs in c["sources"].items():
+            if srcs != ["measured"]:
+                out.append(f"{cid}: {part} priced from {srcs}")
+    groups = core.Model(MODEL).spec["kv_groups"]
+    for table in ("attn_table", "prefill_attn_table"):
+        got = {next((f for f in core.attn_families(g) if f in (device.get(table) or {})), None) for g in groups}
+        if got != {"attn_vllm_rocm"}:
+            out.append(f"{table}: attention priced from {sorted(map(str, got))}, not attn_vllm_rocm")
+    impls = {c.get("impl", "") for c in device.get("collectives", []) if c.get("op") == "allreduce" and c.get("ranks") == TP}
+    if not impls or any(not (i.startswith("vllm-") and i.endswith("-graph")) for i in impls):
+        out.append(f"all-reduce at {TP} ranks from {sorted(impls)}, not the engine's graph-captured all-reduce")
+    return out
+
+
 def estimate(device: dict) -> dict[str, dict]:
     mod = core.Model(MODEL)
     out = {}
@@ -54,12 +77,17 @@ def estimate(device: dict) -> dict[str, dict]:
             "roofline_ms": round(ds["roofline_ms"], 4), "kernel_est_ms": round(ke["kernel_est_ms"], 4),
             "classes_ms": {k: round(v["ms"], 4) for k, v in sorted(ke["classes"].items())},
             "gemm_shares": {k: round(v, 4) for k, v in sorted(ke["gemm_shares"].items())},
+            "sources": {"gemm": _used(ke["gemm_ms_by_source"]), "attention": _used(ke["attn_ms_by_source"]),
+                        "allreduce": ke["allreduce_sources"]},
         }
     for n in PREFILL:
         run = core.prefill_run(mod, device, tp=TP, ep=1, new=n, chunk=CHUNK)
         out[f"prefill-{n}"] = {"phase": "prefill", "new": n, "ctx": n,
                                "roofline_ms": round(run["roofline_ms"], 4), "kernel_est_ms": round(run["kernel_est_ms"], 4),
-                               "gemm_shares": {k: round(v, 4) for k, v in sorted(run["gemm_shares"].items())}}
+                               "gemm_shares": {k: round(v, 4) for k, v in sorted(run["gemm_shares"].items())},
+                               "sources": {"gemm": _used(run["gemm_ms_by_source"]),
+                                           "attention": _used(run.get("attention_ms_by_source") or {"analytical": 1}),
+                                           "allreduce": run["allreduce_sources"]}}
     return out
 
 
@@ -113,8 +141,13 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.device:
         dev = core.load_device(args.device)
+        cells = estimate(dev)
+        bad = tier_problems(dev, cells)
+        if bad:
+            print("collect tier refused:\n  " + "\n  ".join(bad), file=sys.stderr)
+            return 2
         doc = {"schema": "servedfloor-prereg-tier/v1", "id": "qwen3-32b-mi308x", "tier": "collect",
-               "servedfloor": core.__version__, "device": dev.get("name"), "estimates": estimate(dev)}
+               "servedfloor": core.__version__, "device": dev.get("name"), "estimates": cells}
     else:
         dev = core.load_device("mi308x")
         cells = estimate(dev)

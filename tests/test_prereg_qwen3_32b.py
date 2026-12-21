@@ -1,5 +1,6 @@
-"""The qwen3-32b-mi308x pre-registration before its freeze: the spec, the predictions script, the frozen measurement
-code (collect command, engine flags, client against a fake engine) and the scorer on synthetic runs."""
+"""The qwen3-32b-mi308x pre-registration: the spec, the predictions script, the measurement code (collect command,
+engine flags, client against a fake engine, the serving card's refusal without a frozen tier) and the scorer on
+synthetic runs."""
 import argparse
 import contextlib
 import hashlib
@@ -15,7 +16,6 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -79,6 +79,7 @@ class Predictions(unittest.TestCase):
             self.assertEqual(set(est), set(self.p["cells"]), name)
         for c, e in self.p["estimates"].items():
             self.assertGreater(e["kernel_est_ms"], e["roofline_ms"], c)
+            self.assertEqual(set(e["sources"]), {"gemm", "attention", "allreduce"}, c)
 
     def test_baseline_rows_are_public_mi308x_measurements(self):
         rows = self.p["baseline_rows"]
@@ -86,9 +87,20 @@ class Predictions(unittest.TestCase):
         self.assertEqual(sum(1 for r in rows if r["case"].startswith("qwen3-4b-mi308x/")), 6)
         self.assertFalse([r for r in rows if "32b" in r["case"].lower()])
 
+    def test_collect_tier_refuses_a_profile_not_measured_at_these_shapes(self):
+        """The bundled profile prices this model from borrowed GEMM shapes and analytical attention: no collect tier."""
+        out = self.tmp / "refused.json"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self.mp.main(["--device", str(ROOT / "servedfloor" / "devices" / "mi308x.json"), "--out", str(out)])
+        self.assertEqual(rc, 2)
+        self.assertFalse(out.exists())
+        self.assertIn("decode-b1-ctx2450: gemm priced from ['nearest-shape']", err.getvalue())
+        self.assertIn("attn_table: attention priced from ['None'], not attn_vllm_rocm", err.getvalue())
+
     def test_collect_tier_has_the_same_cells_and_version(self):
         out = self.tmp / "c.json"
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(self.mp, "tier_problems", return_value=[]):
             self.mp.main(["--device", str(ROOT / "servedfloor" / "devices" / "mi308x.json"), "--out", str(out)])
         t = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(t["tier"], "collect")
@@ -96,6 +108,30 @@ class Predictions(unittest.TestCase):
         self.assertEqual(t["servedfloor"], self.p["servedfloor"])
         for c in self.p["cells"]:  # the bundled profile priced both ways gives the same numbers
             self.assertAlmostEqual(t["estimates"][c]["kernel_est_ms"], self.p["estimates"][c]["kernel_est_ms"], places=3)
+
+    def test_frozen_collect_tier_reproduces_from_its_profile(self):
+        """From the freeze on, anyone can rebuild the primary tier from the collected profile in the bundle."""
+        frozen = DIR / "collect" / "collect-tier.json"
+        if not frozen.exists():
+            self.skipTest("the collect card has not run yet")
+        out = self.tmp / "reproduced.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.mp.main(["--device", str(DIR / "collect" / "mi308x-node.json"), "--out", str(out)]), 0)
+        self.assertEqual(out.read_bytes(), frozen.read_bytes())
+
+    def test_tier_problems(self):
+        cells = {"decode-b1-ctx2450": {"sources": {"gemm": ["measured"], "attention": ["measured"],
+                                                   "allreduce": ["measured"]}}}
+        ar = [{"op": "allreduce", "ranks": 4, "impl": "vllm-aiter-custom-graph", "bytes": 4096, "us": 5.0}]
+        dev = {"attn_table": {"attn_vllm_rocm": []}, "prefill_attn_table": {"attn_vllm_rocm": []}, "collectives": ar}
+        self.assertEqual(self.mp.tier_problems(dev, cells), [])
+        flash = dev | {"attn_table": {"attn_vllm_fa": [], "attn_vllm_rocm": []}}  # the spec tries FA first
+        self.assertEqual(self.mp.tier_problems(flash, cells),
+                         ["attn_table: attention priced from ['attn_vllm_fa'], not attn_vllm_rocm"])
+        rccl = dev | {"collectives": [ar[0] | {"impl": "rccl-graph"}]}
+        self.assertIn("not the engine's graph-captured all-reduce", self.mp.tier_problems(rccl, cells)[0])
+        extra = {"decode-b1-ctx2450": {"sources": cells["decode-b1-ctx2450"]["sources"] | {"allreduce": ["extrapolated"]}}}
+        self.assertEqual(self.mp.tier_problems(dev, extra), ["decode-b1-ctx2450: allreduce priced from ['extrapolated']"])
 
 
 class FrozenMeasurement(unittest.TestCase):
@@ -117,12 +153,17 @@ class FrozenMeasurement(unittest.TestCase):
         self.assertEqual(a.families, ["bf16", "wvsplitk_bf16"])
         self.assertEqual(a.bench_impl, ["vllm_rocm"])
         self.assertTrue(a.graph_replay)
-        self.assertEqual(a.attn_ctx, [1024, 2048, 4096, 8192, 16384])
+        self.assertEqual(a.attn_ctx, [1024, 2048, 4096, 8192, 16384, 32768])
         self.assertEqual(a.attn_prefill_cached, [0, 8192])
         self.assertEqual(a.skip, [])
         protocol = (DIR / "protocol.md").read_text(encoding="utf-8")
-        for flag in ("--vllm-ar", "--families bf16 wvsplitk_bf16", "--attn-prefill-cached 0 8192", "--bench-time-cap 900"):
+        for flag in ("--vllm-ar", "--families bf16 wvsplitk_bf16", "--attn-ctx 1024 2048 4096 8192 16384 32768",
+                     "--attn-prefill-cached 0 8192", "--bench-time-cap 900"):
             self.assertIn(flag, protocol)
+
+    def test_collected_allreduce_sizes_cover_a_prefill_chunk(self):
+        """An 8,192-token chunk at hidden 5,120 in BF16 is an 80 MiB all-reduce: inside the collected sizes."""
+        self.assertGreaterEqual(max(collect.POW2_SIZES), 8192 * 5120 * 2)
 
     def test_engine_flags_match_scorer_and_protocol(self):
         self.assertEqual(self.run.ENGINE_ARGS[1:], self.score.FLAGS)
@@ -137,9 +178,96 @@ class FrozenMeasurement(unittest.TestCase):
         self.assertEqual(tuple(self.run.PREFILL), tuple(mp.PREFILL))
         self.assertEqual(mp.TP, 4)
 
+    def test_serving_card_refuses_without_the_frozen_collect_tier(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        with mock.patch.object(self.run, "FROZEN", tmp):
+            with self.assertRaisesRegex(RuntimeError, "run the collect card and freeze first"):
+                self.run.frozen_tier()
+            (tmp / "collect-tier.json").write_text("{}", encoding="utf-8")
+            (tmp / "receipt.json").write_text(json.dumps({"complete": True, "collect": {"tier_sha256": "0" * 64}}),
+                                              encoding="utf-8")
+            with mock.patch.object(self.run, "HERE", tmp / "measure"):
+                (tmp / "predictions.json").write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "not the one the complete collect card wrote"):
+                    self.run.frozen_tier()
+                sha = hashlib.sha256(b"{}").hexdigest()
+                (tmp / "receipt.json").write_text(json.dumps({"complete": True, "collect": {"tier_sha256": sha},
+                                                              "idle_before": {"node_fingerprint": "ab"}}),
+                                                  encoding="utf-8")
+                self.assertEqual(self.run.frozen_tier()["collect_node_fingerprint"], "ab")
+
+    def test_versions_drop_the_local_build_identifier(self):
+        v = self.run.public_version("0.34.0rc2.dev7+gabcdef012.rocm")
+        self.assertEqual(v["version"], "0.34.0rc2.dev7")
+        self.assertEqual(len(v["local_sha256"]), 16)
+        self.assertNotIn("abcdef012", json.dumps(v))
+        self.assertEqual(self.run.public_version("2.13.0"), {"version": "2.13.0"})
+
+    def test_usage(self):
+        with self.assertRaises(SystemExit):
+            self.run.main(["timed"])
+
+    def _card(self, mode, group, **patches):
+        """run.py MODE with the GPU, the collector, the engine and the client replaced; returns (rc, receipt)."""
+        ev = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, ev)
+        done = mock.Mock(stdout='{"vllm": "0.34.0rc2+gdeadbeef1", "torch": "2.13.0"}\n')
+        free = [{"free": 99, "total": 100, "uuid": f"u{i}"} for i in range(8)]
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(self.run, "EV", ev))
+            st.enter_context(mock.patch.object(self.run, "gpu_memory", return_value=free))
+            st.enter_context(mock.patch.object(self.run.subprocess, "run", return_value=done))
+            st.enter_context(mock.patch.object(self.run, "run_group", side_effect=lambda argv, *a: group(ev, argv)))
+            for k, v in patches.items():
+                st.enter_context(mock.patch.object(self.run, k, v))
+            rc = self.run.main([mode])
+        return rc, json.loads((ev / "receipt.json").read_text(encoding="utf-8"))
+
+    def test_collect_card(self):
+        def group(ev, argv):
+            if "servedfloor.collect" in argv:
+                (ev / "collect").mkdir()
+                (ev / "collect" / "mi308x-node.json").write_text("{}", encoding="utf-8")
+            else:
+                Path(argv[argv.index("--out") + 1]).write_text('{"tier": "collect"}', encoding="utf-8")
+            return 0
+        rc, r = self._card("collect", group)
+        self.assertEqual((rc, r["mode"], r["complete"], r["verdict"]), (0, "collect", True, "COLLECTED"))
+        self.assertEqual(r["collect"]["tier_sha256"], hashlib.sha256(b'{"tier": "collect"}').hexdigest())
+        self.assertEqual(r["versions"]["vllm"]["version"], "0.34.0rc2")
+        self.assertNotIn("deadbeef1", json.dumps(r))
+        self.assertIn("examples/prereg/qwen3-32b-mi308x/make_predictions.py", r["tree_sha256"])
+        rc, r = self._card("collect", lambda ev, argv: 0 if "servedfloor.collect" in argv else 2)
+        self.assertEqual((rc, r["complete"]), (1, False))
+        self.assertIn("wrote no device profile", r["error"])
+
+    def test_serving_card_verdict_is_written_before_the_diagnostics(self):
+        engine = mock.Mock()
+        boots = iter([(engine, ["vllm", "serve"]), RuntimeError("profiled engine did not start")])
+
+        def boot(tag, profiled):
+            b = next(boots)
+            if isinstance(b, Exception):
+                raise b
+            return b
+        rc, r = self._card("serve", lambda ev, argv: 0, model_gate=mock.Mock(return_value={"ok": True}),
+                           frozen_tier=mock.Mock(return_value={"tier_sha256": "ab"}), boot=boot, retire=mock.Mock())
+        self.assertEqual((rc, r["complete"], r["verdict"], r["timed_complete"]), (0, True, "MEASURED", True))
+        self.assertEqual(set(r["client_rc"]), {"decode-2450", "decode-8450", "decode-16450", "prefill"})
+        self.assertIn("profiled engine did not start", r["profile_error"])
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty)
+        rc, r = self._card("serve", lambda ev, argv: 0, model_gate=mock.Mock(return_value={"ok": True}), FROZEN=empty)
+        self.assertEqual((rc, r["complete"]), (1, False))
+        self.assertIn("run the collect card and freeze first", r["error"])  # no engine ever started
+        self.assertNotIn("engine_argv_timed", r)
+
 
 class _FakeEngine(BaseHTTPRequestHandler):
     STEP_S = 0.003
+    FAIL_TOKENS = 7  # a request for this many output tokens gets HTTP 500
+    FAIL_PROMPT = 77  # and so does a prompt of this many tokens
     steps = 0
 
     def log_message(self, *a):
@@ -154,6 +282,12 @@ class _FakeEngine(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if self.path == "/v1/completions" and (req["max_tokens"] == self.FAIL_TOKENS
+                                               or len(req["prompt"]) == self.FAIL_PROMPT):
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"boom")
+            return
         self.send_response(200)
         self.end_headers()
         if self.path != "/v1/completions":
@@ -210,6 +344,14 @@ class Client(unittest.TestCase):
         pre = self._run("prefill", "2", "64", "128")
         self.assertEqual([(x["prompt_tokens"], x["ok"]) for x in pre], [(64, True), (64, True), (128, True), (128, True)])
 
+    def test_failed_requests_fail_their_gate_and_the_client_goes_on(self):
+        rows = self._run("decode", "100", str(_FakeEngine.FAIL_TOKENS), "1", "2", "3")
+        self.assertEqual([(r["B"], r["gate"]["ok"], r["step_ms"]) for r in rows], [(2, False, None), (3, False, None)])
+        self.assertIn("HTTP 500", rows[0]["gate"]["errors"][0])
+        pre = self._run("prefill", "1", str(_FakeEngine.FAIL_PROMPT), "64")
+        self.assertEqual([(x["prompt_tokens"], x["ok"]) for x in pre], [(77, False), (64, True)])
+        self.assertIsNone(pre[0]["ttft_ms"])
+
     def test_prompts_never_share_a_prefix(self):
         cl = _load("prereg32_client", DIR / "measure" / "client.py")
         keys = [f"decode-{p}-{b}-{w}-{i}" for p in (2000, 8000, 16000) for b in (1, 2, 4, 8, 16, 32)
@@ -225,7 +367,7 @@ class Scorer(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         cls.bundle = cls.tmp / "examples" / "prereg" / "qwen3-32b-mi308x"
-        cls.bundle.mkdir(parents=True)
+        (cls.bundle / "collect").mkdir(parents=True)
         shutil.copy(DIR / "score.py", cls.bundle)
         with contextlib.redirect_stdout(io.StringIO()):
             _load("prereg32_mp3", DIR / "make_predictions.py").main(["--out", str(cls.bundle / "predictions.json")])
@@ -236,36 +378,42 @@ class Scorer(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp)
 
-    def _run(self, name, factor, *, tier_factor=1.0, gate_ok=True, tamper=False, late_tier=False):
-        """A run where every cell measures `factor` x its collect-tier estimate (a dict overrides per cell)."""
+    def _run(self, name, factor, *, tier_factor=1.0, gate_ok=True, tamper=False, collect_ok=True, serve_sha=None,
+             receipt=True, inconclusive=(), extra_log=""):
+        """A run where every cell measures `factor` x its collect-tier estimate (a dict overrides per cell); the cells
+        in `inconclusive` have every wave fail its gate."""
         raw = self.tmp / name / "raw"
         raw.mkdir(parents=True)
         tier = {"schema": "servedfloor-prereg-tier/v1", "tier": "collect", "servedfloor": self.P["servedfloor"],
                 "estimates": {c: {"kernel_est_ms": e["kernel_est_ms"] * tier_factor}
                               for c, e in self.P["estimates"].items()}}
-        tp = raw / "collect-tier.json"
+        tp = self.bundle / "collect" / "collect-tier.json"
         tp.write_text(json.dumps(tier), encoding="utf-8")
-        t0 = datetime(2026, 12, 22, 1, 0, tzinfo=timezone.utc)
-        written = t0 + timedelta(minutes=50 if late_tier else 30)
         sha = hashlib.sha256(tp.read_bytes()).hexdigest()
+        (self.bundle / "collect" / "receipt.json").write_text(json.dumps(
+            {"mode": "collect", "complete": collect_ok, "collect": {"tier_sha256": sha},
+             "idle_before": {"ok": True, "node_fingerprint": "f00d"}}), encoding="utf-8")
         if tamper:
             tp.write_text(json.dumps(tier) + " ", encoding="utf-8")
-        receipt = {"model_gate": {"ok": True}, "idle_before": {"ok": True}, "idle_after": {"ok": gate_ok},
-                   "timed_complete": True, "engine_argv_timed": ["vllm", "serve", "/m", *self.score.FLAGS],
-                   "collect": {"ok": True, "tier_sha256": sha, "tier_written": written.isoformat()},
-                   "phases": [{"phase": "boot_timed_start", "t": (t0 + timedelta(minutes=40)).isoformat()}]}
-        (raw / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        if receipt:
+            rec = {"mode": "serve", "model_gate": {"ok": True}, "idle_before": {"ok": True, "node_fingerprint": "f00d"},
+                   "idle_after": {"ok": gate_ok}, "timed_complete": True,
+                   "engine_argv_timed": ["vllm", "serve", "/m", *self.score.FLAGS],
+                   "frozen_tier": {"tier_sha256": serve_sha or hashlib.sha256(tp.read_bytes()).hexdigest(),
+                                   "collect_node_fingerprint": "f00d"}}
+            (raw / "receipt.json").write_text(json.dumps(rec), encoding="utf-8")
         dec, pre = [], []
         for c, e in self.P["estimates"].items():
             f = factor.get(c, 1.0) if isinstance(factor, dict) else factor
             m = tier["estimates"][c]["kernel_est_ms"] * f
+            ok = c not in inconclusive
             for w in range(3):
                 if e["phase"] == "decode":
-                    dec.append({"B": e["batch"], "plen": e["ctx"] - 450, "wave": w, "step_ms": m, "ctx_mid": e["ctx"] - 3,
-                                "gate": {"ok": True}})
+                    dec.append({"B": e["batch"], "plen": e["ctx"] - 450, "wave": w, "step_ms": m if ok else None,
+                                "ctx_mid": e["ctx"] - 3, "gate": {"ok": ok}})
                 else:
-                    pre.append({"prompt_tokens": e["new"], "wave": w, "ttft_ms": m, "ok": True})
-        (raw / "decode-x.log").write_text("".join(json.dumps(r) + "\n" for r in dec), encoding="utf-8")
+                    pre.append({"prompt_tokens": e["new"], "wave": w, "ttft_ms": m if ok else None, "ok": ok})
+        (raw / "decode-x.log").write_text("".join(json.dumps(r) + "\n" for r in dec) + extra_log, encoding="utf-8")
         (raw / "prefill.log").write_text("".join(json.dumps(r) + "\n" for r in pre), encoding="utf-8")
         with mock.patch("sys.stdout"):
             self.score.main([str(raw), "--no-tree-check"])
@@ -277,6 +425,8 @@ class Scorer(unittest.TestCase):
         self.assertEqual(s["primary"]["within_15pct"], 20)
         self.assertAlmostEqual(s["primary"]["median_abs_err"], 0.05, places=6)
         self.assertFalse(s["tree_check"])
+        self.assertTrue(s["same_gpus_as_collect"])
+        self.assertEqual((s["run_problems"], s["unparsed_lines"]), ([], []))
 
     def test_fail_on_median(self):
         cells = self.P["cells"]
@@ -290,17 +440,44 @@ class Scorer(unittest.TestCase):
         s = self._run("count", {c: (1.30 if i < 5 else 1.02) for i, c in enumerate(cells)})
         self.assertEqual((s["primary"]["within_15pct"], s["primary"]["verdict"]), (15, "FAIL"))
 
+    def test_a_miss_count_that_inconclusive_cells_cannot_rescue_is_a_fail(self):
+        cells = self.P["cells"]
+        s = self._run("determined", {c: 1.30 for c in cells[:5]}, inconclusive=cells[5:10])
+        self.assertEqual((s["primary"]["conclusive"], s["primary"]["within_15pct"]), (15, 10))
+        self.assertEqual(s["primary"]["verdict"], "FAIL")
+        s = self._run("undetermined", {c: 1.30 for c in cells[:1]}, inconclusive=cells[5:10])
+        self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE")
+
+    def test_secondary_aggregates_put_fail_before_inconclusive(self):
+        pre = [c for c in self.P["cells"] if c.startswith("prefill")]
+        dec = [c for c in self.P["cells"] if c.startswith("decode")]
+        s = self._run("agg", {c: 1.30 for c in dec[:4]}, inconclusive=pre[:2])
+        self.assertEqual((s["S3_by_phase"]["decode"]["verdict"], s["S3_by_phase"]["prefill"]["verdict"]),
+                         ("FAIL", "INCONCLUSIVE"))
+        self.assertEqual(s["S3_by_phase"]["verdict"], "FAIL")
+
     def test_gate_failure_makes_the_run_inconclusive(self):
         s = self._run("gate", 1.0, gate_ok=False)
         self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE")
         self.assertIn("idle_after did not pass", s["run_problems"])
 
-    def test_tampered_or_late_collect_tier_is_inconclusive(self):
-        for name, kw in (("tamper", {"tamper": True}), ("late", {"late_tier": True})):
+    def test_missing_receipt_and_truncated_lines(self):
+        s = self._run("noreceipt", 1.0, receipt=False, extra_log='{"B": 1, "plen": 2000, "wa\n')
+        self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE")
+        self.assertIn("no receipt.json", s["run_problems"][0])
+        self.assertEqual(s["unparsed_lines"], ["decode-x.log:46"])
+
+    def test_collect_tier_not_vouched_for_is_inconclusive(self):
+        for name, kw in (("tamper", {"tamper": True}), ("collect-failed", {"collect_ok": False})):
             s = self._run(name, 1.0, **kw)
             self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE", name)
             self.assertIn("why", s["primary"], name)
             self.assertNotEqual(s["S1_zero_shot"]["verdict"], "INCONCLUSIVE", name)
+
+    def test_serving_card_against_another_tier_is_a_run_problem(self):
+        s = self._run("othertier", 1.0, serve_sha="1" * 64)
+        self.assertIn("the serving card did not run against the bundle's collect tier", s["run_problems"])
+        self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE")
 
     def test_zero_shot_and_baselines_are_scored_against_the_same_measurements(self):
         s = self._run("tiers", 1.0, tier_factor=0.8)
@@ -316,6 +493,7 @@ class Scorer(unittest.TestCase):
         bundle.mkdir(parents=True)
         (repo / "servedfloor" / "core.py").write_text("x = 1\n", encoding="utf-8")
         (repo / "servedfloor" / "window.py").write_text("w = 1\n", encoding="utf-8")
+        (bundle / "make_predictions.py").write_text("m = 1\n", encoding="utf-8")
         shutil.copy(DIR / "score.py", bundle)
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -326,6 +504,7 @@ class Scorer(unittest.TestCase):
         sc = _load("prereg32_score_repo", bundle / "score.py")
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
         ran = {p.relative_to(repo).as_posix(): sha(p) for p in (repo / "servedfloor" / "core.py", bundle / "score.py",
+                                                                 bundle / "make_predictions.py",
                                                                  bundle / "freeze-manifest.json")}
         self.assertEqual(sc.tree_problems({"tree_sha256": ran}), [])  # window.py may be left out
         self.assertEqual(sc.tree_problems({"tree_sha256": ran | {"servedfloor/core.py": "0" * 64}}),
@@ -334,3 +513,10 @@ class Scorer(unittest.TestCase):
                          ["servedfloor/extra.py: not in the freeze"])
         short = {k: v for k, v in ran.items() if k != "servedfloor/core.py"}
         self.assertEqual(sc.tree_problems({"tree_sha256": short}), ["servedfloor/core.py: missing from the run"])
+        # the collect card ran before the freeze: only the files that make its tier are compared
+        pre = {k: v for k, v in ran.items() if not k.endswith(("score.py", "freeze-manifest.json"))}
+        pre["examples/prereg/qwen3-32b-mi308x/README.md"] = "0" * 64
+        self.assertEqual(sc.tree_problems({"tree_sha256": pre}, sc.in_tier_scope), [])
+        self.assertEqual(sc.tree_problems({"tree_sha256": pre | {f"{sc.REL}/make_predictions.py": "0" * 64}},
+                                          sc.in_tier_scope),
+                         ["examples/prereg/qwen3-32b-mi308x/make_predictions.py: differs from the freeze"])
