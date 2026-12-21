@@ -1,0 +1,519 @@
+{
+ "schema": "servedfloor-prereg-tier/v1",
+ "id": "qwen3-32b-mi308x",
+ "tier": "collect",
+ "servedfloor": "0.10.1",
+ "device": "mi308x-node",
+ "estimates": {
+  "decode-b1-ctx2450": {
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 2450,
+   "roofline_ms": 5.1599,
+   "kernel_est_ms": 8.3876,
+   "classes_ms": {
+    "attention": 0.7552,
+    "comm": 0.8056,
+    "gemm": 5.1108,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b2-ctx2450": {
+   "phase": "decode",
+   "batch": 2,
+   "ctx": 2450,
+   "roofline_ms": 5.2112,
+   "kernel_est_ms": 8.8992,
+   "classes_ms": {
+    "attention": 0.7665,
+    "comm": 0.8449,
+    "gemm": 5.5718,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b4-ctx2450": {
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 2450,
+   "roofline_ms": 5.3138,
+   "kernel_est_ms": 10.5905,
+   "classes_ms": {
+    "attention": 0.7955,
+    "comm": 0.9017,
+    "gemm": 7.1773,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b8-ctx2450": {
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 2450,
+   "roofline_ms": 5.519,
+   "kernel_est_ms": 12.3155,
+   "classes_ms": {
+    "attention": 1.0221,
+    "comm": 1.0552,
+    "gemm": 8.5222,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b16-ctx2450": {
+   "phase": "decode",
+   "batch": 16,
+   "ctx": 2450,
+   "roofline_ms": 5.9293,
+   "kernel_est_ms": 13.2803,
+   "classes_ms": {
+    "attention": 1.4965,
+    "comm": 1.3657,
+    "gemm": 8.3746,
+    "other": 2.0435
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b32-ctx2450": {
+   "phase": "decode",
+   "batch": 32,
+   "ctx": 2450,
+   "roofline_ms": 6.75,
+   "kernel_est_ms": 15.6392,
+   "classes_ms": {
+    "attention": 2.311,
+    "comm": 1.876,
+    "gemm": 9.4087,
+    "other": 2.0435
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b1-ctx8450": {
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 8450,
+   "roofline_ms": 5.2855,
+   "kernel_est_ms": 8.4954,
+   "classes_ms": {
+    "attention": 0.8629,
+    "comm": 0.8056,
+    "gemm": 5.1108,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b2-ctx8450": {
+   "phase": "decode",
+   "batch": 2,
+   "ctx": 8450,
+   "roofline_ms": 5.4624,
+   "kernel_est_ms": 9.1381,
+   "classes_ms": {
+    "attention": 1.0054,
+    "comm": 0.8449,
+    "gemm": 5.5718,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b4-ctx8450": {
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 8450,
+   "roofline_ms": 5.8162,
+   "kernel_est_ms": 11.125,
+   "classes_ms": {
+    "attention": 1.33,
+    "comm": 0.9017,
+    "gemm": 7.1773,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b8-ctx8450": {
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 8450,
+   "roofline_ms": 6.5238,
+   "kernel_est_ms": 13.3125,
+   "classes_ms": {
+    "attention": 2.0191,
+    "comm": 1.0552,
+    "gemm": 8.5222,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b16-ctx8450": {
+   "phase": "decode",
+   "batch": 16,
+   "ctx": 8450,
+   "roofline_ms": 7.939,
+   "kernel_est_ms": 15.0663,
+   "classes_ms": {
+    "attention": 3.2824,
+    "comm": 1.3657,
+    "gemm": 8.3746,
+    "other": 2.0435
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b32-ctx8450": {
+   "phase": "decode",
+   "batch": 32,
+   "ctx": 8450,
+   "roofline_ms": 10.7693,
+   "kernel_est_ms": 19.4226,
+   "classes_ms": {
+    "attention": 6.0944,
+    "comm": 1.876,
+    "gemm": 9.4087,
+    "other": 2.0435
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b1-ctx16450": {
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 16450,
+   "roofline_ms": 5.453,
+   "kernel_est_ms": 8.7912,
+   "classes_ms": {
+    "attention": 1.1587,
+    "comm": 0.8056,
+    "gemm": 5.1108,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b4-ctx16450": {
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 16450,
+   "roofline_ms": 6.4861,
+   "kernel_est_ms": 11.7742,
+   "classes_ms": {
+    "attention": 1.9792,
+    "comm": 0.9017,
+    "gemm": 7.1773,
+    "other": 1.716
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "decode-b16-ctx16450": {
+   "phase": "decode",
+   "batch": 16,
+   "ctx": 16450,
+   "roofline_ms": 10.6185,
+   "kernel_est_ms": 17.3941,
+   "classes_ms": {
+    "attention": 5.6103,
+    "comm": 1.3657,
+    "gemm": 8.3746,
+    "other": 2.0435
+   },
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "prefill-1024": {
+   "phase": "prefill",
+   "new": 1024,
+   "ctx": 1024,
+   "roofline_ms": 79.7841,
+   "kernel_est_ms": 137.2295,
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "prefill-2048": {
+   "phase": "prefill",
+   "new": 2048,
+   "ctx": 2048,
+   "roofline_ms": 162.265,
+   "kernel_est_ms": 246.8224,
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "prefill-4096": {
+   "phase": "prefill",
+   "new": 4096,
+   "ctx": 4096,
+   "roofline_ms": 335.3229,
+   "kernel_est_ms": 523.3894,
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "prefill-8192": {
+   "phase": "prefill",
+   "new": 8192,
+   "ctx": 8192,
+   "roofline_ms": 713.8233,
+   "kernel_est_ms": 1777.3844,
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  },
+  "prefill-16384": {
+   "phase": "prefill",
+   "new": 16384,
+   "ctx": 16384,
+   "roofline_ms": 1600.3646,
+   "kernel_est_ms": 4272.8118,
+   "gemm_shares": {
+    "measured": 1.0
+   },
+   "sources": {
+    "gemm": [
+     "measured"
+    ],
+    "attention": [
+     "measured"
+    ],
+    "allreduce": [
+     "measured"
+    ]
+   }
+  }
+ }
+}

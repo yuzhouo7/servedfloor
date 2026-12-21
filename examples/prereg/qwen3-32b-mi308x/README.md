@@ -1,6 +1,6 @@
 # Qwen3-32B, TP4 on MI308X: pre-registered (second public blind test)
 
-**Status: draft, not frozen.** No engine has served this model on the test node. The collect card runs first and its outputs are committed into `collect/`. Then both tiers, the protocol, the measurement code and the scorer are frozen together in `freeze-manifest.json` on `main`, and that commit is pushed before the serving card runs.
+**Status: frozen, not measured.** The collect card's outputs, both tiers, the protocol, the measurement code and the scorer are frozen in [`freeze-manifest.json`](freeze-manifest.json); nothing in them changes after the push. No engine had served this model on the test node when they were pushed.
 
 | File | What it is |
 |---|---|
