@@ -619,10 +619,10 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
         b4 = r4["bytes_per_rank"]["engram_proj"]
         self.assertAlmostEqual(b1 / b4, 4.0, places=5)
 
-    def test_p1_4_and_p1_8_glm53_fq2_fq3_and_c2_sharded_scenarios(self):
+    def test_p1_4_and_p1_8_glm53_sharded_and_fused_mtp_scenarios(self):
         est_by_scen = {}
         attn_256k = {}
-        for scen in ("rocm_stock", "rocm_tuned", "rocm_c2_sharded", "rocm_fq2", "rocm_fq3"):
+        for scen in ("rocm_stock", "rocm_tuned", "rocm_sharded_indexer", "rocm_fused_mtp", "rocm_fused_mtp_topk"):
             m = sf.Model("glm53", scen)
             est_by_scen[scen] = []
             for b in (1, 4, 8):
@@ -634,16 +634,16 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
             attn_256k[scen] = k256["classes"]["attention"]["ms"]
 
         for i in range(3):
-            self.assertLess(est_by_scen["rocm_fq3"][i], est_by_scen["rocm_fq2"][i])
-            self.assertLess(est_by_scen["rocm_fq2"][i], est_by_scen["rocm_tuned"][i])
+            self.assertLess(est_by_scen["rocm_fused_mtp_topk"][i], est_by_scen["rocm_fused_mtp"][i])
+            self.assertLess(est_by_scen["rocm_fused_mtp"][i], est_by_scen["rocm_tuned"][i])
             self.assertLess(est_by_scen["rocm_tuned"][i], est_by_scen["rocm_stock"][i])
 
         self.assertEqual(sf.Model("glm53", "rocm_stock").spec["kernels"]["graphs_per_step"], 6)
-        self.assertEqual(sf.Model("glm53", "rocm_fq2").spec["kernels"]["graphs_per_step"], 2)
-        self.assertEqual(sf.Model("glm53", "rocm_fq3").spec["kernels"]["graphs_per_step"], 2)
+        self.assertEqual(sf.Model("glm53", "rocm_fused_mtp").spec["kernels"]["graphs_per_step"], 2)
+        self.assertEqual(sf.Model("glm53", "rocm_fused_mtp_topk").spec["kernels"]["graphs_per_step"], 2)
 
         self.assertGreater(attn_256k["rocm_tuned"], 25.0)
-        self.assertLess(attn_256k["rocm_c2_sharded"], 10.0)
+        self.assertLess(attn_256k["rocm_sharded_indexer"], 10.0)
 
     def test_p1_5_mi308x_mfma_vs_stream_hbm_split(self):
         self.assertAlmostEqual(MI308X["hbm_read_mfma_gbps"], 4924.3, places=1)

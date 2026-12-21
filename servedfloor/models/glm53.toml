@@ -330,12 +330,12 @@ trace = "an earlier tuned ROCm build (not the case study's); engine version not 
 small_per_layer = 9.0
 small_per_draft_layer = 22.0
 
-# C2-sharded indexer scenario (indexer Q heads split across TP ranks, preventing 8x over-counting of
-# 256K+ long-context indexer FLOPs/time on TP8 serving builds with C2 sharded indexers).
-[scenarios.rocm_c2_sharded]
+# TP-sharded sparse indexer scenario (indexer Q heads split across TP ranks, preventing 8x over-counting of
+# 256K+ long-context indexer FLOPs/time on TP8 serving builds with sharded indexers).
+[scenarios.rocm_sharded_indexer]
 extends = "rocm_tuned"
 
-[[scenarios.rocm_c2_sharded.kv_groups]]
+[[scenarios.rocm_sharded_indexer.kv_groups]]
 name = "sparse-latent"
 attn_family = "attn_aiter_mla_fp8"
 attn_kind = "mla"
@@ -350,7 +350,7 @@ bytes_per_token = 576
 span = 2048
 per = "row"
 
-[[scenarios.rocm_c2_sharded.kv_groups]]
+[[scenarios.rocm_sharded_indexer.kv_groups]]
 name = "indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"
 prefill_topk_family = "top_k_per_row_prefill"
@@ -363,14 +363,14 @@ attn_kind = "indexer"
 attn_head_dim = 128
 kernels = 3
 q_heads = 32
-q_heads_split = true  # C2-sharded indexer across TP ranks
+q_heads_split = true  # indexer Q heads sharded across TP ranks
 flops_per_head_token = 256
 attn_format = "fp8"
 layers = 21
 bytes_per_token = 132
 per = "request"
 
-[[scenarios.rocm_c2_sharded.kv_groups]]
+[[scenarios.rocm_sharded_indexer.kv_groups]]
 name = "mtp-sparse-latent"
 attn_family = "attn_aiter_mla_fp8"
 attn_kind = "mla"
@@ -386,7 +386,7 @@ bytes_per_token = 576
 span = 2048
 per = "row"
 
-[[scenarios.rocm_c2_sharded.kv_groups]]
+[[scenarios.rocm_sharded_indexer.kv_groups]]
 name = "mtp-indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"
 prefill_topk_family = "top_k_per_row_prefill"
@@ -399,7 +399,7 @@ attn_kind = "indexer"
 attn_head_dim = 128
 kernels = 3
 q_heads = 32
-q_heads_split = true  # C2-sharded indexer across TP ranks
+q_heads_split = true  # indexer Q heads sharded across TP ranks
 flops_per_head_token = 256
 attn_format = "fp8"
 section = "draft"
@@ -407,45 +407,43 @@ layers = 1
 bytes_per_token = 132
 per = "request"
 
-# ROCm fq2 serving stack (8x MI308X TP8 MTP5 E2E receipts: C1 19.56 ms, C2 23.34 ms, C4 28.74 ms, C8 38.02 ms):
-# 2-graph fused MTP (1 target + 1 fused 5-pass draft graph), C2-sharded indexer, QKV/dense B-preshuffle ASM,
-# fused front/quant/AR-RMSNorm + xgmi_ipc_allgather.
-[scenarios.rocm_fq2]
-extends = "rocm_c2_sharded"
+# Tuned ROCm serving stack with 2-graph fused MTP (1 target + 1 fused 5-pass draft graph),
+# TP-sharded indexer, B-preshuffle GEMMs, and fused norm/quant/all-reduce kernels.
+[scenarios.rocm_fused_mtp]
+extends = "rocm_sharded_indexer"
 
-[scenarios.rocm_fq2.calibrated_on]
+[scenarios.rocm_fused_mtp.calibrated_on]
 engine = "vLLM"
-version = "0.34-rocm-fq2"
+version = "0.34"
 device = "mi308x"
-trace = "8x MI308X TP8 MTP5 fq2 E2E (C1 19.56 / C2 23.34 / C4 28.74 / C8 38.02 ms)"
+trace = "tuned ROCm TP8 MTP5 build with 2-graph fused draft replay and sharded indexer"
 
-[scenarios.rocm_fq2.kernels]
+[scenarios.rocm_fused_mtp.kernels]
 graphs_per_step = 2  # 1 target graph + 1 fused 5-pass MTP graph
 graph_launch_us = 150.0
 small_per_layer = {1 = 5.5, 4 = 6.0, 8 = 6.5}
 small_per_draft_layer = 14.0
 small_per_step = 45
 
-# ROCm fq3 serving stack (8x MI308X TP8 MTP5 E2E receipts: C1 19.26 ms, C2 22.96 ms, C3 26.14 ms, C4 28.40 ms,
-# C6 34.52 ms, C7 35.72 ms, C8 37.20 ms): fq2 + full-M grid unlock (M=6..48), fused Router Split-K + shared col 8,
-# MTP-safe asm32 Non-QKV, and 60 KiB LDS Top-K (256K/512K -2.2..-2.3 ms).
-[scenarios.rocm_fq3]
-extends = "rocm_fq2"
+# Tuned ROCm serving stack with 2-graph fused MTP, fused router/quant kernels, and single-pass LDS Top-K
+# (2 indexer kernels per layer instead of 3).
+[scenarios.rocm_fused_mtp_topk]
+extends = "rocm_fused_mtp"
 
-[scenarios.rocm_fq3.calibrated_on]
+[scenarios.rocm_fused_mtp_topk.calibrated_on]
 engine = "vLLM"
-version = "0.34-rocm-fq3"
+version = "0.34"
 device = "mi308x"
-trace = "8x MI308X TP8 MTP5 fq3 E2E (C1 19.26 / C2 22.96 / C3 26.14 / C4 28.40 / C8 37.20 ms)"
+trace = "tuned ROCm TP8 MTP5 build with 2-graph fused draft replay and single-pass LDS Top-K"
 
-[scenarios.rocm_fq3.kernels]
+[scenarios.rocm_fused_mtp_topk.kernels]
 graphs_per_step = 2
 graph_launch_us = 150.0
 small_per_layer = {1 = 4.2, 4 = 4.6, 8 = 5.0}
 small_per_draft_layer = 12.0
 small_per_step = 40
 
-[[scenarios.rocm_fq3.kv_groups]]
+[[scenarios.rocm_fused_mtp_topk.kv_groups]]
 name = "sparse-latent"
 attn_family = "attn_aiter_mla_fp8"
 attn_kind = "mla"
@@ -460,7 +458,7 @@ bytes_per_token = 576
 span = 2048
 per = "row"
 
-[[scenarios.rocm_fq3.kv_groups]]
+[[scenarios.rocm_fused_mtp_topk.kv_groups]]
 name = "indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"
 prefill_topk_family = "top_k_per_row_prefill"
@@ -471,7 +469,7 @@ logits_budget_mb = 512
 attn_family = "attn_indexer_fp8"
 attn_kind = "indexer"
 attn_head_dim = 128
-kernels = 2  # MQA logits + single-pass 60 KiB LDS Top-K
+kernels = 2  # MQA logits + single-pass LDS Top-K
 q_heads = 32
 q_heads_split = true
 flops_per_head_token = 256
@@ -480,7 +478,7 @@ layers = 21
 bytes_per_token = 132
 per = "request"
 
-[[scenarios.rocm_fq3.kv_groups]]
+[[scenarios.rocm_fused_mtp_topk.kv_groups]]
 name = "mtp-sparse-latent"
 attn_family = "attn_aiter_mla_fp8"
 attn_kind = "mla"
@@ -496,7 +494,7 @@ bytes_per_token = 576
 span = 2048
 per = "row"
 
-[[scenarios.rocm_fq3.kv_groups]]
+[[scenarios.rocm_fused_mtp_topk.kv_groups]]
 name = "mtp-indexer-scan"
 prefill_family = "flydsl_fp8_mqa_logits"
 prefill_topk_family = "top_k_per_row_prefill"

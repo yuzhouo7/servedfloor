@@ -47,7 +47,7 @@ Each inventory's byte total equals the checkpoint index `total_size`; the `glm53
 
 | Name | Checkpoint | Size | Notes |
 |---|---|---|---|
-| `glm53` | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), FP8 block-128 | 753.3B params, 40.9B active | TP8, MTP5. Scenarios `rocm_stock`, `rocm_tuned`, `rocm_c2_sharded`, `rocm_fq2`, `rocm_fq3`. Kernel counts from vLLM traces on MI308X |
+| `glm53` | [zai-org/GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), FP8 block-128 | 753.3B params, 40.9B active | TP8, MTP5. Scenarios `rocm_stock`, `rocm_tuned`, `rocm_sharded_indexer`, `rocm_fused_mtp`, `rocm_fused_mtp_topk`. Kernel counts from vLLM traces on MI308X |
 | `dsv41` | [deepseek-ai/DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) | 763.2B params, 17.1B active per decode token; 197.8B (Engram table, vision) never read | TP4/EP4, DSpark5. Scenarios `fp8_attention` (default), `fp8_attention_mono`, `bf16_attention`. Kernel counts from one FP8-attention trace on MI308X |
 | `qwen3-4b` | [Qwen/Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), BF16 | 4.0B params | TP1, no speculative decoding. Kernel counts from one vLLM 0.16 profile on an A30 |
 | `qwen3-1.7b` | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), BF16 | 2.0B params, 1.7B active (the tied `lm_head.weight` copy is unread) | TP1, no speculative decoding. Nothing measured on it; kernel counts are `qwen3-4b`'s per layer |
