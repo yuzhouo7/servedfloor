@@ -216,6 +216,17 @@ def run_group(argv: list[str], log: Path, timeout_s: float, env: dict) -> int:
             return -9
 
 
+def skipped(out: Path) -> list[dict]:
+    """The collector's bench_skipped records: a hole in an attention grid would be interpolated across, unmeasured."""
+    got = []
+    for p in sorted(out.glob("*.jsonl")):
+        for x in p.read_text(encoding="utf-8").splitlines():
+            r = json.loads(x) if x.startswith("{") else {}
+            if r.get("type") == "bench_skipped":
+                got.append({k: r.get(k) for k in ("section", "what", "reason")})
+    return got
+
+
 def collect_card(rec: dict, save) -> None:
     """The collect tier: measure this node at the model's shapes, then price the cells with that profile."""
     env = engine_env() | {"PYTHONPATH": str(ROOT)}
@@ -225,11 +236,14 @@ def collect_card(rec: dict, save) -> None:
     rc = run_group([sys.executable, "-u", "-B", "-m", "servedfloor.collect", *COLLECT], EV / "collect.log",
                    60 * PHASE_MIN["collect"] + 900, env)
     dev = EV / "collect" / PROFILE_NAME
-    rec["collect"] = {"rc": rc, "s": round(time.time() - t0, 1)}
+    rec["collect"] = {"rc": rc, "s": round(time.time() - t0, 1), "skipped": skipped(EV / "collect")}
     rec["phases"].append({"phase": "collect", "t": utc()})
     save()
     if rc != 0 or not dev.exists():
         raise RuntimeError(f"the collector exited {rc} or wrote no device profile")
+    holes = [x["what"] for x in rec["collect"]["skipped"] if x["section"] in ("attention", "attn_prefill")]
+    if holes:
+        raise RuntimeError(f"the attention grid has unmeasured points: {holes[:5]}")
     rec["collect"]["profile_sha256"] = sha256(dev)
     tier = EV / "collect-tier.json"
     rc = run_group([sys.executable, "-B", str(HERE.parent / "make_predictions.py"), "--device", str(dev),

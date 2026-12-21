@@ -285,6 +285,17 @@ class FrozenMeasurement(unittest.TestCase):
         self.assertEqual((rc, r["complete"]), (1, False))
         self.assertIn("wrote no device profile", r["error"])
 
+        def holed(ev, argv):
+            group(ev, argv)
+            if "servedfloor.collect" in argv:
+                (ev / "collect" / "attn.jsonl").write_text(json.dumps(
+                    {"type": "bench_skipped", "section": "attn_prefill", "what": "attn_vllm_rocm tokens=16384 cached=8192",
+                     "reason": "time cap"}) + "\n", encoding="utf-8")
+            return 0
+        rc, r = self._card("collect", holed)  # a skipped attention point is a hole, not something to interpolate
+        self.assertEqual((rc, r["complete"]), (1, False))
+        self.assertIn("unmeasured points", r["error"])
+
     def test_serving_card_verdict_is_written_before_the_diagnostics(self):
         engine = mock.Mock()
         boots = iter([(engine, ["vllm", "serve"]), RuntimeError("profiled engine did not start")])

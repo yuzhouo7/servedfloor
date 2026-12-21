@@ -45,7 +45,7 @@ python3 examples/prereg/qwen3-32b-mi308x/make_predictions.py --device collect/mi
 - every all-reduce is priced from measurements at 4 ranks inside their measured sizes, of the path the engine takes at that size: its own all-reduce in a graph, and RCCL only above the largest size its own path took;
 - the profile has a measured minimum kernel time and HBM read bandwidth (the small kernels and the roofline are priced from them).
 
-Each cell lists these sources in `collect-tier.json`. No collect tier is ever written by hand.
+Each cell lists these sources in `collect-tier.json`. An attention point the collector skips (out of memory, a failure, the time cap) would leave a hole the estimate interpolates across, so any skipped attention point fails the collect card. No collect tier is ever written by hand.
 
 The first collect card that completes makes the tier. A collect card that did not complete (a gate failed, or the collector or the tier failed) may be fixed and run again before the freeze; a complete one is not run again to get another profile. Every attempt's receipt is published with the results.
 
