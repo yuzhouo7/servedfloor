@@ -3549,8 +3549,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="use the board HBM figure instead of the measured read (roofline bound, plus analytical and "
                         "folded terms in the kernel-level estimate; measured table lookups are unchanged)")
     c.add_argument("--stream", action="store_true",
-                   help="use the device's stream micro-benchmark read rate instead of hbm_read_gbps (strict bound "
-                        "when hbm_read_gbps came from an extra fitted record; measured table lookups are unchanged)")
+                   help="use the device's stream micro-benchmark read rate instead of hbm_read_gbps (a reference "
+                        "rate: lower than a fitted record moves the bound up, not to safer ground; only --board is a "
+                        "hard bound on the bandwidth term; measured table lookups are unchanged)")
     c.add_argument("--ar-us", type=float,
                    help="per all-reduce time in us; default: the device's measured engine collective, else RCCL")
     c.add_argument("--roofline-only", action="store_true", help="print only the whole-step roofline table")

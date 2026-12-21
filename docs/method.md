@@ -42,7 +42,7 @@ At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth (the 0.87 ms all-reduce 
 | Kernel-level estimate | See above | `kernel_est_ms` |
 | Roofline gap | measured ÷ roofline bound | `roofline_gap` |
 | Measured-to-model ratio | measured ÷ estimate | `measured_to_model` |
-| Read bandwidth | The best micro-benchmark read, or a higher marginal read rate from a serving trace when one is given (bundled MI308X: 4,924 GB/s MFMA/MoE trace slope over 208 steps, r = 0.988, paired with the 3,124 GB/s streaming micro-benchmark rate for non-MFMA streaming ops while keeping whole-step `roofline_ms` backward compatible) | `hbm_read_gbps`, `hbm_read_mfma_gbps`, `hbm_read_stream_gbps` |
+| Read bandwidth | The best micro-benchmark read, or a higher marginal read rate from a serving trace when one is given (bundled MI308X: 4,924 GB/s MFMA/MoE trace slope over 208 steps, r = 0.988, paired with the 3,124 GB/s streaming micro-benchmark rate for non-MFMA streaming ops while keeping whole-step `roofline_ms` backward compatible). A fitted rate is a reference, not a guarantee; `--board` prices the bandwidth term at the board figure, the only rate that makes it a hard bound | `hbm_read_gbps`, `hbm_read_mfma_gbps`, `hbm_read_stream_gbps` |
 | Minimum kernel duration | Shortest device time of one kernel in a graph; charged per small kernel and as the floor of MoE and attention kernels | `kernel_min_us` |
 | Measurement record | One JSON line from a micro-benchmark or a trace ([format](measurement-records.md)) | |
 

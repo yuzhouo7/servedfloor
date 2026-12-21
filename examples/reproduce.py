@@ -15,7 +15,9 @@ What this checks offline from a clone or unpacked sdist:
      15 roofline + 15 two-sided). The remaining 11 trace-dependent claim verdicts (4 A30,
      7 MI308X) are re-evaluated from saved score.json profiles; re-extracting those profiles
      needs the sanitized Kineto traces attached to the v0.5.0 GitHub release and commit 23b2808.
-  3. Bundled `servedfloor validate` (16 step rows + 40 backtest throughput cells) and the 20
+  3. The same 15 cells against one-line baselines fitted on the step rows bundled at the
+     pre-registration push (examples/prereg/baselines/).
+  4. Bundled `servedfloor validate` (16 step rows + 40 backtest throughput cells) and the 20
      independent cases scored by the current release, plus SVG figure row coverage.
 """
 from __future__ import annotations
@@ -310,6 +312,22 @@ def check_prereg(errors: list[str], root: Path = ROOT) -> None:
           "(v0.5.0 release) and commit 23b2808.")
 
 
+def check_baselines(errors: list[str], root: Path = ROOT) -> None:
+    d = root / "examples" / "prereg" / "baselines"
+    res = _load_module("prereg_baselines", d / "baselines.py").compare(root)
+    snap = {r["case"]: r["measured_ms"] for r in _load_json(d / "insample-4a8c669.json")["rows"]}
+    for path in sorted((root / "examples" / "validation").glob("*.json")):
+        case = _load_json(path)
+        meas = case.get("measured_step_ms") or 1000.0 * case.get("measured_ttft_s", 0.0)
+        if path.stem in snap and not _close(meas, snap[path.stem], rel=1e-9):
+            errors.append(f"baseline snapshot measured_ms drift for {path.stem}: {snap[path.stem]} != {meas}")
+    m = res["methods"]
+    print(f"[baselines] {len(res['cells'])} pre-registered cells vs one-line baselines fitted on {res['insample_rows']} rows bundled at 4a8c669")
+    for name in ("servedfloor", res["best_baseline"]["all"], res["best_baseline"]["mi308x"]):
+        q = m[name]
+        print(f"  {name}: median |err| {q['med_abs']:.1%}, max {q['max_abs']:.1%} | A30 {q['a30']['med_abs']:.1%}, MI308X {q['mi308x']['med_abs']:.1%}")
+
+
 def check_validate(errors: list[str]) -> None:
     from servedfloor import core, throughput as tq  # noqa: I001
 
@@ -393,6 +411,7 @@ def main() -> int:
     errors: list[str] = []
     check_independent(errors)
     check_prereg(errors)
+    check_baselines(errors)
     if not args.skip_validate:
         check_validate(errors)
     if errors:

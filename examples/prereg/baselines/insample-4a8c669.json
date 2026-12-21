@@ -1,0 +1,152 @@
+{
+ "schema": "servedfloor-prereg-baseline-insample/1",
+ "source_commit": "4a8c669",
+ "source_command": "git worktree add --detach <dir> 4a8c669 && cd <dir> && python3 -m servedfloor validate --cases examples/validation --json <out>",
+ "note": "The step rows bundled at the pre-registration push (2026-12-09T08:29:19Z, head 4a8c669): everything a baseline could have been fitted on before the 15 cells were measured. roofline_ms is the default read rate at that commit; measured_ms is unchanged since.",
+ "rows": [
+  {
+   "case": "dsv41-8k-b1-bf16attn",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 8192,
+   "roofline_ms": 3.6414522162616847,
+   "measured_ms": 20.3275
+  },
+  {
+   "case": "dsv41-8k-b4-bf16attn",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 8192,
+   "roofline_ms": 7.384435777590575,
+   "measured_ms": 29.874
+  },
+  {
+   "case": "dsv41-8k-b8-bf16attn",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 8192,
+   "roofline_ms": 10.679235118549192,
+   "measured_ms": 41.5727
+  },
+  {
+   "case": "dsv41-hot50k-b8-fp8attn",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 53763,
+   "roofline_ms": 10.762092750309424,
+   "measured_ms": 39.94126954708099
+  },
+  {
+   "case": "glm53-cold128k-prefill",
+   "device": "mi308x",
+   "phase": "prefill",
+   "batch": null,
+   "ctx": 131072,
+   "roofline_ms": 9529.880213601939,
+   "measured_ms": 36601.418522477616
+  },
+  {
+   "case": "glm53-cold8k-prefill",
+   "device": "mi308x",
+   "phase": "prefill",
+   "batch": null,
+   "ctx": 8192,
+   "roofline_ms": 351.91230802958887,
+   "measured_ms": 1485.2
+  },
+  {
+   "case": "glm53-hot8k-b1-census",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 8192,
+   "roofline_ms": 3.9788861943238043,
+   "measured_ms": 33.84382801596075
+  },
+  {
+   "case": "glm53-hot8k-b1-stepfit",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 8192,
+   "roofline_ms": 3.9788861943238043,
+   "measured_ms": 32.73101275011447
+  },
+  {
+   "case": "glm53-hot8k-b4-stepfit",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 8192,
+   "roofline_ms": 7.5822777092726374,
+   "measured_ms": 38.57319292811914
+  },
+  {
+   "case": "glm53-hot8k-b8-stepfit",
+   "device": "mi308x",
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 8192,
+   "roofline_ms": 16.992229337282446,
+   "measured_ms": 51.056570703359796
+  },
+  {
+   "case": "qwen3-4b-a30-decode-b1",
+   "device": "a30",
+   "phase": "decode",
+   "batch": 1,
+   "ctx": 2444,
+   "roofline_ms": 9.609373106207842,
+   "measured_ms": 12.54863
+  },
+  {
+   "case": "qwen3-4b-a30-decode-b16",
+   "device": "a30",
+   "phase": "decode",
+   "batch": 16,
+   "ctx": 2460,
+   "roofline_ms": 15.832633305133188,
+   "measured_ms": 18.637031
+  },
+  {
+   "case": "qwen3-4b-a30-decode-b4",
+   "device": "a30",
+   "phase": "decode",
+   "batch": 4,
+   "ctx": 2441,
+   "roofline_ms": 10.84337095689951,
+   "measured_ms": 13.224867
+  },
+  {
+   "case": "qwen3-4b-a30-decode-b8",
+   "device": "a30",
+   "phase": "decode",
+   "batch": 8,
+   "ctx": 2454,
+   "roofline_ms": 12.506907950154337,
+   "measured_ms": 14.733036
+  },
+  {
+   "case": "qwen3-4b-a30-prefill-2k",
+   "device": "a30",
+   "phase": "prefill",
+   "batch": null,
+   "ctx": 2048,
+   "roofline_ms": 135.2495524287608,
+   "measured_ms": 179.615
+  },
+  {
+   "case": "qwen3-4b-a30-prefill-8k",
+   "device": "a30",
+   "phase": "prefill",
+   "batch": null,
+   "ctx": 8192,
+   "roofline_ms": 665.5143036660123,
+   "measured_ms": 867.2831
+  }
+ ]
+}

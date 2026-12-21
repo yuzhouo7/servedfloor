@@ -4,7 +4,8 @@
 Single source of truth for numbers in README.md, docs/validation.md, docs/throughput.md,
 docs/negative-results.md, and docs/img/validation.svg.  Also verifies that
 `servedfloor/constants.py`, `examples/independent/glm53-mi308x-8k1k/README.md`,
-`examples/prereg/README.md`, and the A30 B1 kernel sum match live outputs.
+`examples/prereg/README.md`, and the A30 B1 kernel sum match live outputs, and that the README's
+words about the one-line baselines (examples/prereg/baselines/) still hold.
 
 Usage:
   python3 scripts/gen_docs.py          # rewrite generated blocks and validation.svg
@@ -35,6 +36,14 @@ from servedfloor import throughput as tq  # noqa: E402
 
 GH_BLOB = "https://github.com/yuzhouo7/servedfloor/blob/main"
 GH_TREE = "https://github.com/yuzhouo7/servedfloor/tree/main"
+BASELINE_PROSE = {
+    "roofline": "the roofline alone",
+    "roofline x k(device, phase)": "the roofline times the median measured ÷ roofline of that device and phase",
+    "roofline x k(device)": "the roofline times the device's median measured ÷ roofline",
+    "roofline x k(all rows)": "the roofline times the median measured ÷ roofline of all rows",
+    "nearest row, roofline-scaled": "the nearest bundled row scaled by roofline",
+    "roofline affine(device, phase)": "a least-squares `a + b × roofline` per device and phase",
+}
 
 
 def _load_json(path: Path) -> dict:
@@ -44,6 +53,14 @@ def _load_json(path: Path) -> dict:
 def _load_svg_mod():
     p = ROOT / "docs" / "img" / "make_validation_svg.py"
     spec = importlib.util.spec_from_file_location("make_validation_svg", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_baselines_mod():
+    p = ROOT / "examples" / "prereg" / "baselines" / "baselines.py"
+    spec = importlib.util.spec_from_file_location("prereg_baselines", p)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -248,7 +265,7 @@ def _fmt_pct_signed(x: float) -> str:
     return f"{x:+.1%}".replace("-", "−")
 
 
-def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod) -> dict[str, dict[str, str]]:
+def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod, bl: dict) -> dict[str, dict[str, str]]:
     ts = val["throughput_summary"]
     lo = loso["overall"]
     lq = lo["raw"]
@@ -271,6 +288,7 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
     n_glm_cells = sum(len(r["cells"]) for r in glm_arms)
     n_dsv_cells = sum(len(r["cells"]) for r in dsv_arms)
     n_outliers = sum(bool(c.get("known_outlier")) for c in cells)
+    bm, bb = bl["methods"], bl["best_baseline"]
     a30_b16_e = _fmt_pct_signed(pa["ratios"]["A-decode-b16-ctx2450"] - 1.0)
     a30_p2k_e = _fmt_pct_signed(pa["ratios"]["A-prefill-2048"] - 1.0)
     a30_p8k_e = _fmt_pct_signed(pa["ratios"]["A-prefill-8192"] - 1.0)
@@ -324,7 +342,7 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
             "| Evidence tier | Dataset | Headline cell error | Key caveat |",
             "|---|---|---|---|",
             f"| **1. In-sample bundled** *(not predictive evidence)* | **{n_step} step rows** ({n_plot} plotted) / **{ts['cells']} throughput cells** ({n_arms} arms, {n_sessions} sessions; {n_glm_cells} GLM-5.3 + {n_dsv_cells} DSV4.1) | **LOSO ({lo['folds']} GLM-5.3 sessions, {lo['cells']} cells):** median `{lq['p50_abs']:.1%}`, max `{lq['max_abs']:.1%}`, bias `{_fmt_pct_signed(lq['p50'])}`, {lo['within_train_asym_band']}/{lo['cells']} in train-only asym band.<br>**In-sample ({ts['cells']} cells):** median `{ts['median_abs_error']:.1%}`, p90 `{ts['p90_abs_error']:.1%}`, max `{ts['max_abs_error']:.1%}`, bias `{_fmt_pct_signed(ts['median_error'])}` (mean `{_fmt_pct_signed(ts['mean_error'])}`, {ts['positive_errors']}/{ts['cells']} positive), {ts['within_band']}/{ts['cells']} inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these {ts['cells']} cells, includes {n_outliers} known C9 outliers (up to `+{ts['max_abs_error']:.1%}`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells plus the shipped cold-TTFT case when its session is not held out (5 of 6 folds), not from that one case alone{sk_note}. ([LOSO]({tput_link}#leave-one-session-out-loso) · [backtest]({tput_link}#backtest)) |",
-            f"| **2. Prospective public** *(zero-shot step, pre-registered)* | **{pc['n']} cells** across 2 public pre-registrations:<br>• [A30]({a30_link}) (Qwen3-1.7B + 4B 8K/15K): **{pa['n']} cells**<br>• [MI308X]({mi_link}) (Qwen3-4B, vLLM 0.34 ROCm): **{pm['n']} cells** | **Combined (`\\|meas/est − 1\\|`):** median **`{pc['med_abs']:.1%}`**, max **`{pc['max_abs']:.1%}`**, ≤10%: **{pc['le10']}/{pc['n']}**, >20%: **{pc['gt20']}/{pc['n']}**.<br>• **A30:** median `{pa['med_abs']:.1%}`, max `{pa['max_abs']:.1%}`, ≤10%: {pa['le10']}/{pa['n']}, >20%: {pa['gt20']}/{pa['n']}.<br>• **MI308X:** median `{pm['med_abs']:.1%}`, max `{pm['max_abs']:.1%}`, ≤10%: {pm['le10']}/{pm['n']}, >20%: {pm['gt20']}/{pm['n']}. | Unseen model/stack; A30 decode B16 missed (`{a30_b16_e}`) and prefill hit `{a30_p2k_e}`/`{a30_p8k_e}`; MI308X B1 switched to `wvSplitK` (`{mi_b1_e}`) and {pm['le10']}/{pm['n']} landed ≤10%. ([table]({val_link}#pre-registered-step-estimates)) |",
+            f"| **2. Prospective public** *(zero-shot step, pre-registered)* | **{pc['n']} cells** across 2 public pre-registrations:<br>• [A30]({a30_link}) (Qwen3-1.7B + 4B 8K/15K): **{pa['n']} cells**<br>• [MI308X]({mi_link}) (Qwen3-4B, vLLM 0.34 ROCm): **{pm['n']} cells** | **Combined (`\\|meas/est − 1\\|`):** median **`{pc['med_abs']:.1%}`**, max **`{pc['max_abs']:.1%}`**, ≤10%: **{pc['le10']}/{pc['n']}**, >20%: **{pc['gt20']}/{pc['n']}**.<br>• **A30:** median `{pa['med_abs']:.1%}`, max `{pa['max_abs']:.1%}`, ≤10%: {pa['le10']}/{pa['n']}, >20%: {pa['gt20']}/{pa['n']}.<br>• **MI308X:** median `{pm['med_abs']:.1%}`, max `{pm['max_abs']:.1%}`, ≤10%: {pm['le10']}/{pm['n']}, >20%: {pm['gt20']}/{pm['n']}.<br>**Best one-line baseline** per slice: pooled `{bm[bb['all']]['med_abs']:.1%}`, A30 `{bm[bb['a30']]['a30']['med_abs']:.1%}`, MI308X `{bm[bb['mi308x']]['mi308x']['med_abs']:.1%}` ([baselines]({val_link}#against-one-line-baselines)). | Unseen model/stack; A30 decode B16 missed (`{a30_b16_e}`) and prefill hit `{a30_p2k_e}`/`{a30_p8k_e}`; MI308X B1 switched to `wvSplitK` (`{mi_b1_e}`) and {pm['le10']}/{pm['n']} landed ≤10%. ([table]({val_link}#pre-registered-step-estimates)) |",
             f"| **3. Node-transfer throughput** *(calibrated, private pre-reg)* | [**{ind['n']} GLM-5.3 cells**]({ind_link}) (8K/1K, C1–C8, MTP + no-spec, two boots on `node2`, calibrated from 4 cases/boot on `node1`) | **Raw (`P/M − 1`):** median **`{_fmt_pct_signed(ind['med_err'])}`**, max **`{_fmt_pct_signed(ind['max_err'])}`**, **{ind['pos']}/{ind['n']} all high** (MTP `{_fmt_pct_signed(ind['mtp_med'])}` at assumed yield 3.4 / `{_fmt_pct_signed(ind['mtp_am_med'])}` at measured yield; no-spec `{_fmt_pct_signed(ind['ns_med'])}`).<br>Equiv. `M/P − 1`: median `{_fmt_pct_signed(ind['med_mp'])}`, min `{_fmt_pct_signed(ind['min_mp'])}`. | Same 8K/1K shape as 11 backtest cells; registered in a private repo before running. {ind['inside']}/{ind['n']} inside `[0.85P, 1.15P]` (equiv. `P/M − 1` in {band_equiv}); tightest cell (`{tight['boot']} {tight['label']}`) is `{tight['margin']:.2f}` tok/s (`{tight['margin_pct']:.2%}` of `P`) inside the edge. |",
             "",
             f"- *Claim-count footnote:* the earlier “{pa['claims_pass']} of {pa['claims_tot']}” (A30) and “{pm['claims_pass']} of {pm['claims_tot']}” (MI308X) tallies mix claim types — **{pc['roof_tot']} of the {pc['claims_tot']} claims** ({pa['roof_tot']}/{pa['claims_tot']} A30, {pm['roof_tot']}/{pm['claims_tot']} MI308X) are directional `measured ≥ roofline` assertions, {pc['two_tot']} are two-sided total-time checks ({pc['two_pass']}/{pc['two_tot']} passed, several with wide bands), and {pc['trace_tot']} are trace checks ({pc['trace_pass']}/{pc['trace_tot']} passed). Use the cell errors above as the headline.",
@@ -377,6 +395,38 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
         f"| [A30 (`qwen3-a30`)]({GH_TREE}/examples/prereg/qwen3-a30/results/) (Qwen3-1.7B + Qwen3-4B 8K/15K) | {pa['n']} | {pa['claims_pass']}/{pa['claims_tot']} ({pa['roof_pass']}/{pa['roof_tot']}, {pa['two_pass']}/{pa['two_tot']}, {pa['trace_pass']}/{pa['trace_tot']}) | 1.7B decode {prereg_a30_fmt}; prefill {prereg_a30_pf}; 4B decode {prereg_a30_4b} | {pa['med_abs']:.1%} / {pa['max_abs']:.1%} | {pa['le10']}/{pa['n']} | {pa['gt20']}/{pa['n']} |",
         f"| [MI308X (`qwen3-4b-mi308x`)]({GH_TREE}/examples/prereg/qwen3-4b-mi308x/results/) (Qwen3-4B, vLLM 0.34 ROCm) | {pm['n']} | {pm['claims_pass']}/{pm['claims_tot']} ({pm['roof_pass']}/{pm['roof_tot']}, {pm['two_pass']}/{pm['two_tot']}, {pm['trace_pass']}/{pm['trace_tot']}) | decode {prereg_mi_dec}; prefill {prereg_mi_pf} | {pm['med_abs']:.1%} / {pm['max_abs']:.1%} | {pm['le10']}/{pm['n']} | {pm['gt20']}/{pm['n']} |",
         f"| **Combined** | **{pc['n']}** | **{pc['claims_pass']}/{pc['claims_tot']} ({pc['roof_pass']}/{pc['roof_tot']}, {pc['two_pass']}/{pc['two_tot']}, {pc['trace_pass']}/{pc['trace_tot']})** | — | **{pc['med_abs']:.1%} / {pc['max_abs']:.1%}** | **{pc['le10']}/{pc['n']}** | **{pc['gt20']}/{pc['n']}** |",
+    ])
+
+    # Pre-registered cells against one-line baselines
+    bl_lines = [
+        f"| Estimate (fitted on the {bl['insample_rows']} rows bundled at `4a8c669`) | Median `\\|error\\|` | Max | ≤ 10% | > 20% | A30 median | MI308X median | Decode median | Prefill median | Signed median |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for m, q in bm.items():
+        name = "**servedfloor kernel-level estimate (frozen)**" if m == "servedfloor" else m.replace(" x ", " × ")
+        bl_lines.append(
+            f"| {name} | {q['med_abs']:.1%} | {q['max_abs']:.1%} | {q['le10']}/{q['n']} | {q['gt20']}/{q['n']} | "
+            f"{q['a30']['med_abs']:.1%} | {q['mi308x']['med_abs']:.1%} | {q['decode']['med_abs']:.1%} | "
+            f"{q['prefill']['med_abs']:.1%} | {_fmt_pct_signed(q['med_signed'])} |"
+        )
+    baseline_table = "\n".join(bl_lines)
+
+    sf = bm["servedfloor"]
+    best_all, best_a30, best_mi = bm[bb["all"]], bm[bb["a30"]], bm[bb["mi308x"]]
+    mi_rows = [r for r in val["cases"] if r["device"] == "mi308x"]
+    a30_rows = [r for r in val["cases"] if r["device"] == "a30"]
+    at_a_glance = "\n".join([
+        "| Bundled measurements | Models and engine | Bundled measured rows |",
+        "|---|---|---|",
+        f"| AMD Instinct MI308X, one 8-GPU node | GLM-5.3 TP8 and DeepSeek-V4.1-Flash TP4/EP4, vLLM 0.33–0.34 ROCm; Qwen3-4B TP1 only in one pre-registration | {len(mi_rows)} step rows, {ts['cells']} closed-loop throughput cells |",
+        f"| NVIDIA A30 | Qwen3-4B TP1, vLLM 0.16 CUDA; Qwen3-1.7B only in one pre-registration | {len(a30_rows)} step rows |",
+        "",
+        "Any other GPU, model or engine starts from `servedfloor-collect` and a model TOML, and is unvalidated until `servedfloor check` compares it with a measured step.",
+        "",
+        f"- **Pre-registered cells outside the bundled data** (a new model, device or context, nothing fitted to them): the {pc['n']} step cells missed by a median `{pc['med_abs']:.1%}` (A30 `{pa['med_abs']:.1%}`, MI308X `{pm['med_abs']:.1%}`; {pc['le10']}/{pc['n']} within 10%, {pm['le10']}/{pm['n']} on MI308X). Those are the estimates frozen on 2026-12-09. 0.9.0 changed the A30 and MI308X tables after seeing these results, so the current release has no held-out step result yet.",
+        f"- **Against one-line baselines** fitted on the {bl['insample_rows']} rows bundled at the time ([table](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md#against-one-line-baselines)): on the pooled median one wins, {BASELINE_PROSE[bb['all']]} (`{best_all['med_abs']:.1%}` against the estimate's `{sf['med_abs']:.1%}`), but 9 of the 15 cells are A30 and it misses MI308X by `{best_all['mi308x']['med_abs']:.1%}`. Per device none wins: the best on A30 misses by `{best_a30['a30']['med_abs']:.1%}` against `{sf['a30']['med_abs']:.1%}`, the best on MI308X, where every row bundled then was a large MoE model, by `{best_mi['mi308x']['med_abs']:.1%}` against `{sf['mi308x']['med_abs']:.1%}`. On both A30 prefill cells every baseline fitted on A30 rows is closer than the estimate.",
+        f"- **Calibrated throughput on another node of the same stack:** {ind['inside']}/{ind['n']} cells inside ±15%, but all {ind['pos']} high (median `{_fmt_pct_signed(ind['med_err'])}`).",
+        "- **Use it** to find which kernel class holds a step's next milliseconds and to check a stack against its own measurements. **Not for** capacity planning under open-loop arrivals, queueing or SLOs, or for a GPU, model or engine with no measurements here.",
     ])
 
     # Throughput backtest table
@@ -471,6 +521,7 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
 
     return {
         "README.md": {
+            "at-a-glance": at_a_glance,
             "evidence-cards": evidence_card_block(abs_links=True),
             "reading-a-check": f"```text\n{check_out}\n```",
         },
@@ -479,6 +530,7 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
             "validation-step-summary": step_summary,
             "validation-cli-output": f"```text\n{val_out}\n```",
             "validation-prereg-table": prereg_table,
+            "validation-prereg-baselines": baseline_table,
             "validation-per-model-outputs": per_model,
         },
         "docs/throughput.md": {
@@ -500,6 +552,36 @@ def _replace_block(text: str, name: str, body: str, rel_path: str) -> str:
     if not pat.search(text):
         raise SystemExit(f"gen_docs: missing markers {begin!r} ... {end!r} in {rel_path}")
     return pat.sub(lambda _: f"{begin}\n{body}\n{end}", text, count=1)
+
+
+def _baseline_claim_checks(bl: dict, errors: list[str]) -> None:
+    """The README and validation.md words about the one-line baselines must stay true."""
+    bm, bb = bl["methods"], bl["best_baseline"]
+    sf = bm["servedfloor"]
+    baselines = [m for m in bm if m != "servedfloor"]
+    if not bm[bb["all"]]["med_abs"] < sf["med_abs"]:
+        errors.append("baselines: 'on the pooled median one wins' no longer holds")
+    for dev in ("a30", "mi308x"):
+        if not all(bm[m][dev]["med_abs"] > sf[dev]["med_abs"] for m in baselines):
+            errors.append(f"baselines: 'per device none wins' no longer holds on {dev}")
+    if sum(c["device"] == "a30" for c in bl["cells"]) != 9:
+        errors.append("baselines: '9 of the 15 cells are A30' no longer holds")
+    a30_fitted = [m for m in baselines if m not in ("roofline", "roofline x k(all rows)")]
+    a30_pf = [c for c in bl["cells"] if c["device"] == "a30" and c["phase"] == "prefill"]
+    if not all(abs(c["errors"][m]) < abs(c["errors"]["servedfloor"]) for c in a30_pf for m in a30_fitted):
+        errors.append("baselines: 'on both A30 prefill cells every baseline fitted on A30 rows is closer' no longer holds")
+    a30_dec = [c for c in bl["cells"] if c["device"] == "a30" and c["phase"] == "decode"]
+    mi_ratio = min(bm[m]["mi308x"]["med_abs"] for m in baselines) / sf["mi308x"]["med_abs"]
+    val_md = (ROOT / "docs" / "validation.md").read_text(encoding="utf-8")
+    for needle in (
+        f"median miss is at least {math.floor(mi_ratio * 10) / 10:.1f}× the estimate's",
+        f"a {statistics.median(abs(c['errors'][bb['a30']]) for c in a30_dec):.1%} median miss on decode "
+        f"(the estimate: {statistics.median(abs(c['errors']['servedfloor']) for c in a30_dec):.1%})",
+        f"misses by {bm[bb['all']]['med_abs']:.1%} against {sf['med_abs']:.1%}",
+        f"misses MI308X by {bm[bb['all']]['mi308x']['med_abs']:.1%}",
+    ):
+        if needle not in val_md:
+            errors.append(f"docs/validation.md baseline prose missing {needle!r}")
 
 
 def _extra_consistency_checks(val: dict, pr: dict, ind: dict, svg_mod, errors: list[str]) -> None:
@@ -582,10 +664,12 @@ def main(argv: list[str] | None = None) -> int:
     ind = _indep_stats(val["throughput_summary"]["median_error"])
     neg = _cross_stack_negative(dev)
     svg_mod = _load_svg_mod()
+    bl = _load_baselines_mod().compare(ROOT)
 
     errors: list[str] = []
     _check_constants(val, ind, errors)
-    blocks = _build_blocks(val, loso, pr, ind, neg, svg_mod)
+    _baseline_claim_checks(bl, errors)
+    blocks = _build_blocks(val, loso, pr, ind, neg, svg_mod, bl)
 
     changed: list[str] = []
     for rel, mapping in blocks.items():
