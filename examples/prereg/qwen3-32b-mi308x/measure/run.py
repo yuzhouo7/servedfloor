@@ -64,11 +64,12 @@ PROFILER = {
 }
 COLLECT = [
     "--out", str(EV / "collect"), "--name", "mi308x-node", "--model", "qwen3-32b", "--tp", "4", "--tp-sizes", "4",
-    "--gpus", "4", "--vllm-ar", "--families", "bf16", "wvsplitk_bf16", "--gemm-repeats", "3",
+    "--gpus", "4", "--vllm-ar", "--hidden", "5120", "--ar-prefill-tokens", "1024", "2048", "4096", "8192",
+    "--families", "bf16", "wvsplitk_bf16", "--gemm-repeats", "3",
     "--bench-impl", "vllm_rocm", "--graph-replay",
     "--attn-batch", "1", "2", "4", "8", "16", "32", "--attn-ctx", "1024", "2048", "4096", "8192", "16384", "32768",
     "--attn-rows", "1", "--attn-prefill-tokens", "512", "2048", "8192", "16384", "--attn-prefill-cached", "0", "8192",
-    "--bench-time-cap", "900",
+    "--bench-time-cap", "1800",
 ]
 PROFILE_NAME = "mi308x-node.json"
 # (prompt tokens, batches): context = prompt + 450 at the window midpoint
@@ -77,7 +78,7 @@ WAVES = 3
 GEN = 900
 PREFILL = (1024, 2048, 4096, 8192, 16384)
 # Minutes per phase, for deadline gating.
-PHASE_MIN = {"gate": 2, "collect": 45, "tier": 2, "boot": 20, "decode": 32, "prefill": 3, "retire": 2, "profile": 8}
+PHASE_MIN = {"gate": 2, "collect": 50, "tier": 2, "boot": 20, "decode": 32, "prefill": 3, "retire": 2, "profile": 8}
 CARD = {"collect": ["gate", "collect", "tier", "gate"],
         "serve": ["gate", "boot", "decode", "prefill", "retire", "gate", "boot", "profile", "retire"]}
 IDLE_FREE_FRAC = 0.97
@@ -120,13 +121,19 @@ def gpu_memory() -> list[dict]:
 
 def idle_gate(tag: str) -> dict:
     mem = gpu_memory()
+    uuids = [m["uuid"] for m in mem[:4]]
     rec = {"tag": tag, "t": utc(), "gpus": len(mem), "free_frac": [round(m["free"] / m["total"], 4) for m in mem],
-           # the measured GPUs' identity, to show both cards ran on the same ones without publishing the UUIDs
-           "node_fingerprint": hashlib.sha256(",".join(m["uuid"] for m in mem[:4]).encode()).hexdigest()[:16]}
+           # the measured GPUs' identity, to show both cards ran on the same ones without publishing the UUIDs;
+           # null when the platform gives no distinct UUIDs (a hash of blanks would match any node)
+           "node_fingerprint": hashlib.sha256(",".join(uuids).encode()).hexdigest()[:16]
+           if len(uuids) == 4 and all(uuids) and len(set(uuids)) == 4 else None}
     rec["ok"] = len(mem) == 8 and all(f >= IDLE_FREE_FRAC for f in rec["free_frac"])
-    smi = subprocess.run(["bash", "-c", "amd-smi process --json 2>&1 || rocm-smi --showpids 2>&1"],
-                         capture_output=True, text=True, timeout=120)
-    (EV / f"smi-{tag}.txt").write_text(smi.stdout, encoding="utf-8")
+    try:  # the process list explains a failed gate; it is not the gate
+        smi = subprocess.run(["bash", "-c", "amd-smi process --json 2>&1 || rocm-smi --showpids 2>&1"],
+                             capture_output=True, text=True, timeout=120).stdout
+    except Exception as e:
+        smi = f"process list failed: {type(e).__name__}: {e}"
+    (EV / f"smi-{tag}.txt").write_text(smi, encoding="utf-8")
     return rec
 
 
@@ -149,15 +156,33 @@ def public_version(v: str) -> dict:
     return {"version": base} | ({"local_sha256": hashlib.sha256(str(v).encode()).hexdigest()[:16]} if plus else {})
 
 
+# each package under the distribution names it ships as (the ROCm wheels rename some)
+PACKAGES = {"vllm": ("vllm",), "torch": ("torch",), "aiter": ("amd-aiter", "aiter"),
+            "triton": ("triton", "pytorch-triton-rocm")}
+
+
 def versions() -> dict:
-    code = ("import importlib.metadata as m,importlib.util as u,json,torch;"
-            "v={k:m.version(k) for k in ('vllm','torch','aiter','triton') if u.find_spec(k)};"
-            "v['hip']=torch.version.hip;print(json.dumps(v))")
+    """The stack's versions, each looked up on its own: a missing one is null, not the end of the others."""
+    code = ("import importlib.metadata as m,json\n"
+            "def v(names):\n"
+            "    for n in names:\n"
+            "        try:\n"
+            "            return m.version(n)\n"
+            "        except m.PackageNotFoundError:\n"
+            "            pass\n"
+            f"o={{k:v(n) for k,n in {PACKAGES!r}.items()}}\n"
+            "try:\n"
+            "    import torch\n"
+            "    o['hip']=torch.version.hip\n"
+            "except Exception:\n"
+            "    o['hip']=None\n"
+            "print(json.dumps(o))")
     try:
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, check=True)
-        return {k: public_version(v) for k, v in json.loads(out.stdout.strip().splitlines()[-1]).items()}
+        got = json.loads(out.stdout.strip().splitlines()[-1])
     except Exception as e:  # recorded, not fatal: the versions explain a result, they are not a gate
         return {"error": f"{type(e).__name__}: {e}"[:300]}
+    return {k: public_version(v) if v else None for k, v in got.items()}
 
 
 def engine_env() -> dict:
@@ -257,9 +282,12 @@ def boot(tag: str, profiled: bool) -> tuple[subprocess.Popen, list[str]]:
 
 def retire(p: subprocess.Popen) -> None:
     kill_group(p)
-    for _ in range(90):  # the next engine / the gate only once VRAM is released
-        if all(m["free"] / m["total"] >= IDLE_FREE_FRAC for m in gpu_memory()[:4]):
-            return
+    for _ in range(90):  # the next engine / the gate only once VRAM is released; the gate itself judges
+        try:
+            if all(m["free"] / m["total"] >= IDLE_FREE_FRAC for m in gpu_memory()[:4]):
+                return
+        except Exception:
+            pass
         time.sleep(2)
 
 

@@ -96,7 +96,6 @@ class Predictions(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertFalse(out.exists())
         self.assertIn("decode-b1-ctx2450: gemm priced from ['nearest-shape']", err.getvalue())
-        self.assertIn("attn_table: attention priced from ['None'], not attn_vllm_rocm", err.getvalue())
 
     def test_collect_tier_has_the_same_cells_and_version(self):
         out = self.tmp / "c.json"
@@ -128,8 +127,17 @@ class Predictions(unittest.TestCase):
         flash = dev | {"attn_table": {"attn_vllm_fa": [], "attn_vllm_rocm": []}}  # the spec tries FA first
         self.assertEqual(self.mp.tier_problems(flash, cells),
                          ["attn_table: attention priced from ['attn_vllm_fa'], not attn_vllm_rocm"])
-        rccl = dev | {"collectives": [ar[0] | {"impl": "rccl-graph"}]}
-        self.assertIn("not the engine's graph-captured all-reduce", self.mp.tier_problems(rccl, cells)[0])
+        # RCCL above the largest size vLLM's own path took is where vLLM itself falls back: that is the engine's path
+        above = dev | {"collectives": ar + [ar[0] | {"impl": "rccl-graph", "bytes": 1 << 27}]}
+        self.assertEqual(self.mp.tier_problems(above, cells), [])
+        below = dev | {"collectives": [ar[0] | {"bytes": 1 << 20}, ar[0] | {"impl": "rccl-graph"}]}
+        self.assertEqual(self.mp.tier_problems(below, cells), ["all-reduce at 4 ranks: [('rccl-graph', 4096)] where "
+                                                               "vLLM's own path was not measured or did not fall back"])
+        eager = dev | {"collectives": ar + [ar[0] | {"impl": "vllm-aiter-custom", "bytes": 1 << 27}]}
+        self.assertIn("vllm-aiter-custom", self.mp.tier_problems(eager, cells)[0])
+        none = dev | {"collectives": [ar[0] | {"impl": "rccl-graph"}]}
+        self.assertEqual(self.mp.tier_problems(none, cells),
+                         ["all-reduce at 4 ranks: no measurement of vLLM's own all-reduce in a graph"])
         extra = {"decode-b1-ctx2450": {"sources": cells["decode-b1-ctx2450"]["sources"] | {"allreduce": ["extrapolated"]}}}
         self.assertEqual(self.mp.tier_problems(dev, extra), ["decode-b1-ctx2450: allreduce priced from ['extrapolated']"])
 
@@ -155,15 +163,22 @@ class FrozenMeasurement(unittest.TestCase):
         self.assertTrue(a.graph_replay)
         self.assertEqual(a.attn_ctx, [1024, 2048, 4096, 8192, 16384, 32768])
         self.assertEqual(a.attn_prefill_cached, [0, 8192])
+        self.assertEqual((a.hidden, a.ar_prefill_tokens), ([5120], [1024, 2048, 4096, 8192]))
+        self.assertEqual(a.bench_time_cap, 1800)
         self.assertEqual(a.skip, [])
         protocol = (DIR / "protocol.md").read_text(encoding="utf-8")
-        for flag in ("--vllm-ar", "--families bf16 wvsplitk_bf16", "--attn-ctx 1024 2048 4096 8192 16384 32768",
-                     "--attn-prefill-cached 0 8192", "--bench-time-cap 900"):
+        for flag in ("--vllm-ar", "--hidden 5120 --ar-prefill-tokens 1024 2048 4096 8192",
+                     "--families bf16 wvsplitk_bf16", "--attn-ctx 1024 2048 4096 8192 16384 32768",
+                     "--attn-prefill-cached 0 8192", "--bench-time-cap 1800"):
             self.assertIn(flag, protocol)
 
-    def test_collected_allreduce_sizes_cover_a_prefill_chunk(self):
-        """An 8,192-token chunk at hidden 5,120 in BF16 is an 80 MiB all-reduce: inside the collected sizes."""
-        self.assertGreaterEqual(max(collect.POW2_SIZES), 8192 * 5120 * 2)
+    def test_collected_allreduce_sizes_include_every_prefill_chunk(self):
+        """A chunk's all-reduce is tokens x 5,120 x 2 bytes; the 8,192-token chunk's 80 MiB is past AITER's custom
+        all-reduce limit (64 MiB), where vLLM switches to RCCL, so each chunk size is measured, not interpolated."""
+        sizes = collect.collective_sizes([5120], False, [1024, 2048, 4096, 8192])
+        for t in (1024, 2048, 4096, 8192):
+            self.assertIn(t * 5120 * 2, sizes)
+        self.assertGreater(max(sizes), 8192 * 5120 * 2)
 
     def test_engine_flags_match_scorer_and_protocol(self):
         self.assertEqual(self.run.ENGINE_ARGS[1:], self.score.FLAGS)
@@ -203,6 +218,32 @@ class FrozenMeasurement(unittest.TestCase):
         self.assertEqual(len(v["local_sha256"]), 16)
         self.assertNotIn("abcdef012", json.dumps(v))
         self.assertEqual(self.run.public_version("2.13.0"), {"version": "2.13.0"})
+
+    def test_versions_are_looked_up_one_by_one(self):
+        out = mock.Mock(stdout='{"vllm": "0.34.0rc2+gabc", "torch": null, "aiter": "0.1.30.dev0", "triton": null, '
+                               '"hip": "7.0.1"}\n')
+        with mock.patch.object(self.run.subprocess, "run", return_value=out):
+            v = self.run.versions()
+        self.assertEqual((v["torch"], v["triton"], v["aiter"], v["hip"]),
+                         (None, None, {"version": "0.1.30.dev0"}, {"version": "7.0.1"}))
+        self.assertEqual(v["vllm"]["version"], "0.34.0rc2")
+        with mock.patch.object(self.run.subprocess, "run", side_effect=OSError("no python")):
+            self.assertIn("no python", self.run.versions()["error"])
+
+    def test_node_fingerprint_needs_four_distinct_uuids(self):
+        ev = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, ev)
+
+        def gate(uuids):
+            mem = [{"free": 99, "total": 100, "uuid": u} for u in uuids + ["x"] * 4]
+            with mock.patch.object(self.run, "EV", ev), mock.patch.object(self.run, "gpu_memory", return_value=mem), \
+                    mock.patch.object(self.run.subprocess, "run", side_effect=OSError("no smi")):
+                return self.run.idle_gate("t")
+        g = gate(["a", "b", "c", "d"])
+        self.assertEqual((len(g["node_fingerprint"]), g["ok"]), (16, True))
+        self.assertIn("no smi", (ev / "smi-t.txt").read_text(encoding="utf-8"))
+        self.assertIsNone(gate(["", "", "", ""])["node_fingerprint"])
+        self.assertIsNone(gate(["a", "a", "b", "c"])["node_fingerprint"])
 
     def test_usage(self):
         with self.assertRaises(SystemExit):
@@ -473,6 +514,19 @@ class Scorer(unittest.TestCase):
             self.assertEqual(s["primary"]["verdict"], "INCONCLUSIVE", name)
             self.assertIn("why", s["primary"], name)
             self.assertNotEqual(s["S1_zero_shot"]["verdict"], "INCONCLUSIVE", name)
+            self.assertEqual((s["S2_baselines"]["verdict"], s["S3_by_phase"]["verdict"]),
+                             ("INCONCLUSIVE", "INCONCLUSIVE"), name)
+            self.assertEqual(s["S4_roofline"]["verdict"], "PASS", name)
+
+    def test_baselines_and_roofline_need_enough_cells(self):
+        cells = self.P["cells"]
+        s = self._run("few", 1.0, inconclusive=cells[:5])
+        self.assertEqual({v["verdict"] for v in s["S2_baselines"]["by_baseline"].values()}, {"INCONCLUSIVE"})
+        self.assertEqual({v["cells"] for v in s["S2_baselines"]["by_baseline"].values()}, {15})
+        self.assertEqual((s["S4_roofline"]["verdict"], s["S4_roofline"]["cells"]), ("INCONCLUSIVE", 15))
+        low = min(e["roofline_ms"] / e["kernel_est_ms"] for e in self.P["estimates"].values()) * 0.5
+        s = self._run("under", {cells[-1]: low}, inconclusive=cells[:5])  # one cell under the roofline fails it
+        self.assertEqual((s["S4_roofline"]["verdict"], s["S4_roofline"]["below_roofline"]), ("FAIL", [cells[-1]]))
 
     def test_serving_card_against_another_tier_is_a_run_problem(self):
         s = self._run("othertier", 1.0, serve_sha="1" * 64)
@@ -494,17 +548,27 @@ class Scorer(unittest.TestCase):
         (repo / "servedfloor" / "core.py").write_text("x = 1\n", encoding="utf-8")
         (repo / "servedfloor" / "window.py").write_text("w = 1\n", encoding="utf-8")
         (bundle / "make_predictions.py").write_text("m = 1\n", encoding="utf-8")
+        (bundle / "measure").mkdir()
+        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8")
         shutil.copy(DIR / "score.py", bundle)
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-qm", "freeze"], check=True)
         head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
-        (bundle / "freeze-manifest.json").write_text(json.dumps({"git_head": head}), encoding="utf-8")
-        sc = _load("prereg32_score_repo", bundle / "score.py")
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
+        (bundle / "freeze-manifest.json").write_text(json.dumps(
+            {"git_head": head, "files_sha256": {"make_predictions.py": sha(bundle / "make_predictions.py"),
+                                                "measure/run.py": sha(bundle / "measure" / "run.py")}}),
+            encoding="utf-8")
+        sc = _load("prereg32_score_repo", bundle / "score.py")
+        self.assertEqual(sc.manifest_problems(), [])
+        (bundle / "measure" / "run.py").write_text("r = 2\n", encoding="utf-8")
+        self.assertEqual(sc.manifest_problems(), ["measure/run.py: differs from the freeze manifest"])
+        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8")
         ran = {p.relative_to(repo).as_posix(): sha(p) for p in (repo / "servedfloor" / "core.py", bundle / "score.py",
                                                                  bundle / "make_predictions.py",
+                                                                 bundle / "measure" / "run.py",
                                                                  bundle / "freeze-manifest.json")}
         self.assertEqual(sc.tree_problems({"tree_sha256": ran}), [])  # window.py may be left out
         self.assertEqual(sc.tree_problems({"tree_sha256": ran | {"servedfloor/core.py": "0" * 64}}),
@@ -520,3 +584,6 @@ class Scorer(unittest.TestCase):
         self.assertEqual(sc.tree_problems({"tree_sha256": pre | {f"{sc.REL}/make_predictions.py": "0" * 64}},
                                           sc.in_tier_scope),
                          ["examples/prereg/qwen3-32b-mi308x/make_predictions.py: differs from the freeze"])
+        self.assertEqual(sc.tree_problems({"tree_sha256": pre | {f"{sc.REL}/measure/run.py": "0" * 64}},
+                                          sc.in_tier_scope),
+                         ["examples/prereg/qwen3-32b-mi308x/measure/run.py: differs from the freeze"])

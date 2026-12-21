@@ -20,7 +20,7 @@ Not covered: speculative decoding (Qwen3-32B has no MTP head) and MoE.
 
 The collect tier is the claim the tool makes to a user: measure your node at your shapes, then estimate. The measurement runs as two cards on the same node, in this order:
 
-1. **Collect card** (`measure/run.py collect`). It checks that every GPU is idle, runs the collect command below on GPUs 0–3, and prices the 20 cells with the profile it measured. It times kernels at this model's shapes on random tensors. It does not load Qwen3-32B and serves no request. Its device profile, `collect-tier.json` and its receipt are committed into `collect/` and frozen with the zero-shot tier. The receipt lists the sha256 of every file the card ran. The scorer checks that the servedfloor package and `make_predictions.py` in it are the freeze commit's, so neither tier was made by code that changed after the collect card.
+1. **Collect card** (`measure/run.py collect`). It checks that every GPU is idle, runs the collect command below on GPUs 0–3, and prices the 20 cells with the profile it measured. It times kernels at this model's shapes on random tensors. It does not load Qwen3-32B and serves no request. Its device profile, `collect-tier.json` and its receipt are committed into `collect/` and frozen with the zero-shot tier. The receipt lists the sha256 of every file the card ran. The scorer checks that the servedfloor package, `measure/run.py` (which holds the collect command) and `make_predictions.py` in it are the freeze commit's, so neither tier was made by code that changed after the collect card. The freeze commit is `git_head` in `freeze-manifest.json`; it is also the servedfloor version both tiers were made with.
 2. **Serving card** (`measure/run.py serve`), after the push. It refuses to start unless `collect/collect-tier.json` is the file whose sha256 the collect card's receipt records. Only then does it measure the cells.
 
 Nothing from the serving measurement is an input to either tier: when both tiers are pushed, no serving number exists.
@@ -29,19 +29,20 @@ Collect command, run with `HIP_VISIBLE_DEVICES=0,1,2,3`:
 
 ```
 servedfloor-collect --out collect --name mi308x-node --model qwen3-32b --tp 4 --tp-sizes 4 --gpus 4 --vllm-ar \
+  --hidden 5120 --ar-prefill-tokens 1024 2048 4096 8192 \
   --families bf16 wvsplitk_bf16 --gemm-repeats 3 --bench-impl vllm_rocm --graph-replay \
   --attn-batch 1 2 4 8 16 32 --attn-ctx 1024 2048 4096 8192 16384 32768 --attn-rows 1 \
-  --attn-prefill-tokens 512 2048 8192 16384 --attn-prefill-cached 0 8192 --bench-time-cap 900
+  --attn-prefill-tokens 512 2048 8192 16384 --attn-prefill-cached 0 8192 --bench-time-cap 1800
 python3 examples/prereg/qwen3-32b-mi308x/make_predictions.py --device collect/mi308x-node.json --out collect-tier.json
 ```
 
-`--vllm-ar` times the engine's own TP all-reduce (AITER's custom all-reduce in a graph), as the bundled profile did. The attention grid uses powers of two, not the cells' contexts, so the estimate still interpolates.
+`--vllm-ar` times the all-reduce the engine runs at each size: its own custom all-reduce captured in a graph, as the bundled profile did, and RCCL above the largest size that path takes (64 MiB in AITER's default). `--ar-prefill-tokens` adds the exact message sizes of the prefill chunks (tokens × 5120 × 2 bytes), so the 8,192-token chunk's 80 MiB all-reduce is measured, not extrapolated. The attention grid uses powers of two, not the cells' contexts, so the estimate still interpolates.
 
 `make_predictions.py --device` refuses to write a collect tier unless, in every cell:
 
 - every GEMM is priced from this node's measurements inside their measured range;
 - decode attention and prefill attention are priced from measured `attn_vllm_rocm` tables, the ROCM_ATTN kernels the engine runs;
-- every all-reduce is priced from the engine's graph-captured all-reduce at 4 ranks, inside its measured sizes.
+- every all-reduce is priced from measurements at 4 ranks inside their measured sizes, of the path the engine takes at that size: its own all-reduce in a graph, and RCCL only above the largest size its own path took.
 
 Each cell lists these sources in `collect-tier.json`. If the collect card cannot produce a tier, it is fixed and run again before the freeze, and every attempt's receipt is published with the results. No collect tier is ever written by hand.
 
@@ -58,8 +59,8 @@ The decode context is the midpoint of the scored window: a prompt of context −
 
 ## Stack
 
-- Model: [Qwen/Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) at revision `9216db5781bf21249d130ec9da846c4624c16137`, BF16. The serving card checks the sha256 of `config.json` (`97e295b6…`) and `model.safetensors.index.json` (`bed42c6c…`) against that revision.
-- Node: one 8-GPU MI308X node, the same for both cards. Each receipt records a fingerprint of GPUs 0–3 (a sha256 prefix of their UUIDs), and the score says whether the two match. The engine runs on GPUs 0–3 and GPUs 4–7 stay idle. Every GPU is idle before each card and again after its measurement.
+- Model: [Qwen/Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) at revision `9216db5781bf21249d130ec9da846c4624c16137`, BF16. The serving card checks the sha256 of `config.json` (`97e295b6…`) and `model.safetensors.index.json` (`bed42c6c…`) against that revision. The weight shards are not hashed; the index pins their names and tensor layout.
+- Node: one 8-GPU MI308X node, the same for both cards. Each receipt records a fingerprint of GPUs 0–3 (a sha256 prefix of their UUIDs), and the score says whether the two match. The fingerprint is null if the platform does not report four distinct UUIDs, and then the score says nothing about the match. The engine runs on GPUs 0–3. All eight GPUs are checked idle before each card and again after its measurement; GPUs 4–7 are not watched during it.
 - Engine: the same vLLM 0.34 pre-release ROCm image as the [first MI308X test](../qwen3-4b-mi308x/), stock, with AITER defaults. The attention backend is the image's default for this model, ROCM_ATTN. Flags:
 
   ```
@@ -68,7 +69,7 @@ The decode context is the midpoint of the scored window: a prompt of context −
   ```
 
   No speculative decoding. No other flag changes performance. `HIP_VISIBLE_DEVICES=0,1,2,3`.
-- Versions: each receipt records the vLLM, torch, AITER, Triton and HIP versions. A local build suffix is replaced by a sha256 prefix of the full version string.
+- Versions: each receipt records the vLLM, torch, AITER, Triton and HIP versions, each null if the package is not found. A local build suffix is replaced by a sha256 prefix of the full version string.
 
 ## Measurement
 
@@ -100,9 +101,9 @@ The whole run is INCONCLUSIVE if any of the following fails:
 - the idle gate before or after the timed phase;
 - the receipt's record of the engine argv (it must match the flags above);
 - the serving card's record of the collect tier it checked (it must be the bundle's);
-- the tree check: every file the serving card ran is the freeze commit's.
+- the tree check: every file the serving card ran is the freeze commit's, and the bundle's frozen files match `freeze-manifest.json`.
 
-If the bundle's collect tier is not vouched for by a complete collect card running the frozen code, the primary endpoint is INCONCLUSIVE. The secondary endpoints are still scored.
+If the bundle's collect tier is not vouched for by a complete collect card running the frozen code, the primary endpoint is INCONCLUSIVE, and so are S2 and S3, which use the collect tier. S1 and S4 are still scored.
 
 An inconclusive run is published. The same frozen bundle may be run again, and every attempt is published. A run whose timed phase completed with the gates passing is the scored run. It is not repeated to get a different number.
 
@@ -117,9 +118,9 @@ Secondary endpoints, each reported with its own verdict:
 | Id | Endpoint | Passes when |
 |---|---|---|
 | S1 | zero-shot tier, same rule as the primary | ≥ 16 of 20 within 15% and median ≤ 10% |
-| S2 | collect tier against each of the four baselines registered in `predictions.json` (fitted only on MI308X rows public at the freeze) | the tool's median \|e\| is below the baseline's on the same conclusive cells, for every baseline |
+| S2 | collect tier against each of the four baselines registered in `predictions.json` (fitted only on MI308X rows public at the freeze) | the tool's median \|e\| is below the baseline's on the same conclusive cells, for every baseline; INCONCLUSIVE with fewer than 16 conclusive cells |
 | S3 | collect tier, by phase | decode: ≥ 12 of 15 within 15% and median ≤ 10%; prefill: ≥ 4 of 5 within 15% and median ≤ 10% |
-| S4 | the roofline is a lower bound | measured ≥ the zero-shot tier's `roofline_ms` in every conclusive cell |
+| S4 | the roofline is a lower bound | measured ≥ the zero-shot tier's `roofline_ms` in every measured cell; one cell below fails it, and a pass needs at least 16 measured cells |
 
 A secondary endpoint made of several verdicts (S2, S3) is FAIL if any part fails, otherwise INCONCLUSIVE if any part is, otherwise PASS. S1 tests what the bundled data alone predicts for a stack it has not measured. A pass is not expected, because the bundled MI308X GEMM and attention tables were never measured at this model's per-rank shapes. S4 tests the tool's own roofline: it is priced at the profile's measured bandwidths and peaks, not the datasheet's, so it is a claim that can fail, not a physical certainty.
 

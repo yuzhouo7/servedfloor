@@ -60,9 +60,18 @@ def tier_problems(device: dict, cells: dict[str, dict]) -> list[str]:
         got = {next((f for f in core.attn_families(g) if f in (device.get(table) or {})), None) for g in groups}
         if got != {"attn_vllm_rocm"}:
             out.append(f"{table}: attention priced from {sorted(map(str, got))}, not attn_vllm_rocm")
-    impls = {c.get("impl", "") for c in device.get("collectives", []) if c.get("op") == "allreduce" and c.get("ranks") == TP}
-    if not impls or any(not (i.startswith("vllm-") and i.endswith("-graph")) for i in impls):
-        out.append(f"all-reduce at {TP} ranks from {sorted(impls)}, not the engine's graph-captured all-reduce")
+    # The engine's all-reduce path at each size, as the collector saw vLLM take it: its own (custom/AITER) all-reduce in
+    # a graph, and RCCL only above the largest size vLLM's own path took (where vLLM itself falls back to RCCL).
+    ar = [c for c in device.get("collectives", []) if c.get("op") == "allreduce" and c.get("ranks") == TP]
+    is_own = lambda c: c.get("impl", "").startswith("vllm-") and c["impl"].endswith("-graph")  # noqa: E731
+    own = [c["bytes"] for c in ar if is_own(c)]
+    other = sorted({(c.get("impl", ""), c["bytes"]) for c in ar if not is_own(c)}, key=lambda x: x[1])
+    if not own:
+        out.append(f"all-reduce at {TP} ranks: no measurement of vLLM's own all-reduce in a graph")
+    else:
+        bad = [(i, b) for i, b in other if not i.startswith("rccl") or b <= max(own)]
+        if bad:
+            out.append(f"all-reduce at {TP} ranks: {bad[:3]} where vLLM's own path was not measured or did not fall back")
     return out
 
 

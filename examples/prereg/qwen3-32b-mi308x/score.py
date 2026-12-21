@@ -10,8 +10,9 @@ whose sha256 must be the one in the collect card's receipt, collect/receipt.json
 
 Run it from a git clone of servedfloor. Each card's receipt lists the sha256 of every file of the tree it ran. The
 serving card's must equal the freeze commit's (freeze-manifest.json, `git_head`) file by file; the collect card ran
-before the freeze, so only the files that make its tier (the servedfloor package and make_predictions.py) must. The
-`--no-tree-check` flag skips both for tests only; its output says so.
+before the freeze, so only the files that make its tier (the servedfloor package, measure/run.py with the collect
+command, make_predictions.py) must. The bundle's frozen files must also match the manifest's sha256. The
+`--no-tree-check` flag skips these checks for tests only; its output says so.
 """
 from __future__ import annotations
 
@@ -75,8 +76,16 @@ def frozen_tree() -> dict[str, str]:
 
 
 def in_tier_scope(path: str) -> bool:
-    """The files that make the collect tier from a collected profile."""
-    return path.startswith("servedfloor/") or path == f"{REL}/make_predictions.py"
+    """The files that make the collect tier: the package, the registered collect command and its gates (run.py), and
+    the pricing of the cells (make_predictions.py)."""
+    return path.startswith("servedfloor/") or path in (f"{REL}/make_predictions.py", f"{REL}/measure/run.py")
+
+
+def manifest_problems() -> list[str]:
+    """The bundle's frozen files against the sha256 the freeze manifest lists (what `prereg_freeze verify` checks)."""
+    m = load(HERE / "freeze-manifest.json")
+    return [f"{f}: differs from the freeze manifest" for f, h in sorted(m["files_sha256"].items())
+            if not (HERE / f).exists() or sha256(HERE / f) != h]
 
 
 def tree_problems(receipt: dict, scope=None) -> list[str]:
@@ -109,7 +118,7 @@ def run_problems(receipt: dict | None, tree_check: bool) -> list[str]:
     if TIER.exists() and (receipt.get("frozen_tier") or {}).get("tier_sha256") != sha256(TIER):
         out.append("the serving card did not run against the bundle's collect tier")
     if tree_check:
-        out += tree_problems(receipt)
+        out += manifest_problems() + tree_problems(receipt)
     return out
 
 
@@ -216,12 +225,15 @@ def main(argv: list[str]) -> int:
         b = [abs(meas[c]["measured_ms"] / est[c] - 1) for c in conc]
         t = [abs(ct[c]) for c in conc]
         s2[name] = {"baseline_median_abs_err": round(statistics.median(b), 4) if b else None,
-                    "tool_median_abs_err": round(statistics.median(t), 4) if t else None,
-                    "verdict": ("PASS" if statistics.median(t) < statistics.median(b) else "FAIL") if t else "INCONCLUSIVE"}
+                    "tool_median_abs_err": round(statistics.median(t), 4) if t else None, "cells": len(t),
+                    "verdict": ("PASS" if statistics.median(t) < statistics.median(b) else "FAIL")
+                    if len(t) >= MIN_CONCLUSIVE else "INCONCLUSIVE"}
     s3 = {"decode": rule(ct, dec, 12), "prefill": rule(ct, pre, 4)}
-    below = [c for c in cells if "measured_ms" in meas[c] and meas[c]["measured_ms"] < P["estimates"][c]["roofline_ms"]]
-    s4 = {"verdict": "INCONCLUSIVE" if not any("measured_ms" in m for m in meas.values()) else ("FAIL" if below else "PASS"),
-          "below_roofline": below}
+    measured = [c for c in cells if "measured_ms" in meas[c]]
+    below = [c for c in measured if meas[c]["measured_ms"] < P["estimates"][c]["roofline_ms"]]
+    # one cell under the roofline fails it; a pass needs as many measured cells as the primary endpoint
+    s4 = {"verdict": "FAIL" if below else "PASS" if len(measured) >= MIN_CONCLUSIVE else "INCONCLUSIVE",
+          "cells": len(measured), "below_roofline": below}
 
     fp = [((receipt or {}).get("idle_before") or {}).get("node_fingerprint"),
           ((receipt or {}).get("frozen_tier") or {}).get("collect_node_fingerprint")]
