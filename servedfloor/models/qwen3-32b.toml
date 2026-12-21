@@ -1,0 +1,68 @@
+# Qwen3-32B (Qwen/Qwen3-32B, BF16 dense, untied LM head), written for a blind test on MI308X with vLLM 0.34 ROCm before
+# any run of this model: the structure follows qwen3-4b.toml, the counts come from another model's trace (below).
+# Inventory: safetensors headers of the 17 shards at revision 9216db5 (see qwen3-32b.inventory.json).
+# 64 layers, hidden 5120, GQA 64 q / 8 kv heads, head_dim 128, SwiGLU 25600, vocab 151,936, no sliding window.
+# vLLM fuses q/k/v into one GEMM and gate/up into one GEMM per layer, so a layer is 4 GEMMs plus the attention kernel.
+# Kernel counts are not from a run of this model. They are the per-layer counts of Qwen3-4B on one MI308X with
+# vLLM 0.34 ROCm (examples/prereg/qwen3-4b-mi308x/results: 145 GEMMs, 72 attention and 196 small kernels a step at
+# B1 and B16 for 36 layers; 196 = 5.19/layer + 9/step, the 9 per step as on the A30), scaled to 64 layers. TP adds
+# 2 all-reduces per layer; no fused all-reduce + norm is assumed.
+name = "Qwen/Qwen3-32B"
+inventory = "qwen3-32b.inventory.json"
+hidden_size = 5120
+split_k = ['o_proj\.weight$', 'down_proj\.weight$']
+
+[layers]
+target = 64
+
+[roles]
+'^lm_head\.' = "lm_head"
+'embed_tokens' = "embedding"
+'\.self_attn\.(q_proj|k_proj|v_proj|o_proj)\.' = "attn_proj"
+'\.mlp\.(gate|up|down)_proj\.' = "ffn"
+'(norm)\.weight$' = "small"
+
+[compute_format]
+attn_proj = "bf16"
+ffn = "bf16"
+lm_head = "bf16"
+
+# vLLM 0.34 ROCm (rocm_unquantized_gemm in the 0.34 pre-release): wvSplitK for 1-5 tokens, torch/hipBLASLt from 6; a weight above
+# the 256 MiB memory-side cache (the 389 MB per-rank LM head) keeps wvSplitK only at 1 token.
+[gemm]
+attn_proj = {"1" = "wvsplitk_bf16", "6" = "bf16"}
+ffn = {"1" = "wvsplitk_bf16", "6" = "bf16"}
+lm_head = {"1" = "wvsplitk_bf16", "2" = "bf16"}
+
+[fuse]
+'\.self_attn\.(q_proj|k_proj|v_proj)\.weight$' = "qkv_proj"
+'\.mlp\.(gate|up)_proj\.weight$' = "gate_up_proj"
+
+[calibrated_on]
+engine = "vLLM"
+version = "0.34"
+device = "mi308x"
+trace = "counts from Qwen3-4B TP1 (examples/prereg/qwen3-4b-mi308x), not from this model"
+
+[kernels]
+small_per_layer = 5.19
+small_per_step = 9
+# Their measured time per call in the same trace (196 small kernels: 0.986 ms at B1, 1.174 ms at B16), not the device's
+# 2.3 us shortest kernel: Triton norm / SiLU-mul / rope fusions, the KV-cache write and the paged-attention reduce.
+small_us = {"1" = 5.03, "16" = 5.99}
+
+[parallel]
+tp_split = ["attn_proj", "ffn", "lm_head"]
+replicated = ["small"]
+lookup = ["embedding"]
+allreduce_per_layer = 2
+
+[[kv_groups]]
+name = "gqa"
+attn_family = ["attn_vllm_fa", "attn_vllm_rocm"]  # the engine's attention kernel: flash attention on CUDA, ROCM_ATTN on ROCm
+q_heads = 64
+layers = 64
+kv_heads = 8
+head_dim = 128
+kv_bytes = 2
+kernels = 2  # two attention launches a layer at B1 and B16 in the Qwen3-4B MI308X trace

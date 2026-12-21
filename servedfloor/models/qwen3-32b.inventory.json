@@ -1,0 +1,148 @@
+{
+ "schema": "servedfloor-inventory/v1",
+ "source": {
+  "repo": "Qwen/Qwen3-32B",
+  "revision": "9216db5781bf21249d130ec9da846c4624c16137",
+  "shards": 17
+ },
+ "tensor_count": 707,
+ "weight_bytes": 65524246528,
+ "index_total_size": 65524246528,
+ "groups": [
+  {
+   "template": "lm_head.weight",
+   "dtype": "BF16",
+   "shape": [
+    151936,
+    5120
+   ],
+   "n": 1,
+   "bytes": 1555824640
+  },
+  {
+   "template": "model.embed_tokens.weight",
+   "dtype": "BF16",
+   "shape": [
+    151936,
+    5120
+   ],
+   "n": 1,
+   "bytes": 1555824640
+  },
+  {
+   "template": "model.layers.#.input_layernorm.weight",
+   "dtype": "BF16",
+   "shape": [
+    5120
+   ],
+   "n": 64,
+   "bytes": 655360
+  },
+  {
+   "template": "model.layers.#.mlp.down_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    5120,
+    25600
+   ],
+   "n": 64,
+   "bytes": 16777216000
+  },
+  {
+   "template": "model.layers.#.mlp.gate_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    25600,
+    5120
+   ],
+   "n": 64,
+   "bytes": 16777216000
+  },
+  {
+   "template": "model.layers.#.mlp.up_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    25600,
+    5120
+   ],
+   "n": 64,
+   "bytes": 16777216000
+  },
+  {
+   "template": "model.layers.#.post_attention_layernorm.weight",
+   "dtype": "BF16",
+   "shape": [
+    5120
+   ],
+   "n": 64,
+   "bytes": 655360
+  },
+  {
+   "template": "model.layers.#.self_attn.k_norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    128
+   ],
+   "n": 64,
+   "bytes": 16384
+  },
+  {
+   "template": "model.layers.#.self_attn.k_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    1024,
+    5120
+   ],
+   "n": 64,
+   "bytes": 671088640
+  },
+  {
+   "template": "model.layers.#.self_attn.o_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    5120,
+    8192
+   ],
+   "n": 64,
+   "bytes": 5368709120
+  },
+  {
+   "template": "model.layers.#.self_attn.q_norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    128
+   ],
+   "n": 64,
+   "bytes": 16384
+  },
+  {
+   "template": "model.layers.#.self_attn.q_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    8192,
+    5120
+   ],
+   "n": 64,
+   "bytes": 5368709120
+  },
+  {
+   "template": "model.layers.#.self_attn.v_proj.weight",
+   "dtype": "BF16",
+   "shape": [
+    1024,
+    5120
+   ],
+   "n": 64,
+   "bytes": 671088640
+  },
+  {
+   "template": "model.norm.weight",
+   "dtype": "BF16",
+   "shape": [
+    5120
+   ],
+   "n": 1,
+   "bytes": 10240
+  }
+ ]
+}
