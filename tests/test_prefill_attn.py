@@ -80,6 +80,21 @@ class PrefillStep(unittest.TestCase):
             self.assertEqual(set(ke["attn_ms_by_source"]), {"analytical"})
 
 
+class SmallKernels(unittest.TestCase):
+    def test_spec_small_us_prices_small_kernels_never_below_the_shortest_kernel(self):
+        dev = core.load_device("mi308x")
+        model = core.Model("qwen3-4b")
+        spec = copy.deepcopy(model.spec)
+        ds = core.decode_step(model, dev, tp=1, ep=1, batch=1, ctx=2450, rows=1)
+        base = core.kernel_estimate(model, dev, ds, tp=1, ep=1, batch=1, rows=1)["classes"]["other"]
+        for small_us, want in ((5.0, 5.0), (1.0, dev["kernel_min_us"])):
+            model.spec = spec | {"kernels": spec["kernels"] | {"small_us": small_us}}
+            got = core.kernel_estimate(model, dev, ds, tp=1, ep=1, batch=1, rows=1)["classes"]["other"]
+            small_calls = 36 * core._regime_float(spec["kernels"]["small_per_layer"], 1.0, "x") + \
+                core._regime_float(spec["kernels"].get("small_per_step", 0), 1.0, "x")
+            self.assertAlmostEqual(got["ms"] - base["ms"], small_calls * (want - dev["kernel_min_us"]) / 1e3, places=3)
+
+
 class Bench(unittest.TestCase):
     def test_run_attn_prefill_records_and_skips(self):
         b = mock.MagicMock()

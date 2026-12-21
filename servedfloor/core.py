@@ -2770,6 +2770,9 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     prefill_chunk = bool(res.get("prefill_tokens"))
     fold_decode_only = bool(spec.get("fold", {}).get("decode_only", False))
     regime_b = float(batch if (batch > 0 and not prefill_chunk) else 1)
+    # Small kernels cost the device's shortest kernel unless the spec gives their measured time per call (`small_us`,
+    # from the same trace as its counts).
+    tau_small = max(tau, _regime_float(kspec.get("small_us", 0), regime_b, "kernels.small_us"))
     cls: dict[str, dict] = defaultdict(lambda: {"calls": 0.0, "us": 0.0})
     gemm_detail, bmm_detail, moe_detail, attn_detail = [], [], [], []
     activation_floor_us = 0.0
@@ -2977,9 +2980,9 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         small = _regime_float(kspec.get(s_key, 0), regime_b, f"kernels.{s_key}")
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
         act_bpt = float(act_spec.get("bytes_per_token_layer" if sec == "target" else "draft_bytes_per_token_layer", 0))
-        small_layer_us = max(small * tau, m * act_bpt / bw_stream) if act_bpt > 0 else small * tau
+        small_layer_us = max(small * tau_small, m * act_bpt / bw_stream) if act_bpt > 0 else small * tau_small
         if act_bpt > 0:
-            activation_floor_us += max(0.0, small_layer_us - small * tau) * n_layers
+            activation_floor_us += max(0.0, small_layer_us - small * tau_small) * n_layers
         add("other", small * n_layers, small_layer_us * n_layers, sec)
         if samp_spec and (sec == "target" or samp_spec.get("per_draft_pass", False)):
             vocab = int(samp_spec.get("vocab_size", 0))
@@ -2991,7 +2994,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             sampling_us += s_us
             add("other", s_kern, s_us, sec)
     small_step = _regime_float(kspec.get("small_per_step", 0), regime_b, "kernels.small_per_step")
-    add("other", small_step, small_step * tau)
+    add("other", small_step, small_step * tau_small)
     # Graph replays and the host bubble between them belong to decode steps; a step carrying a prefill chunk runs
     # eagerly (its launches are already priced per kernel).
     g_launch = 0.0 if prefill_chunk else float(kspec.get("graph_launch_us", 0.0)) * float(kspec.get("graphs_per_step", 0))
