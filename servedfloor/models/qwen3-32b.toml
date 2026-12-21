@@ -51,6 +51,15 @@ small_per_step = 9
 # 2.3 us shortest kernel: Triton norm / SiLU-mul / rope fusions, the KV-cache write and the paged-attention reduce.
 small_us = {"1" = 5.03, "16" = 5.99}
 
+# Activation traffic of the small kernels per token and layer, BF16 (vLLM's traced prefill kernels): two fused
+# residual-add + RMSNorms read the residual and the hidden state and write both (16 x hidden bytes, every rank);
+# split over the TP ranks: QK norm + RoPE read and write q and k (4 x (q + kv heads) x head_dim), the KV-cache write
+# reads and writes k and v (8 x kv heads x head_dim), SiLU-and-mul reads gate and up and writes one (6 x intermediate).
+# 81,920 + 198,656 / tp bytes.
+[activations]
+bytes_per_token_layer = 81920
+sharded_bytes_per_token_layer = 198656
+
 [parallel]
 tp_split = ["attn_proj", "ffn", "lm_head"]
 replicated = ["small"]

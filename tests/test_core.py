@@ -575,12 +575,24 @@ class Formulas(unittest.TestCase):
 
 
 class PublicRecords(unittest.TestCase):
+    def test_equally_near_decode_attention_shapes_give_the_geometric_mean(self):
+        dev = sf.load_device("mi308x")
+        rows = dev["attn_table"]["attn_vllm_rocm"]
+        one = {s: [r for r in rows if (r[3], r[4], r[5]) == s] for s in ((8, 2, 128), (16, 4, 128))}
+        args = ("attn_vllm_rocm", 16, 1, 8450, 16, 2, 128, 512.0, 512.0)
+        ua, ub = (core.attn_lookup(r, dev, *args)[0] for r in one.values())
+        us, src = core.attn_lookup(rows, dev, *args)
+        self.assertEqual(src, "nearest-shape")
+        self.assertAlmostEqual(us, (ua * ub) ** 0.5, delta=1e-6 * us)
+        self.assertAlmostEqual(core.attn_lookup(rows[::-1], dev, *args)[0], us, delta=1e-6 * us)
+
     def test_bundled_mi308x_rebuilds_from_published_measurement_records(self):
         rec = ROOT / "examples/records-mi308x"
         built = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", 5325.0, "mi308x", base=ROOT,
                                 extra=[rec / "extra.jsonl", rec / "graph-replay.jsonl", rec / "moe-largem.jsonl",
                                        rec / "moe-dsv-ep4.jsonl", rec / "prefill-indexer.jsonl",
-                                       rec / "wvsplitk.jsonl", rec / "mla-longctx.jsonl"])
+                                       rec / "wvsplitk.jsonl", rec / "mla-longctx.jsonl", rec / "attn-rocm.jsonl",
+                                       rec / "activation.jsonl"])
         self.assertEqual(built, sf.load_device("mi308x"))
 
 
@@ -593,6 +605,45 @@ class KernelMinAlias(unittest.TestCase):
             x.write_text('{"type": "kernel_floor", "us": 3.5, "what": "old name"}\n', encoding="utf-8")
             dev = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
         self.assertEqual(dev["kernel_min_us"], 3.5)
+
+
+class ActivationTraffic(unittest.TestCase):
+    def test_activation_record_sets_the_rate(self):
+        import tempfile
+        rec = ROOT / "examples/records-synthetic"
+        with tempfile.TemporaryDirectory() as t:
+            x = Path(t) / "x.jsonl"
+            x.write_text('{"type": "activation", "gbps": 1000.0, "what": "slope"}\n', encoding="utf-8")
+            dev = sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
+            self.assertEqual((dev["activation_gbps"], dev["activation_note"]), (1000.0, "slope"))
+            x.write_text('{"type": "activation", "gbps": 0}\n', encoding="utf-8")
+            with self.assertRaises(sf.ServedfloorError):
+                sf.build_device(rec / "records.jsonl", rec / "rccl.jsonl", None, "s", base=ROOT, extra=[x])
+
+    def test_prefill_small_kernels_move_their_bytes_at_the_activation_rate(self):
+        model = sf.Model("qwen3-32b")
+        act = model.spec["activations"]
+        dev = sf.load_device("mi308x")
+        for tp in (2, 4):
+            per_tok = act["bytes_per_token_layer"] + act["sharded_bytes_per_token_layer"] / tp
+            for d, gbps in ((dev, dev["activation_gbps"]),
+                            ({k: v for k, v in dev.items() if k != "activation_gbps"}, dev["hbm_read_stream_gbps"])):
+                ps = sf.prefill_step(model, d, tp=tp, ep=1, chunk=8192)
+                ke = sf.kernel_estimate(model, d, ps, tp=tp, ep=1, batch=1, rows=8192, tables=False)
+                want = 64 * 8192 * per_tok / (gbps * 1e3)
+                self.assertGreater(ke["classes"]["other"]["ms"] * 1e3, want)  # plus the per-step kernels
+                self.assertLess(ke["classes"]["other"]["ms"] * 1e3, want + 200)
+        ps = sf.prefill_step(model, dev, tp=4, ep=1, chunk=8192)
+        other = {flag: sf.kernel_estimate(model, dev, ps, tp=4, ep=1, batch=1, rows=8192, tables=False,
+                                          **({flag: True} if flag else {}))["classes"]["other"]["ms"]
+                 for flag in (None, "stream", "board")}
+        self.assertGreater(other[None], 2.5 * other["stream"])  # --stream / --board price them at those rates
+        self.assertGreater(other["stream"], other["board"])
+        ds = sf.decode_step(model, dev, tp=4, ep=1, batch=8, ctx=2450, rows=1)  # decode: launch-bound, unchanged
+        bare = sf.Model("qwen3-32b")
+        bare.spec.pop("activations")
+        self.assertEqual(sf.kernel_estimate(model, dev, ds, tp=4, ep=1, batch=8, rows=1)["kernel_est_ms"],
+                         sf.kernel_estimate(bare, dev, ds, tp=4, ep=1, batch=8, rows=1)["kernel_est_ms"])
 
 
 class BundledA30(unittest.TestCase):
@@ -882,7 +933,7 @@ class CLI(unittest.TestCase):
 
 def _dev_with_tables(util: float = 0.5) -> dict:
     """mi308x plus synthetic MoE and attention tables whose times are the speed of light divided by `util`."""
-    dev = core.load_device("mi308x")
+    dev = {k: v for k, v in core.load_device("mi308x").items() if k != "prefill_attn_table"}
     fam = "moe_aiter_fp8"
     moe = []
     for n, k in ((256, 6144), (2048, 6144)):

@@ -93,6 +93,11 @@ class DiagnoseUnitTests(unittest.TestCase):
         self.assertEqual(D.classify_kernel("_ZN5aiter36mla_a8w8_qh16_qseqlen1_gqaratio16_psE.kd"), "attention")
         self.assertEqual(D.classify_kernel("_ZN5aiter34fused_attn_k2_s48_tp4_r2_tl0_i0_m0E.kd"), "attention")
         self.assertEqual(D.classify_kernel("fused_attn_fwd"), "attention")
+        for n in ("_fwd_kernel", "_fwd_kernel.kd", "_fwd_kernel_alibi", "_fwd_kernel_stage1", "_fwd_grouped_kernel_stage1",
+                  "_fwd_kernel_stage2", "_attn_fwd"):
+            self.assertEqual(D.classify_kernel(n), "attention", n)
+        for n in ("_fwd_kernel_ep_scatter_1", "_fwd_kernel_ep_gather"):  # vLLM's EP MoE scatter/gather
+            self.assertNotEqual(D.classify_kernel(n), "attention", n)
         # Sparse-attention top-k for prefill chunks is attention, like its decode form; MoE gating top-k stays MoE.
         for n in ("vllm::top_k_per_row_prefill", "topk_per_row_prefill_kernel", "radix_topk_one_block_prefill_kernel",
                   "radix_topk_one_block_decode_kernel", "vllm::topKPerRowDecode"):

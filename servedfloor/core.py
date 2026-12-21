@@ -339,9 +339,10 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
                  base: Path | None = None, extra: list[Path] | None = None) -> dict:
     """Device profile from measurement records (docs/measurement-records.md).  Source paths are recorded relative to `base` (default: cwd).
 
-    `extra` records add the minimum kernel duration (`kernel_min`; `kernel_floor` is read as an alias), engine collectives (`collective`) and achieved
+    `extra` records add the minimum kernel duration (`kernel_min`; `kernel_floor` is read as an alias), engine collectives (`collective`), achieved
     read bandwidths (`hbm`, op `read`, e.g. regressed from step time in a serving trace; used when higher than the
-    micro-benchmark), typically taken from kernel durations in a profiled serving window.
+    micro-benchmark) and the small kernels' activation rate (`activation`), typically taken from kernel durations in
+    a profiled serving window.
     """
     _need_file(records, "records")
     _need_pos_finite(board_hbm_gbps=board_hbm_gbps)
@@ -479,6 +480,11 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
                 us, note = _validate_kernel_min_record(r, what)
                 out["kernel_min_us"] = us
                 out["kernel_min_note"] = note
+            elif t == "activation":
+                # the rate the small kernels move their activations at ([activations] bytes), e.g. regressed
+                # from their time on their bytes in a profiled prefill; without it they stream at the read rate
+                out["activation_gbps"] = _req_num(r, "gbps", what, gt=0)
+                out["activation_note"] = _opt_str(r, "what", what) or ""
             elif t == "collective":
                 out["collectives"].append(_validate_collective_record(r, what))
     if out["hbm_read_gbps"] is None:
@@ -1200,7 +1206,8 @@ def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int,
     T = t0 + speed of light / u: t0 is a fixed per-call time fitted to the curve at the table's rows-per-request nearest to
     `qrows`, and u (speed of light / (time - t0)) is interpolated log-log in batch x ctx on that curve.  Same
     (q_heads, kv_heads, head_dim) and rows: ``measured`` inside the measured range, else ``extrapolated``; another rows
-    value or a shape within two octaves (summed |log2| of the three): ``nearest-shape``.
+    value or a shape within two octaves (summed |log2| of the three): ``nearest-shape``, the geometric mean over the
+    shapes equally near.
     """
     if batch <= 0 or qrows <= 0 or ctx <= 0 or qh <= 0 or kvh <= 0 or hd <= 0:
         return None
@@ -1209,6 +1216,11 @@ def attn_lookup(rows: list, device: dict, family: str, batch: float, qrows: int,
     dist = sorted((sum(abs(math.log2(a / b)) for a, b in zip((qh, kvh, hd), s)), s) for s in shapes)
     if not dist or dist[0][0] > 2.0:
         return None
+    ties = [s for d, s in dist if d - dist[0][0] < 1e-9]
+    if len(ties) > 1:  # equally near shapes, e.g. (8, 2) and (16, 4) for (16, 2): the geometric mean of their times
+        hits = [h for t in ties if (h := attn_lookup([r for r in rows if (r[3], r[4], r[5]) == t], device, family, batch,
+                                                     qrows, ctx, qh, kvh, hd, kv_bytes, fph))]
+        return (math.exp(statistics.fmean(math.log(h[0]) for h in hits)), "nearest-shape") if hits else None
     shape, borrowed = dist[0][1], dist[0][0] > 0
     have = sorted({r[1] for r in rows if (r[3], r[4], r[5]) == shape and r[6] > 0})
     rw = min(have, key=lambda v: abs(math.log2(v / qrows)))
@@ -1281,7 +1293,8 @@ def prefill_attn_us(device: dict, families: list[str], queries: float, kpq: floa
     T = speed of light / u. log u is the mean over the four measured points of the shape nearest in (log queries, log
     keys per query), weighted 1 / squared distance, so a measured point returns itself. Same shape inside the measured
     ranges: ``measured``; outside them: ``extrapolated``; a shape within two octaves (summed |log2| of q heads, kv heads,
-    head dim; u carries over, the speed of light is the asked shape's): ``nearest-shape``.
+    head dim; u carries over, the speed of light is the asked shape's): ``nearest-shape``, the geometric mean over the
+    shapes equally near.
     """
     if queries <= 0 or kpq <= 0 or qh <= 0 or kvh <= 0 or hd <= 0:
         return None
@@ -1294,6 +1307,11 @@ def prefill_attn_us(device: dict, families: list[str], queries: float, kpq: floa
     dist = sorted((sum(abs(math.log2(a / b)) for a, b in zip((qh, kvh, hd), s)), s) for s in shapes)
     if not dist or dist[0][0] > 2.0:
         return None
+    ties = [s for d, s in dist if d - dist[0][0] < 1e-9]
+    if len(ties) > 1:  # equally near shapes: the geometric mean of their times
+        hits = [h for t in ties if (h := prefill_attn_us(dict(device, prefill_attn_table={fam: [
+            r for r in rows if (r[2], r[3], r[4]) == t]}), [fam], queries, kpq, qh, kvh, hd, fph))]
+        return (math.exp(statistics.fmean(math.log(h[0]) for h in hits)), "nearest-shape", fam) if hits else None
     shape = dist[0][1]
     pts = []
     for r in rows:
@@ -2767,6 +2785,8 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     tau = device.get("kernel_min_us") or 0.0
     bw = _read_gbps_for_op(device, "mfma", board=board, stream=stream) * 1e3  # bytes per us (MFMA weights)
     bw_stream = _read_gbps_for_op(device, "stream", board=board, stream=stream) * 1e3  # bytes per us (non-MFMA streaming)
+    # The small kernels' activation traffic runs at their own achieved rate when the device has one (activation_gbps).
+    bw_act = bw_stream if (board or stream or not device.get("activation_gbps")) else float(device["activation_gbps"]) * 1e3
     prefill_chunk = bool(res.get("prefill_tokens"))
     fold_decode_only = bool(spec.get("fold", {}).get("decode_only", False))
     regime_b = float(batch if (batch > 0 and not prefill_chunk) else 1)
@@ -2979,8 +2999,10 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         s_key = "small_per_layer" if sec == "target" else "small_per_draft_layer"
         small = _regime_float(kspec.get(s_key, 0), regime_b, f"kernels.{s_key}")
         n_layers = int(layers["target"] if sec == "target" else layers.get("draft", 0))
-        act_bpt = float(act_spec.get("bytes_per_token_layer" if sec == "target" else "draft_bytes_per_token_layer", 0))
-        small_layer_us = max(small * tau_small, m * act_bpt / bw_stream) if act_bpt > 0 else small * tau_small
+        pre = "" if sec == "target" else "draft_"
+        act_bpt = float(act_spec.get(f"{pre}bytes_per_token_layer", 0)) \
+            + float(act_spec.get(f"{pre}sharded_bytes_per_token_layer", 0)) / tp
+        small_layer_us = max(small * tau_small, m * act_bpt / bw_act) if act_bpt > 0 else small * tau_small
         if act_bpt > 0:
             activation_floor_us += max(0.0, small_layer_us - small * tau_small) * n_layers
         add("other", small * n_layers, small_layer_us * n_layers, sec)
@@ -3036,6 +3058,7 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
         "allreduce_sources": sorted(ar_srcs),
         "bandwidth_mfma_gbps": bw / 1e3,
         "bandwidth_stream_gbps": bw_stream / 1e3,
+        "bandwidth_activation_gbps": bw_act / 1e3,
         "gemm_ops": gemm_detail,
         "bmm_ops": bmm_detail,
         "gemm_ms_by_source": {src: round(v / 1e3, 4) for src, v in gemm_us_by_src.items()},
@@ -3557,7 +3580,8 @@ def load_device(path: str | Path) -> dict:
         tf = entry.get("tflops") if isinstance(entry, dict) else None
         if not _is_finite(tf) or tf <= 0:
             raise ServedfloorError(f"device profile {p}: gemm_peak_tflops[{fmt!r}].tflops must be finite and > 0")
-    for bkey in ("board_hbm_gbps", "hbm_read_microbench_gbps", "hbm_read_mfma_gbps", "hbm_read_stream_gbps"):
+    for bkey in ("board_hbm_gbps", "hbm_read_microbench_gbps", "hbm_read_mfma_gbps", "hbm_read_stream_gbps",
+                 "activation_gbps"):
         bv = dev.get(bkey)
         if bv is not None and (not _is_finite(bv) or bv <= 0):
             raise ServedfloorError(f"device profile {p}: {bkey!r} must be finite and > 0")

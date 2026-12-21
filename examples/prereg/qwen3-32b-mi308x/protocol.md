@@ -5,7 +5,7 @@ This is the second public blind test. It follows [`docs/prereg-template.md`](../
 ## What is new for servedfloor
 
 - **A model it has never seen run.** Qwen3-32B is 64 layers with hidden size 5120. Its kernel counts are carried over from Qwen3-4B on this stack and scaled by layer count ([`qwen3-32b.toml`](../../../servedfloor/models/qwen3-32b.toml)).
-- **Tensor parallelism on this node.** Every public MI308X step row is TP1 or TP8. Here the TP4 all-reduce and per-rank shapes are new.
+- **Tensor parallelism on this node.** Every public MI308X step row is TP1, TP8, or TP4/EP4 of an MoE model (DeepSeek-V4.1-Flash). The all-reduce of a dense TP4 and its per-rank shapes are new.
 - **Batches past the public rows.** Public MI308X rows stop at B16; this test includes B32. It also includes B2, which lies between measured batches.
 - **Long context and long prefill.** Decode runs at 8,450 and 16,450 tokens of context, and a 16,384-token prefill runs in two 8,192-token chunks.
 
@@ -43,7 +43,7 @@ python3 examples/prereg/qwen3-32b-mi308x/make_predictions.py --device collect/mi
 - every GEMM is priced from this node's measurements inside their measured range;
 - decode attention and prefill attention are priced from measured `attn_vllm_rocm` tables, the ROCM_ATTN kernels the engine runs;
 - every all-reduce is priced from measurements at 4 ranks inside their measured sizes, of the path the engine takes at that size: its own all-reduce in a graph, and RCCL only above the largest size its own path took;
-- the profile has a measured minimum kernel time and HBM read bandwidth (the small kernels and the roofline are priced from them).
+- the profile has a measured minimum kernel time and HBM read bandwidth (the small kernels and the roofline are priced from them; the small kernels' activation bytes in prefill stream at this node's read rate, since the collector does not measure the slower rate the bundled profile took from profiled Qwen3-4B prefills, which only the zero-shot tier uses).
 
 Each cell lists these sources in `collect-tier.json`. An attention point the collector skips (out of memory, a failure, the time cap) would leave a hole the estimate interpolates across, so any skipped attention point fails the collect card. No collect tier is ever written by hand.
 

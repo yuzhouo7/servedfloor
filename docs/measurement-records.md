@@ -32,6 +32,7 @@ JSON lines taken from a profiled serving window (kernel durations, step times). 
 | `kernel_min` | `us`, `what` | The minimum kernel duration (`kernel_min_us`): the device-side time charged per small kernel and the lowest time per kernel for MoE and attention. Use the smallest per-class mean per call inside a graph. `kernel_floor` is read as an alias. |
 | `collective` | `impl`, optional `backend`, `op`, `ranks`, `bytes`, `us`, `what` | The engine's own all-reduce time per call, preferred over RCCL (log-log interpolation, clamped at the measured ends). Remove rank waits first. |
 | `hbm` | `op` = `read`, `gbps`, `what` | A read rate measured elsewhere, e.g. a regression of step time on the weight bytes read in a serving trace. When it is higher than the micro-benchmark it becomes `hbm_read_gbps` (the micro-benchmark value is kept as `hbm_read_microbench_gbps`, `what` as `hbm_read_note`, and `hbm_read_at_gib` is cleared); otherwise it is only recorded in `hbm_read_by_source`. |
+| `activation` | `gbps`, `what` | The rate the small kernels (norms, SiLU-and-mul, QK norm and RoPE, KV-cache writes) move their activations at (`activation_gbps`), e.g. the regression slope of their time on their bytes over a few profiled prefills. It prices the model's `[activations]` bytes; without it they stream at the read rate (`hbm_read_stream_gbps`). |
 
 ## Board figures
 

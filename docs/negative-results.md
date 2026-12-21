@@ -12,15 +12,15 @@ Applying the bundled stock-stack GLM-5.3 calibration cases (`glm53-hot8k-b{1,4,8
 | `cold8k-c1` | 1 | 3.41 | 131.9 | 90.4 | −31.4% |
 | `hot8k-c1` | 1 | 3.37 | 147.7 | 101.0 | −31.6% |
 | `cold8k-c2` | 2 | 3.15 | 187.7 | 140.4 | −25.2% |
-| `hot8k-c2` | 2 | 3.35 | 240.2 | 180.9 | −24.7% |
-| `cold8k-c4` | 4 | 3.54 | 274.3 | 240.9 | −12.2% |
-| `hot8k-c4` | 4 | 3.40 | 382.8 | 332.7 | −13.1% |
+| `hot8k-c2` | 2 | 3.35 | 240.2 | 181.0 | −24.6% |
+| `cold8k-c4` | 4 | 3.54 | 274.3 | 241.0 | −12.2% |
+| `hot8k-c4` | 4 | 3.40 | 382.8 | 333.2 | −12.9% |
 | `cold8k-c6` | 6 | 3.65 | 340.1 | 288.2 | −15.3% |
-| `hot8k-c6` | 6 | 3.43 | 491.3 | 427.9 | −12.9% |
+| `hot8k-c6` | 6 | 3.43 | 491.3 | 428.8 | −12.7% |
 | `cold8k-c8` | 8 | 3.50 | 383.2 | 308.4 | −19.5% |
-| `hot8k-c8` | 8 | 3.27 | 588.2 | 473.9 | −19.4% |
+| `hot8k-c8` | 8 | 3.27 | 588.2 | 474.9 | −19.3% |
 
-Summary across 10 cells: range **−31.6% to −12.2%**, median **−19.5%** (all low: stock-stack ratios underpredict the faster tuned stack).
+Summary across 10 cells: range **−31.6% to −12.2%**, median **−19.4%** (all low: stock-stack ratios underpredict the faster tuned stack).
 
 Bundled step-level tuned case study (`examples/case-study/`):
 

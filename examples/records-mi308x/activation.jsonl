@@ -1,0 +1,1 @@
+{"type": "activation", "gbps": 1019.4, "what": "regression slope of the small kernels' time (two fused residual-add + RMSNorms, QK norm + RoPE, KV-cache write, SiLU-and-mul) on their activation bytes (qwen3-4b [activations]) over three profiled Qwen3-4B prefills of 2,048 / 8,192 / 16,000 tokens, vLLM 0.34 ROCm TP1, r = 0.99996; the stream read micro-benchmark reads 3,124 GB/s"}

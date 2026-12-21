@@ -45,7 +45,10 @@ _MOE_RE = re.compile(
 _ATTN_RE = re.compile(
     r"mla_|kn_mla|flash_attn|flash_fwd|flashinfer|paged_attention|paged_attn|pa_fwd|mqa_logits|topKPerRow|top_?k_?per_?row|"
     r"topk\w*(?:decode|prefill)|topk942|topK512|"
-    r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool",
+    r"sparse_attn|fused_attn|indexer|sdpa|fmha|attention|attn_decode|kpool|"
+    # vLLM's Triton attention kernels keep bare names: prefill (_fwd_kernel, _fwd_kernel_alibi), decode
+    # (_fwd_kernel_stage1/2, _fwd_grouped_kernel_stage1) and Triton flash attention (_attn_fwd)
+    r"^_fwd_(?:grouped_)?kernel(?:_alibi|_stage[12])?(?:\.kd)?$|^_attn_fwd",
     re.I,
 )
 # cuBLASLt's split-K reduce is a small kernel after the GEMM (the qwen3-4b spec counts it with the small kernels).

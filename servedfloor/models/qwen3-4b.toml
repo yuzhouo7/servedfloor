@@ -50,6 +50,15 @@ trace = "torch.profiler windows, TP1, CUDA graphs, batches 1, 8 and 16"
 small_per_layer = {"1" = 7.94, "8" = 8.94, "16" = 9.94}
 small_per_step = 9
 
+# Activation traffic of the small kernels per token and layer, BF16 (vLLM's traced prefill kernels): two fused
+# residual-add + RMSNorms read the residual and the hidden state and write both (16 x hidden bytes, every rank);
+# split over the TP ranks: QK norm + RoPE read and write q and k (4 x (q + kv heads) x head_dim), the KV-cache write
+# reads and writes k and v (8 x kv heads x head_dim), SiLU-and-mul reads gate and up and writes one (6 x intermediate).
+# 40,960 + 87,040 / tp bytes.
+[activations]
+bytes_per_token_layer = 40960
+sharded_bytes_per_token_layer = 87040
+
 [parallel]
 tp_split = ["attn_proj", "ffn", "lm_head"]
 replicated = ["small"]

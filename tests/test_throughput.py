@@ -50,7 +50,7 @@ class Calibration(unittest.TestCase):
         full = tq.calibration(m, DEV, cases=cases + tq.load_cases([CASES / "glm53-cold8k-prefill.json"]), **kw)
         self.assertEqual(full["tier"], "calibrated")
         self.assertAlmostEqual(full["k_dec"][1], 1.171, places=2)
-        self.assertAlmostEqual(full["k_pf"], 1.641, places=2)
+        self.assertAlmostEqual(full["k_pf"], 1.568, places=2)
 
     def test_bench_cell_fits_one_ratio_and_reproduces_it(self):
         m, w = sf.Model("glm53"), glm_workload()

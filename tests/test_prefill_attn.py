@@ -54,6 +54,18 @@ class Lookup(unittest.TestCase):
         self.assertAlmostEqual(us / _sol(self.dev, 8192, 0, (16, 4, 128)), 4.0, places=2)
         self.assertIsNone(core.prefill_attn_us(self.dev, ["attn_vllm_fa"], 8192, 4096.5, *SHAPE, 512.0))
 
+    def test_equally_near_shapes_give_the_geometric_mean_whatever_their_order(self):
+        a, b = _device(2.0, (8, 2, 128)), _device(8.0, (16, 4, 128))
+        both = copy.deepcopy(a)
+        both["prefill_attn_table"][FAM] = b["prefill_attn_table"][FAM] + a["prefill_attn_table"][FAM]
+        q, kpq = 8192, 4096.5
+        ua, ub = (core.prefill_attn_us(d, [FAM], q, kpq, 16, 2, 128, 512.0)[0] for d in (a, b))
+        us, src, _ = core.prefill_attn_us(both, [FAM], q, kpq, 16, 2, 128, 512.0)
+        self.assertEqual(src, "nearest-shape")
+        self.assertAlmostEqual(us, (ua * ub) ** 0.5, delta=1e-6 * us)
+        both["prefill_attn_table"][FAM].reverse()
+        self.assertAlmostEqual(core.prefill_attn_us(both, [FAM], q, kpq, 16, 2, 128, 512.0)[0], us, delta=1e-6 * us)
+
     def test_selfcheck_scores_the_table(self):
         res = core.kernel_selfcheck(self.dev)[f"prefill_attn:{FAM}"]
         self.assertTrue(res)
@@ -63,7 +75,8 @@ class Lookup(unittest.TestCase):
 class PrefillStep(unittest.TestCase):
     def test_qwen3_4b_prefill_prices_attention_from_the_table(self):
         model = core.Model("qwen3-4b")
-        base = core.prefill_run(model, core.load_device("mi308x"), tp=1, ep=1, new=8192, chunk=8192)
+        bare = {k: v for k, v in core.load_device("mi308x").items() if k != "prefill_attn_table"}
+        base = core.prefill_run(model, bare, tp=1, ep=1, new=8192, chunk=8192)
         run = core.prefill_run(model, _device(), tp=1, ep=1, new=8192, chunk=8192)
         a0 = base["steps"][0]["classes"]["attention"]["ms"]
         a1 = run["steps"][0]["classes"]["attention"]["ms"]
@@ -74,10 +87,12 @@ class PrefillStep(unittest.TestCase):
 
     def test_decode_steps_do_not_read_the_prefill_table(self):
         model = core.Model("qwen3-4b")
-        for dev in (core.load_device("mi308x"), _device()):
+        bare = {k: v for k, v in core.load_device("mi308x").items() if k != "prefill_attn_table"}
+        est = []
+        for dev in (bare, _device()):
             ds = core.decode_step(model, dev, tp=1, ep=1, batch=8, ctx=2450, rows=1)
-            ke = core.kernel_estimate(model, dev, ds, tp=1, ep=1, batch=8, rows=1)
-            self.assertEqual(set(ke["attn_ms_by_source"]), {"analytical"})
+            est.append(core.kernel_estimate(model, dev, ds, tp=1, ep=1, batch=8, rows=1)["classes"])
+        self.assertEqual(est[0], est[1])
 
 
 class SmallKernels(unittest.TestCase):
