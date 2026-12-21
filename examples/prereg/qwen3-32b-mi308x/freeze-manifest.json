@@ -1,0 +1,29 @@
+{
+  "schema": "servedfloor.prereg.v1",
+  "frozen_utc": "2026-12-21T13:14:02Z",
+  "git_head": "f733733a32f6b73bae70f1d17fdcf486f3afbc14",
+  "git_branch": "main",
+  "git_tag": null,
+  "git_dirty": false,
+  "on_default_branch_or_tag": true,
+  "primary_endpoint": "collect tier, all 20 cells: at least 16 of 20 have |measured/estimate - 1| <= 15% (an inconclusive cell counts as outside) and the median |measured/estimate - 1| over conclusive cells is <= 10%; INCONCLUSIVE if fewer than 16 cells are conclusive (FAIL if more than four conclusive cells already miss) or if the collect tier is not vouched for by a complete collect card running the frozen code",
+  "secondary_endpoints": [
+    "S1 zero-shot tier, same rule as the primary",
+    "S2 collect tier median |e| below each of the four registered baselines' on the same conclusive cells; a baseline with fewer than 16 conclusive cells is INCONCLUSIVE (FAIL if any part fails, else INCONCLUSIVE if any part is; INCONCLUSIVE if the collect tier is not vouched for)",
+    "S3 collect tier by phase: decode >= 12 of 15 within 15% and median <= 10%; prefill >= 4 of 5 within 15% and median <= 10% (FAIL if any part fails, else INCONCLUSIVE if any part is; INCONCLUSIVE if the collect tier is not vouched for)",
+    "S4 measured >= the zero-shot roofline_ms in every measured cell: FAIL if any cell is below, PASS only with at least 16 measured cells, else INCONCLUSIVE"
+  ],
+  "inclusion_exclusion": "protocol.md: Gates",
+  "prior_bias_applied": 0.0,
+  "files_sha256": {
+    "collect/collect-tier.json": "30e6b32b0afbf07890b2e274e9833b0f3bc5e1611f8065273e1d62c8bcd8c448",
+    "collect/mi308x-node.json": "467d32260c44f35c13967fd5f0a9c7b6ffba048760c6afa812ce918ab382b523",
+    "collect/receipt.json": "74225d130298607ff6a8add939575da5a86d07a441d1ae443ead1e78059009aa",
+    "make_predictions.py": "21ca448876c94f110bcd43c2902f96b856849a99e617275170aa3b27bac8d820",
+    "measure/client.py": "1f13cd0bb9633ad58223736de20904308424557a90913489a7972fa3e6e91259",
+    "measure/run.py": "362c77ee43eb87c19dbeea3d9982ec0a0118c302e6b5e4023bfa5a7ae1c43cd3",
+    "predictions.json": "9edb6f9ee707cc181e95ce5e5cf3a682039f400df7fe2eb8db90c21ef426f239",
+    "protocol.md": "a564549ac13deecd644ffc21b030d5edd0401594b96fb711a130c8f06f997eed",
+    "score.py": "c7f70e0a44edf65b43540fa193246d4e074250ca4d457d40f4d181611741b626"
+  }
+}
