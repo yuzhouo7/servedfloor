@@ -55,6 +55,8 @@ class Planning(unittest.TestCase):
         self.assertIn(6 * 6144 * 2, s)
         self.assertIn(1 << 12, s)
         self.assertEqual(s, sorted(set(s)))
+        p = C.collective_sizes([5120], False, [2048, 8192])
+        self.assertTrue({2048 * 5120 * 2, 8192 * 5120 * 2} <= set(p) - set(C.collective_sizes([5120], False)))
 
     def test_stats_and_preference(self):
         st = C.stats([float(x) for x in range(1, 102)])

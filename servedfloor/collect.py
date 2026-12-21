@@ -271,10 +271,14 @@ def parse_attn_shape(text: str) -> dict:
             "label": "--attn-shape"}
 
 
-def collective_sizes(hiddens: list[int], quick: bool) -> list[int]:
+def collective_sizes(hiddens: list[int], quick: bool, prefill_tokens: list[int] = ()) -> list[int]:
+    """Powers of two, decode messages (rows x hidden x 2 B) and, per --ar-prefill-tokens, prefill-chunk messages: an
+    engine may switch all-reduce paths between sizes (AITER's custom all-reduce stops at its size limit, then RCCL), so
+    a chunk's exact message is worth a point of its own."""
     dec = {r * h * 2 for r in DECODE_ROWS for h in hiddens}
+    pre = {t * h * 2 for t in prefill_tokens for h in hiddens}
     pw = POW2_SIZES[::3] if quick else POW2_SIZES
-    return sorted(dec | set(pw))
+    return sorted(dec | pre | set(pw))
 
 
 def stats(xs: list[float]) -> dict:
@@ -843,6 +847,8 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--hbm-gib", type=float, nargs="*", default=[1, 4, 16])
     ap.add_argument("--tp-sizes", type=int, nargs="*", default=[2, 4, 8])
     ap.add_argument("--hidden", type=int, nargs="*", default=[5120, 6144, 8192], help="hidden sizes for decode messages")
+    ap.add_argument("--ar-prefill-tokens", type=int, nargs="*", default=[], metavar="T",
+                    help="also time the all-reduce of a T-token prefill chunk (T x hidden x 2 B) for each --hidden")
     ap.add_argument("--gpus", type=int, help="GPUs used for collectives (default: all)")
     ap.add_argument("--vllm-ar", action="store_true", help="experimental: also time vLLM's own TP all-reduce")
     ap.add_argument("--board-hbm-gbps", type=float, help="nominal board bandwidth stored for --board comparisons")
@@ -897,6 +903,8 @@ def _main(argv: list[str] | None) -> int:
     a = ap.parse_args(argv)
     from . import core
     core._need_positive(tp=a.tp, ep=a.ep, gemm_repeats=a.gemm_repeats)
+    if any(t < 1 for t in a.ar_prefill_tokens + a.hidden):
+        raise SystemExit("--ar-prefill-tokens and --hidden must be positive")
     if a.fmoe_config is not None:
         core._need_file(a.fmoe_config, "fmoe config")
         os.environ["AITER_CONFIG_FMOE"] = str(a.fmoe_config.resolve())
@@ -1016,7 +1024,7 @@ def _main(argv: list[str] | None) -> int:
         import torch.multiprocessing as mp
         world = a.gpus or (b.torch.cuda.device_count() if a.device == "gpu" else 2)
         tps = [t for t in a.tp_sizes if 2 <= t <= world]
-        sizes = collective_sizes(a.hidden, a.quick)
+        sizes = collective_sizes(a.hidden, a.quick, a.ar_prefill_tokens)
         samples = 30 if a.quick else 200
         if tps:
             out = a.out / "coll.part.jsonl"
