@@ -55,6 +55,10 @@ def tier_problems(device: dict, cells: dict[str, dict]) -> list[str]:
         for part, srcs in c["sources"].items():
             if srcs != ["measured"]:
                 out.append(f"{cid}: {part} priced from {srcs}")
+    # the small kernels and the roofline: a profile without them prices ~300 small kernels a step at zero
+    for key in ("kernel_min_us", "hbm_read_gbps"):
+        if not (device.get(key) or 0) > 0:
+            out.append(f"{key}: not measured")
     groups = core.Model(MODEL).spec["kv_groups"]
     for table in ("attn_table", "prefill_attn_table"):
         got = {next((f for f in core.attn_families(g) if f in (device.get(table) or {})), None) for g in groups}

@@ -122,8 +122,10 @@ class Predictions(unittest.TestCase):
         cells = {"decode-b1-ctx2450": {"sources": {"gemm": ["measured"], "attention": ["measured"],
                                                    "allreduce": ["measured"]}}}
         ar = [{"op": "allreduce", "ranks": 4, "impl": "vllm-aiter-custom-graph", "bytes": 4096, "us": 5.0}]
-        dev = {"attn_table": {"attn_vllm_rocm": []}, "prefill_attn_table": {"attn_vllm_rocm": []}, "collectives": ar}
+        dev = {"attn_table": {"attn_vllm_rocm": []}, "prefill_attn_table": {"attn_vllm_rocm": []}, "collectives": ar,
+               "kernel_min_us": 2.0, "hbm_read_gbps": 4000.0}
         self.assertEqual(self.mp.tier_problems(dev, cells), [])
+        self.assertEqual(self.mp.tier_problems(dev | {"kernel_min_us": 0.0}, cells), ["kernel_min_us: not measured"])
         flash = dev | {"attn_table": {"attn_vllm_fa": [], "attn_vllm_rocm": []}}  # the spec tries FA first
         self.assertEqual(self.mp.tier_problems(flash, cells),
                          ["attn_table: attention priced from ['attn_vllm_fa'], not attn_vllm_rocm"])

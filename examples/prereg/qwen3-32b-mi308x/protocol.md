@@ -42,9 +42,12 @@ python3 examples/prereg/qwen3-32b-mi308x/make_predictions.py --device collect/mi
 
 - every GEMM is priced from this node's measurements inside their measured range;
 - decode attention and prefill attention are priced from measured `attn_vllm_rocm` tables, the ROCM_ATTN kernels the engine runs;
-- every all-reduce is priced from measurements at 4 ranks inside their measured sizes, of the path the engine takes at that size: its own all-reduce in a graph, and RCCL only above the largest size its own path took.
+- every all-reduce is priced from measurements at 4 ranks inside their measured sizes, of the path the engine takes at that size: its own all-reduce in a graph, and RCCL only above the largest size its own path took;
+- the profile has a measured minimum kernel time and HBM read bandwidth (the small kernels and the roofline are priced from them).
 
-Each cell lists these sources in `collect-tier.json`. If the collect card cannot produce a tier, it is fixed and run again before the freeze, and every attempt's receipt is published with the results. No collect tier is ever written by hand.
+Each cell lists these sources in `collect-tier.json`. No collect tier is ever written by hand.
+
+The first collect card that completes makes the tier. A collect card that did not complete (a gate failed, or the collector or the tier failed) may be fixed and run again before the freeze; a complete one is not run again to get another profile. Every attempt's receipt is published with the results.
 
 ## Cells
 
@@ -105,7 +108,7 @@ The whole run is INCONCLUSIVE if any of the following fails:
 
 If the bundle's collect tier is not vouched for by a complete collect card running the frozen code, the primary endpoint is INCONCLUSIVE, and so are S2 and S3, which use the collect tier. S1 and S4 are still scored.
 
-An inconclusive run is published. The same frozen bundle may be run again, and every attempt is published. A run whose timed phase completed with the gates passing is the scored run. It is not repeated to get a different number.
+A serving run whose timed phase completed with none of the run problems above is the scored run, whatever its number of conclusive cells. It is not repeated to get a different number. A serving card is run again on the same frozen bundle only after a run problem, and every attempt is published.
 
 ## Endpoints
 
