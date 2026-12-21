@@ -110,6 +110,8 @@ regime cliffs detected in moe_table (5 transitions — check FMoE CSV / quant_ty
 
 A profile may carry `moe_table` and `attn_table` (from `servedfloor-collect --moe --attention`). The spec names the family (`[kernels] moe_family`, kv-group `attn_family`). Without a matching table, MoE and attention use the formula of the estimate.
 
+Prefill attention of a GQA group is priced from a `prefill_attn_table` when the profile has one for the group's family (collected with the attention section): its utilisation (causal FLOPs at the measured BF16 peak, or the K/V read, over the measured time) is carried to the step's new tokens and keys per query, and the step's time is that speed of light over the utilisation. Without a table, prefill attention is priced at the measured GEMM peak, which attention kernels rarely reach.
+
 With a table the lookup works like GEMMs, in utilisation space (speed of light ÷ measured time, interpolated log-log):
 
 - **MoE**: speed of light = max(distinct experts × 3nk × bytes per weight ÷ read, token-expert pairs × 6nk ÷ peak), interpolated in pairs reaching the rank. Distinct experts come from the same routing as the bound. Fused shared experts are added at bytes ÷ read.

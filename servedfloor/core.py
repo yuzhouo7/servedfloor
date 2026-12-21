@@ -495,8 +495,9 @@ def build_device(records: Path, rccl: Path | None, board_hbm_gbps: float | None,
 
 
 def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
-    """`moe`, `attn`, `bmm`, `prefill_indexer`, `prefill_topk` and `prefill_gather` records -> `moe_table` /
-    `attn_table` / `bmm_table` / `prefill_indexer_table` / `prefill_topk_table` / `prefill_gather_table`, and MoE
+    """`moe`, `attn`, `attn_prefill`, `bmm`, `prefill_indexer`, `prefill_topk` and `prefill_gather` records ->
+    `moe_table` / `attn_table` / `prefill_attn_table` / `bmm_table` / `prefill_indexer_table` / `prefill_topk_table` /
+    `prefill_gather_table`, and MoE
     `bench_skipped` records -> `moe_skipped` (keys exist only when records do).
 
     `moe_skipped` keeps "not run" apart from "cannot run": a family missing from `moe_table` may have been skipped, and
@@ -504,6 +505,7 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     line (`<family> E=<experts> n=<n> k=<k>`)."""
     moe_by_key: dict[tuple, list] = {}
     attn_by_key: dict[tuple, list] = {}
+    pattn_by_key: dict[tuple, list] = {}
     bmm_by_key: dict[tuple, list] = {}
     pidx_by_key: dict[tuple, list] = {}
     budgets: set[float] = set()
@@ -555,6 +557,18 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
             if us == 0:
                 continue
             attn_by_key[(fam, batch, qrows, ctx, qh, kvh, hd)] = [batch, qrows, ctx, qh, kvh, hd, us, kv_b, fph]
+        elif t == "attn_prefill":
+            fam = _req_str(r, "family", what)
+            queries = _req_int(r, "queries", what)
+            cached = _req_int(r, "cached", what, min_val=0)
+            qh = _req_int(r, "q_heads", what)
+            kvh = _req_int(r, "kv_heads", what)
+            hd = _req_int(r, "head_dim", what)
+            us = _req_num(r, "us", what, ge=0)
+            fph = _opt_num(r, "flops_per_head_token", what, ge=0)
+            if us == 0:
+                continue
+            pattn_by_key.setdefault((fam, queries, cached, qh, kvh, hd, fph), []).append(float(us))
         elif t == "bmm":
             fam = _req_str(r, "family", what)
             b = _req_int(r, "b", what)
@@ -626,6 +640,10 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
         out.setdefault("attn_table", {}).setdefault(fam, []).append(row)
     for (fam, *_), row in bmm_by_key.items():
         out.setdefault("bmm_table", {}).setdefault(fam, []).append(row)
+    # prefill attention: [queries, cached, q_heads, kv_heads, head_dim, us, flops_per_head_token]; repeats: the median
+    for (fam, q, c, qh, kvh, hd, fph), us in pattn_by_key.items():
+        out.setdefault("prefill_attn_table", {}).setdefault(fam, []).append(
+            [q, c, qh, kvh, hd, round(_finite_median(us, f"attn_prefill {fam}"), 3), fph])
     # prefill indexer: [q_rows, ctx, q_heads, head_dim, clean_logits, us]; prefill top-k: [q_rows, ctx, k, us,
     # keys_per_q] (keys_per_q left out when not recorded: every row then sees ctx keys). A repeated point: its median.
     if len(budgets) > 1:
@@ -642,8 +660,8 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     for (fam, n, block), us in pgather_by_key.items():  # prefill gather: [tokens, block_size, us]
         out.setdefault("prefill_gather_table", {}).setdefault(fam, []).append(
             [n, block, round(_finite_median(us, f"prefill_gather {fam}"), 3)])
-    for key in ("moe_table", "attn_table", "bmm_table", "prefill_indexer_table", "prefill_topk_table",
-                "prefill_gather_table"):
+    for key in ("moe_table", "attn_table", "prefill_attn_table", "bmm_table", "prefill_indexer_table",
+                "prefill_topk_table", "prefill_gather_table"):
         for fam in out.get(key, {}):
             out[key][fam].sort(key=lambda x: [v if v is not None else -1 for v in x])
     for skips in out.get("moe_skipped", {}).values():
@@ -1240,6 +1258,64 @@ def attn_us(device: dict, family: str, batch: float, qrows: int, ctx: float, qh:
     return attn_lookup(rows, device, family, batch, qrows, ctx, qh, kvh, hd, kv_bytes, fph) if rows else None
 
 
+def attn_families(spec_g: dict) -> list[str]:
+    """A kv group's `attn_family`: one name, or a list tried in order (the kernel the engine runs differs by device)."""
+    fam = spec_g.get("attn_family")
+    return [fam] if isinstance(fam, str) else list(fam or [])
+
+
+def _prefill_attn_sol_us(device: dict, queries: float, kpq: float, qh: int, kvh: int, hd: int, fph: float) -> float:
+    """Causal prefill attention speed of light of one layer: max(FLOPs / peak, the visible K and V read once / stream read),
+    FLOPs = queries x mean keys per query x q heads x FLOPs per head and key."""
+    keys = max(kpq + queries / 2.0, queries)
+    return max(queries * kpq * qh * fph / _peak_flop_us(device, "bf16"),
+               keys * 2 * kvh * hd * 2 / (_read_gbps_for_op(device, "stream") * 1e3))
+
+
+def prefill_attn_us(device: dict, families: list[str], queries: float, kpq: float, qh: int, kvh: int, hd: int,
+                    fph: float) -> tuple[float, str, str] | None:
+    """Time of one causal prefill-attention layer (`queries` new tokens a rank, `kpq` keys per query on average) from the
+    device's `prefill_attn_table` ([queries, cached, q_heads, kv_heads, head_dim, us, flops_per_head_token]) of the first
+    family in `families` it holds: (us, source, family).
+
+    T = speed of light / u. log u is the mean over the four measured points of the shape nearest in (log queries, log
+    keys per query), weighted 1 / squared distance, so a measured point returns itself. Same shape inside the measured
+    ranges: ``measured``; outside them: ``extrapolated``; a shape within two octaves (summed |log2| of q heads, kv heads,
+    head dim; u carries over, the speed of light is the asked shape's): ``nearest-shape``.
+    """
+    if queries <= 0 or kpq <= 0 or qh <= 0 or kvh <= 0 or hd <= 0:
+        return None
+    table = device.get("prefill_attn_table", {})
+    fam = next((f for f in families if table.get(f)), None)
+    if fam is None:
+        return None
+    rows = table[fam]
+    shapes = {(r[2], r[3], r[4]) for r in rows if r[5] > 0}
+    dist = sorted((sum(abs(math.log2(a / b)) for a, b in zip((qh, kvh, hd), s)), s) for s in shapes)
+    if not dist or dist[0][0] > 2.0:
+        return None
+    shape = dist[0][1]
+    pts = []
+    for r in rows:
+        if (r[2], r[3], r[4]) != shape or r[5] <= 0:
+            continue
+        r_kpq = r[1] + (r[0] + 1) / 2.0
+        r_fph = r[6] if len(r) > 6 and r[6] else 4.0 * r[4]
+        sol = _prefill_attn_sol_us(device, r[0], r_kpq, r[2], r[3], r[4], r_fph)
+        pts.append((math.log(r[0]), math.log(r_kpq), math.log(sol / r[5])))
+    lq, lk = math.log(queries), math.log(kpq)
+    near = sorted(((lq - a) ** 2 + (lk - c) ** 2, lu) for a, c, lu in pts)[:4]
+    if near[0][0] < 1e-12:
+        lu = near[0][1]
+    else:
+        w = [1.0 / d for d, _ in near]
+        lu = sum(wi * x for wi, (_, x) in zip(w, near)) / sum(w)
+    inside = (min(a for a, _, _ in pts) <= lq <= max(a for a, _, _ in pts)
+              and min(c for _, c, _ in pts) <= lk <= max(c for _, c, _ in pts))
+    src = "nearest-shape" if dist[0][0] > 0 else "measured" if inside else "extrapolated"
+    return _prefill_attn_sol_us(device, queries, kpq, qh, kvh, hd, fph) / math.exp(lu), src, fam
+
+
 def _grid_us(pts: list[tuple[float, float, float]], q: float, x: float) -> float | None:
     """Time at (q, x) from measured (q, x, us) points, log-linear in both, only inside the measured points: x between
     two points of the same q on each side of q (or at a measured q). None outside: nothing is extrapolated."""
@@ -1329,7 +1405,7 @@ def prefill_gather_us(device: dict, family: str, tokens: float, block_size: int 
 
 def kernel_selfcheck(device: dict) -> dict:
     """Leave-one-point-out and leave-one-shape-out prediction of every measured MoE and attention row (by family,
-    "moe:<family>" / "attn:<family>"); error = predicted / measured - 1.  Only families with a table appear."""
+    "moe:<family>" / "attn:<family>" / "prefill_attn:<family>"); error = predicted / measured - 1.  Only families with a table appear."""
     out = {}
     for fam, table in device.get("moe_table", {}).items():
         res = []
@@ -1356,6 +1432,20 @@ def kernel_selfcheck(device: dict) -> dict:
                     res.append({"mode": mode, "pairs": r[0] * r[2], "us": r[6], "pred_us": hit[0], "source": hit[1],
                                 "err": hit[0] / r[6] - 1})
         out[f"attn:{fam}"] = res
+    for fam, table in device.get("prefill_attn_table", {}).items():
+        res = []
+        for i, r in enumerate(table):
+            fph = r[6] if len(r) > 6 and r[6] else 4.0 * r[4]
+            for mode, rest in (("point", [x for j, x in enumerate(table) if j != i]),
+                               ("shape", [x for x in table if tuple(x[2:5]) != tuple(r[2:5])])):
+                if not rest or (mode == "shape" and len({tuple(x[2:5]) for x in table}) < 2):
+                    continue
+                hit = prefill_attn_us(device | {"prefill_attn_table": {fam: rest}}, [fam], r[0], r[1] + (r[0] + 1) / 2,
+                                      r[2], r[3], r[4], fph)
+                if hit:
+                    res.append({"mode": mode, "pairs": r[0], "us": r[5], "pred_us": hit[0], "source": hit[1],
+                                "err": hit[0] / r[5] - 1})
+        out[f"prefill_attn:{fam}"] = res
     return out
 
 
@@ -2399,6 +2489,7 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
         steps.append(step)
         done += c
     attn_src: dict[str, float] = defaultdict(float)
+    pattn_src: dict[str, float] = defaultdict(float)
     gather_src: dict[str, float] = defaultdict(float)
     gemm_src: dict[str, float] = defaultdict(float)
     for x in steps:
@@ -2409,6 +2500,8 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
                 gather_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
             elif "part" in d:
                 attn_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
+            else:
+                pattn_src[d["source"]] += d["us_each"] * d["layers"] / 1e3
     kernel_est = sum(x["kernel_est_ms"] for x in steps)
     roofline = sum(x["roofline_ms"] for x in steps)
     comm_total = sum(x["comm_ms"] for x in steps)
@@ -2426,6 +2519,8 @@ def prefill_run(model: Model, device: dict, *, tp: int, ep: int, new: int, chunk
            "input_tok_per_s_roofline": new / (roofline / 1e3) if roofline else None}
     if attn_src:  # index groups priced from measured prefill tables, over the whole run (ms)
         out["indexer_ms_by_source"] = {k: round(v, 3) for k, v in sorted(attn_src.items())}
+    if set(pattn_src) - {"analytical"}:  # attention priced from the measured prefill attention table (ms)
+        out["attention_ms_by_source"] = {k: round(v, 3) for k, v in sorted(pattn_src.items())}
     if gather_src:  # prefix gathers priced from the measured gather table, over the whole run (ms)
         out["gather_ms_by_source"] = {k: round(v, 3) for k, v in sorted(gather_src.items())}
     if q_split is not None:
@@ -2658,6 +2753,8 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
     GEMMs use the device's measured table for their family and per-rank shape.  MoE and attention use the device's
     measured `moe_table` / `attn_table` when the spec names a family in it (`[kernels] moe_family`, per kv group
     `attn_family`; decode only, `tables=False` for prefill), else bytes, FLOPs and the device's minimum kernel time.
+    A prefill step prices a GQA group's causal attention from the device's `prefill_attn_table` when it holds one of
+    the group's families (prefill_attn_us), whatever `tables` says.
     `moe_measured_only` (prefill) keeps the MoE table on with `tables=False`, but takes a value only when it is
     ``measured``: the pass's expert pairs inside the measured range of the same shape, expert count and top-k;
     `indexer_tables` (prefill) prices index groups from the device's measured prefill tables (_prefill_indexer_parts);
@@ -2815,9 +2912,24 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
             topk_l = g.get("score_bytes", 0.0) / 2 / n_l
             us = max((b_l - topk_l) / bw_stream, f_l / (_peak_tflops(device, fam) * 1e6), kn * tau) + topk_l / bw_stream
             src = "analytical"
-            afam = spec_g.get("attn_family")
+            afam = next((f for f in attn_families(spec_g) if f in device.get("attn_table", {})), None)
             hd = spec_g.get("head_dim", spec_g.get("attn_head_dim"))
-            if tables and afam in device.get("attn_table", {}) and hd and "q_heads" in spec_g:
+            pq = g.get("queries") if prefill_chunk and g.get("prefill_flops") and "kv_heads" in spec_g and hd else 0
+            if pq and device.get("prefill_attn_table"):
+                # Causal prefill attention from the measured prefill table; whatever the step adds beyond the prefill
+                # part (decode rows merged into the group) stays analytical on top.
+                qh = int(spec_g["q_heads"])
+                qh = max(1, math.ceil(qh / tp)) if spec_g.get("q_heads_split", True) else qh
+                kvh = max(1, math.ceil(int(spec_g["kv_heads"]) / tp))
+                fph = float(spec_g.get("flops_per_head_token", 4 * int(hd)))
+                kpq = g["prefill_flops"] / (pq * n_l * qh * fph)
+                hit = prefill_attn_us(device, attn_families(spec_g), pq, kpq, qh, kvh, int(hd), fph)
+                if hit:
+                    rest_b = max(0.0, g["bytes"] - g.get("prefill_bytes", g["bytes"])) / n_l
+                    rest_f = max(0.0, g.get("flops", 0.0) - g["prefill_flops"]) / n_l
+                    us = max(hit[0] + max(rest_b / bw_stream, rest_f / (_peak_tflops(device, fam) * 1e6)), kn * tau)
+                    src = hit[1]
+            elif tables and afam and hd and "q_heads" in spec_g:
                 qh = int(spec_g["q_heads"])
                 qh = max(1, math.ceil(qh / tp)) if spec_g.get("q_heads_split", True) else qh
                 kvh = max(1, math.ceil(int(spec_g["kv_heads"]) / tp)) if "kv_heads" in spec_g else 1
@@ -3446,7 +3558,7 @@ def load_device(path: str | Path) -> dict:
         bv = dev.get(bkey)
         if bv is not None and (not _is_finite(bv) or bv <= 0):
             raise ServedfloorError(f"device profile {p}: {bkey!r} must be finite and > 0")
-    for tkey in ("gemm_table", "moe_table", "attn_table", "bmm_table",
+    for tkey in ("gemm_table", "moe_table", "attn_table", "prefill_attn_table", "bmm_table",
                  "prefill_indexer_table", "prefill_topk_table", "prefill_gather_table"):
         if dev.get(tkey) is not None and not isinstance(dev[tkey], dict):
             raise ServedfloorError(f"device profile {p}: {tkey!r} must be a JSON object")

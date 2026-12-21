@@ -55,7 +55,7 @@ Sources: `--hf REPO --revision SHA` (reads only each shard's header), `--weights
 | `moe_family` in `[kernels]` | Family in the device's `moe_table` for the routed-expert layer (e.g. `moe_aiter_fp8`); ignored without a table. Rows are keyed by experts, top-k, n and k. |
 | `kernels` in `[[kv_groups]]` | Attention kernels per layer for that group (e.g. 2 for MLA main + reduce; accepts a scalar or a piecewise batch-keyed lookup such as `{"1": 2, "16": 1}`). |
 
-Measured attention: a kv group may set `attn_family` (family in the device's `attn_table`). Its shape is `kv_heads` + `head_dim`, or for latent and indexer groups `attn_head_dim`, `attn_kind` (`mla` or `indexer`) and `attn_v_dim` (value width). `servedfloor-collect --model` uses the same keys to choose what to time; a group without them is not benchmarked.
+Measured attention: a kv group may set `attn_family`, a family in the device's `attn_table` / `prefill_attn_table`, or a list of them tried in order (the bundled Qwen3 specs name `["attn_vllm_fa", "attn_vllm_rocm"]`: the kernel vLLM runs differs by device). Its shape is `kv_heads` + `head_dim`, or for latent and indexer groups `attn_head_dim`, `attn_kind` (`mla` or `indexer`) and `attn_v_dim` (value width). `servedfloor-collect --model` uses the same keys to choose what to time; a group without them is not benchmarked.
 
 Attention FLOPs: `[[kv_groups]]` may set `q_heads`, `flops_per_head_token` (default 4 × `head_dim`), `q_heads_split` (default true; false for indexers replicated on every rank) and `attn_format`.
 

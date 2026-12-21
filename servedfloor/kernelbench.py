@@ -1,8 +1,8 @@
 """Grouped-MoE, decode-attention, and batched-GEMM micro-benchmarks for servedfloor-collect.
 
 Each implementation is probed once per shape on its smallest case; one that cannot run is skipped with the recorded
-reason, never retried.  Records (docs/measurement-records.md): `moe`, `attn`, `bmm`, and `bench_skipped` for what was
-left out.  The PyTorch implementations (`moe_torch`, `attn_sdpa`, `attn_indexer_torch`, `bmm_bf16`) run anywhere,
+reason, never retried.  Records (docs/measurement-records.md): `moe`, `attn`, `attn_prefill`, `bmm`, and `bench_skipped` for
+what was left out.  The PyTorch implementations (`moe_torch`, `attn_sdpa`, `attn_indexer_torch`, `bmm_bf16`) run anywhere,
 including on the CPU as a smoke test; AITER and vLLM implementations only where those packages import and accept the
 call.  When `graph_replay=True` on a GPU, each benchmarked callable is captured as a chain of calls in a CUDA/HIP graph
 and timed by replaying the graph, removing Python and eager-launch overhead.
@@ -606,7 +606,7 @@ def _aiter_pa_fn(b, shape, batch, rows, ctx):
                                               None, "auto", one, one)
 
 
-def _vllm_fa_fn(b, shape, batch, rows, ctx):
+def _vllm_fa_fn(b, shape, batch, rows, ctx, causal=False):
     torch = b.torch
     qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
     dt = torch.bfloat16
@@ -619,7 +619,7 @@ def _vllm_fa_fn(b, shape, batch, rows, ctx):
         kc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
         vc = torch.randn(batch, ctx, kvh, hd, device=b.dev, dtype=dt)
         lens = torch.full((batch,), ctx, device=b.dev, dtype=torch.int32)
-        return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=False)
+        return lambda: flash_attn_with_kvcache(q, kc, vc, cache_seqlens=lens, causal=causal)
     from vllm.vllm_flash_attn import flash_attn_varlen_func
     block_size = 16
     nblk = max(1, math.ceil(ctx / block_size))
@@ -632,8 +632,40 @@ def _vllm_fa_fn(b, shape, batch, rows, ctx):
     fa_ver = 3 if torch.cuda.get_device_capability(b.dev)[0] >= 9 else 2
     return lambda: flash_attn_varlen_func(
         q, kc, vc, max_seqlen_q=rows, cu_seqlens_q=cu_q, max_seqlen_k=ctx,
-        seqused_k=seqused_k, block_table=block_table, causal=False, fa_version=fa_ver,
+        seqused_k=seqused_k, block_table=block_table, causal=causal, fa_version=fa_ver,
     )
+
+
+def _vllm_rocm_fn(b, shape, batch, rows, ctx, causal=False):
+    """vLLM's ROCM_ATTN backend call (`chunked_prefill_paged_decode`): its custom paged-attention kernel (or the Triton
+    fallback it picks) when every request has one query row, the Triton `context_attention_fwd` prefill kernel when it
+    has more, over `ctx` keys of which the last `rows` are the new ones (causal). Block size 16, BF16 cache in the
+    backend's split K/V layout ([blocks, kv heads, head dim / 8, 16, 8] and [blocks, kv heads, head dim, 16])."""
+    try:
+        from vllm.v1.attention.ops.chunked_prefill_paged_decode import chunked_prefill_paged_decode as call
+    except ImportError:
+        from vllm.attention.ops.chunked_prefill_paged_decode import chunked_prefill_paged_decode as call
+    torch = b.torch
+    if rows > ctx:
+        raise RuntimeError(f"{rows} query rows exceed the {ctx}-key context")
+    qh, kvh, hd = shape["q_heads"], shape["kv_heads"], shape["head_dim"]
+    dt, bs, x = torch.bfloat16, 16, 8
+    nblk = math.ceil(ctx / bs)
+    kc = torch.randn(batch * nblk, kvh, hd // x, bs, x, device=b.dev, dtype=dt)
+    vc = torch.randn(batch * nblk, kvh, hd, bs, device=b.dev, dtype=dt)
+    q = torch.randn(batch * rows, qh, hd, device=b.dev, dtype=dt)
+    k = torch.randn(batch * rows, kvh, hd, device=b.dev, dtype=dt)
+    v = torch.randn(batch * rows, kvh, hd, device=b.dev, dtype=dt)
+    o = torch.empty_like(q)
+    one = torch.tensor(1.0, device=b.dev, dtype=torch.float32)
+    kw = {"query": q, "key": k, "value": v, "output": o, "kv_cache_dtype": "auto", "key_cache": kc, "value_cache": vc,
+          "block_table": torch.arange(batch * nblk, device=b.dev, dtype=torch.int32).view(batch, nblk),
+          "query_start_loc": torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32),
+          "seq_lens": torch.full((batch,), ctx, device=b.dev, dtype=torch.int32),
+          "max_seq_len": ctx, "max_query_len": rows, "k_scale": one, "v_scale": one, "sm_scale": 1.0 / math.sqrt(hd)}
+    if "causal" in inspect.signature(call).parameters:
+        kw["causal"] = True  # decoder self-attention, as the backend passes it (the decode kernel does not read it)
+    return lambda: call(**kw)
 
 
 def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):
@@ -775,9 +807,89 @@ def attn_impls(b, shape) -> list[tuple[str, object]]:
             out.append(("attn_aiter_mla_fp8", _aiter_mla_fp8_fn))
         else:
             out.append(("attn_aiter_pa", _aiter_pa_fn))
-            if not b.torch.version.hip:
-                out.append(("attn_vllm_fa", _vllm_fa_fn))
+            out.append(("attn_vllm_rocm", _vllm_rocm_fn) if b.torch.version.hip else ("attn_vllm_fa", _vllm_fa_fn))
     return out
+
+
+def _sdpa_prefill_fn(b, shape, batch, rows, ctx, causal=True):
+    """PyTorch SDPA over `ctx` keys, the last `rows` of them new: a causal mask aligned to the end of the keys."""
+    torch = b.torch
+    F = torch.nn.functional
+    qh, hd = shape["q_heads"], shape["head_dim"]  # K and V at every q head: the GQA saving is not the point here
+    dt = torch.float32 if not b.cuda else torch.bfloat16
+    q = torch.randn(batch, qh, rows, hd, device=b.dev, dtype=dt)
+    k = torch.randn(batch, qh, ctx, hd, device=b.dev, dtype=dt)
+    v = torch.randn(batch, qh, ctx, hd, device=b.dev, dtype=dt)
+    mask = torch.ones(rows, ctx, device=b.dev, dtype=torch.bool).tril(ctx - rows)
+    return lambda: F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+
+def prefill_attn_impls(b, shape) -> list[tuple[str, object]]:
+    """Causal prefill attention: the engine's kernel where vLLM imports (ROCM_ATTN on HIP, flash attention on CUDA),
+    PyTorch SDPA everywhere (also the CPU smoke test). GQA shapes only."""
+    if shape["kind"] != "gqa":
+        return []
+    out = [("attn_sdpa", _sdpa_prefill_fn)]
+    if b.cuda:
+        out.append(("attn_vllm_rocm", _vllm_rocm_fn) if b.torch.version.hip else ("attn_vllm_fa", _vllm_fa_fn))
+    return out
+
+
+def run_attn_prefill(b, shapes: list[dict], tokens: list[int], cached: list[int], cap_s: float,
+                     only: list[str] | None = None, emit=None) -> list[dict]:
+    """Time one causal prefill-attention layer (one request: `tokens` new queries after `cached` cached keys) per
+    implementation and GQA shape. Records (`attn_prefill`) go to `emit(rec)` as they are produced; each (shape,
+    implementation) gets a fair share of `cap_s`. Eager: a prefill step runs its attention outside graphs."""
+    recs = []
+
+    def put(r):
+        recs.append(r)
+        if emit:
+            emit(r)
+    units = [(sh, im) for sh in shapes for im in prefill_attn_impls(b, sh) if not only or any(o in im[0] for o in only)]
+    if not units:
+        put(_skipped("attn_prefill", "all", "no GQA attention shape: give --model with kv groups or --attn-shape"))
+        return recs
+    budget = _Budget(cap_s, len(units))
+    for shape, (fam, build) in units:
+        deadline = budget.unit()
+        dead, ok = None, 0
+        for c in cached:
+            for n in tokens:
+                if dead:
+                    break
+                if time.perf_counter() > deadline or budget.over():
+                    put(_skipped("attn_prefill", f"{fam} {shape['label']} tokens={n} cached={c}", "time cap"))
+                    continue
+                kv = (c + n) * shape["kv_heads"] * shape["head_dim"] * 2 * 2
+                if kv + (n * (c + n) * shape["q_heads"] * 4 if fam == "attn_sdpa" else 0) > 0.25 * _free_bytes(b):
+                    put(_skipped("attn_prefill", f"{fam} tokens={n} cached={c}", "exceeds a quarter of free memory"))
+                    continue
+                try:
+                    fn = build(b, shape, 1, n, c + n, causal=True)
+                    fn()
+                    b.sync()
+                    sec = _time_fn(b, fn)
+                except Exception as e:
+                    msg = f"{'probe' if not ok else 'point'} failed at tokens={n} cached={c}: {e!r}"
+                    if ok:
+                        put(_skipped("attn_prefill", f"{fam} {shape['label']} tokens={n} cached={c}", msg))
+                    else:
+                        dead = msg
+                    continue
+                ok += 1
+                if ok == 1:  # the first point can carry the kernel's JIT compilation
+                    deadline = max(deadline, time.perf_counter() + 60.0)
+                put({"type": "attn_prefill", "family": fam, "kind": shape["kind"], "queries": n, "cached": c,
+                     "q_heads": shape["q_heads"], "kv_heads": shape["kv_heads"], "head_dim": shape["head_dim"],
+                     "flops_per_head_token": shape["flops_per_head_token"], "us": round(sec * 1e6, 2),
+                     "label": shape.get("label"),
+                     "what": f"{fam}: one causal prefill-attention layer, {n} new tokens after {c} cached"})
+                if b.cuda:
+                    b.torch.cuda.empty_cache()
+        if dead:
+            put(_skipped("attn_prefill", f"{fam} {shape['label']}", dead))
+    return recs
 
 
 def run_attn(b, shapes: list[dict], batches: list[int], ctxs: list[int], rows_list: list[int], cap_s: float,

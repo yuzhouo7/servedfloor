@@ -47,6 +47,14 @@ def paged_attention_rocm(out, exp_sums, max_logits, tmp_out, query, key_cache, v
     paged_attention_rocm.calls.append(block_size)
 
 
+def chunked_prefill_paged_decode(query, key, value, output, kv_cache_dtype, key_cache, value_cache, block_table,
+                                 query_start_loc, seq_lens, max_seq_len, max_query_len, k_scale, v_scale,
+                                 alibi_slopes=None, sliding_window=None, sm_scale=None, output_scale=None, sinks=None,
+                                 is_block_table_ptr=False, use_interleaved_v_cache=False, causal=True):
+    # vllm v0.34.0rc1 pre-release: vllm/v1/attention/ops/chunked_prefill_paged_decode.py
+    chunked_prefill_paged_decode.calls.append((max_seq_len, max_query_len, causal))
+
+
 def fused_experts(hidden_states, w1, w2, topk_weights, topk_ids, activation=None, apply_router_weight_on_input=False,
                   global_num_experts=-1, expert_map=None, quant_config=None):
     fused_experts.calls.append(quant_config)
@@ -66,7 +74,7 @@ class Quant:
 class Signatures(unittest.TestCase):
     def setUp(self):
         for f in (fused_moe, mla_decode_fwd, paged_attention_rocm, fused_experts,
-                  rocm_fp8_paged_mqa_logits, top_k_per_row_decode):
+                  rocm_fp8_paged_mqa_logits, top_k_per_row_decode, chunked_prefill_paged_decode):
             f.calls = []
         aiter = _mod("aiter", QuantType=Quant, paged_attention_rocm=paged_attention_rocm)
         fake = {
@@ -85,6 +93,9 @@ class Signatures(unittest.TestCase):
             "vllm.v1": _mod("vllm.v1"),
             "vllm.v1.attention": _mod("vllm.v1.attention"),
             "vllm.v1.attention.ops": _mod("vllm.v1.attention.ops"),
+            "vllm.v1.attention.ops.chunked_prefill_paged_decode": _mod(
+                "vllm.v1.attention.ops.chunked_prefill_paged_decode",
+                chunked_prefill_paged_decode=chunked_prefill_paged_decode),
             "vllm.v1.attention.ops.rocm_aiter_mla_sparse": _mod(
                 "vllm.v1.attention.ops.rocm_aiter_mla_sparse", rocm_fp8_paged_mqa_logits=rocm_fp8_paged_mqa_logits),
         }
@@ -168,6 +179,14 @@ class Signatures(unittest.TestCase):
         shape = {"b": 8, "n": 512, "k": 192}  # 1.5 MiB weight
         _, nb = K._bmm_fn(b, shape, 6, "bf16")
         self.assertGreaterEqual(nb, 192)  # >= 288 MiB > 256 MiB MI308X MALL
+
+    def test_vllm_rocm_decode_and_prefill(self):
+        shape = {"q_heads": 32, "kv_heads": 8, "head_dim": 128}
+        K._vllm_rocm_fn(self.b, shape, 4, 1, 8192)()
+        K._vllm_rocm_fn(self.b, shape, 1, 2048, 10240, causal=True)()
+        self.assertEqual(chunked_prefill_paged_decode.calls, [(8192, 1, True), (10240, 2048, True)])
+        with self.assertRaises(RuntimeError):
+            K._vllm_rocm_fn(self.b, shape, 1, 4096, 2048)
 
     def test_aiter_pa(self):
         shape = {"q_heads": 8, "kv_heads": 1, "head_dim": 128}

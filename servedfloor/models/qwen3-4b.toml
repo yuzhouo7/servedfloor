@@ -57,7 +57,7 @@ allreduce_per_layer = 2
 
 [[kv_groups]]
 name = "gqa"
-attn_family = "attn_vllm_fa"
+attn_family = ["attn_vllm_fa", "attn_vllm_rocm"]  # the engine's attention kernel: flash attention on CUDA, ROCM_ATTN on ROCm
 q_heads = 32
 layers = 36
 kv_heads = 8

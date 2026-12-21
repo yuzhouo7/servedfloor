@@ -7,6 +7,7 @@ the engine's own all-reduce when vLLM is importable and `--vllm-ar` is given.  N
     servedfloor-collect --out run --name mynode --model ergo --tp 8             # plus the GEMM shapes Ergo serves at TP8
     servedfloor-collect --out smoke --name cpu --device cpu --quick            # CPU smoke test of the code paths
     servedfloor-collect --out run --name mynode --model glm53 --tp 8 --moe --attention   # + grouped-MoE / decode-attention layers
+                                                    # (and causal prefill attention for GQA groups)
 
 Writes into --out: records.jsonl (info, hbm, gemm), rccl.jsonl (eager torch.distributed all-reduce per group size),
 extra.jsonl (minimum kernel duration and the preferred measured all-reduce per call), collectives-all.jsonl
@@ -121,6 +122,8 @@ BMM_M = [1, 2, 6, 12, 18, 24, 30, 36, 42, 48, 96]
 ATTN_BATCH = [1, 4, 8, 16]
 ATTN_CTX = [1024, 8192, 32768, 131072]
 ATTN_ROWS = [1, 6]
+ATTN_PREFILL_TOKENS = [512, 2048, 8192, 16384]
+ATTN_PREFILL_CACHED = [0, 8192]
 
 
 def moe_shapes(model: str, tp: int, ep: int = 1) -> list[dict]:
@@ -873,6 +876,10 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--attn-batch", type=int, nargs="*", default=ATTN_BATCH)
     ap.add_argument("--attn-ctx", type=int, nargs="*", default=ATTN_CTX)
     ap.add_argument("--attn-rows", type=int, nargs="*", default=ATTN_ROWS, help="query rows per request")
+    ap.add_argument("--attn-prefill-tokens", type=int, nargs="*", default=ATTN_PREFILL_TOKENS,
+                    help="new tokens of one request for causal prefill attention (GQA shapes, with the attention section)")
+    ap.add_argument("--attn-prefill-cached", type=int, nargs="*", default=ATTN_PREFILL_CACHED,
+                    help="cached tokens before them")
     ap.add_argument("--graph-replay", action="store_true",
                     help="capture MoE, attention and BMM kernels in CUDA/HIP graphs and time graph replay")
     ap.add_argument("--fmoe-config", type=Path,
@@ -885,7 +892,8 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument("--bench-time-cap", type=float, default=900.0, metavar="S",
                     help="ceiling in seconds for each of the MoE, attention and BMM sections, shared fairly between their (shape, "
                     "implementation) units; what does not fit is recorded as skipped")
-    ap.add_argument("--skip", nargs="*", default=[], choices=("hbm", "gemm", "kernel-min", "collectives", "moe", "attention", "bmm"))
+    ap.add_argument("--skip", nargs="*", default=[], choices=("hbm", "gemm", "kernel-min", "collectives", "moe", "attention",
+                                                         "attn-prefill", "bmm"))
     a = ap.parse_args(argv)
     from . import core
     core._need_positive(tp=a.tp, ep=a.ep, gemm_repeats=a.gemm_repeats)
@@ -977,6 +985,16 @@ def _main(argv: list[str] | None) -> int:
             _write(rec_p, recs)
         print(f"attention: {sum(r['type'] == 'attn' for r in recs)} points, "
               f"{sum(r['type'] == 'bench_skipped' for r in recs)} skipped", flush=True)
+        gqa = [s for s in shapes if s["kind"] == "gqa"]
+        if gqa and "attn-prefill" not in a.skip:
+            try:
+                recs = kernelbench.run_attn_prefill(b, gqa, a.attn_prefill_tokens, a.attn_prefill_cached,
+                                                    a.bench_time_cap, a.bench_impl, emit=lambda r: _write(rec_p, [r]))
+            except Exception as e:
+                recs = [kernelbench._skipped("attn_prefill", "section", f"{e!r}")]
+                _write(rec_p, recs)
+            print(f"prefill attention: {sum(r['type'] == 'attn_prefill' for r in recs)} points, "
+                  f"{sum(r['type'] == 'bench_skipped' for r in recs)} skipped", flush=True)
     if want_bmm:
         shapes = model_bmms + [parse_bmm_shape(t) for t in a.bmm_shape]
         try:
