@@ -32,6 +32,18 @@ class Device(unittest.TestCase):
         self.assertTrue(20.0 < mid < 24.0)
         self.assertIsNone(sf.rccl_us(DEVICE, "allreduce", 3, 1024))
 
+    def test_malformed_prefill_attention_rows_are_a_clean_error(self):
+        good = [512, 0, 16, 2, 128, 40.0, 512]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "d.json"
+            for rows in ([good], [good[:6]], [good[:5] + [float("nan"), 512]], [[0] + good[1:]], "x"):
+                p.write_text(json.dumps(DEVICE | {"prefill_attn_table": {"attn_vllm_rocm": rows}}), encoding="utf-8")
+                if rows == [good]:
+                    self.assertEqual(sf.load_device(p)["prefill_attn_table"]["attn_vllm_rocm"], [good])
+                    continue
+                with self.assertRaisesRegex(core.ServedfloorError, "prefill_attn_table"):
+                    sf.load_device(p)
+
 
 class BundledMI308X(unittest.TestCase):
     def test_profile_and_ergo_roofline(self):

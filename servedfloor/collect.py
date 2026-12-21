@@ -40,7 +40,7 @@ QUICK_M = [1, 8, 64, 512, 4096]
 DEFAULT_NK = [(4096, 4096), (8192, 8192), (2048, 8192), (8192, 2048), (6144, 6144), (1536, 4096)]
 PEAK_SHAPE = (8192, 8192)
 DECODE_ROWS = [1, 6, 24, 48, 96]
-POW2_SIZES = [1 << p for p in range(12, 27)]  # 4 KiB .. 64 MiB
+POW2_SIZES = [1 << p for p in range(12, 28)]  # 4 KiB .. 128 MiB (an 8,192-token prefill chunk at hidden 5,120 is 80 MiB)
 GENERIC = ("bf16", "fp8_pertensor_hipblaslt")
 AITER = ("fp8_pertensor_aiter", "blockscale_ck", "blockscale_bpreshuffle")
 # vLLM's own ROCm BF16 dispatcher (wvSplitK / LLMM1 skinny kernels for small M, else hipBLASLt). Opt-in: imports vLLM.

@@ -3565,6 +3565,12 @@ def load_device(path: str | Path) -> dict:
                  "prefill_indexer_table", "prefill_topk_table", "prefill_gather_table"):
         if dev.get(tkey) is not None and not isinstance(dev[tkey], dict):
             raise ServedfloorError(f"device profile {p}: {tkey!r} must be a JSON object")
+    for fam, rows in (dev.get("prefill_attn_table") or {}).items():  # [q, cached, qh, kvh, hd, us, fph]
+        for r in rows if isinstance(rows, list) else [None]:
+            if not (isinstance(r, list) and len(r) == 7 and all(_is_finite(x) for x in r)
+                    and r[0] > 0 and r[1] >= 0 and min(r[2:]) > 0):
+                raise ServedfloorError(f"device profile {p}: prefill_attn_table[{fam!r}] rows must be "
+                                       f"[queries > 0, cached >= 0, q_heads, kv_heads, head_dim, us, flops_per_head_token > 0], got {r!r}")
     for lkey in ("collectives", "rccl"):
         if dev.get(lkey) is not None and not isinstance(dev[lkey], list):
             raise ServedfloorError(f"device profile {p}: {lkey!r} must be a JSON list")
