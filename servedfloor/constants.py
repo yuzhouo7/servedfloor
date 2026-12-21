@@ -29,17 +29,17 @@ TIER_NOTE: dict[str, str] = {
 BACKTEST_SOURCE = "bundled MI308X backtest (docs/throughput.md)"
 BACKTEST_N = 40
 BACKTEST_POSITIVE = 33
-BACKTEST_MEDIAN_ABS_ERROR = 0.027917
+BACKTEST_MEDIAN_ABS_ERROR = 0.029649
 BACKTEST_MAX_ABS_ERROR = 0.140835
-BACKTEST_SIGNED_MEDIAN_ERROR = 0.025599
-BACKTEST_SIGNED_MEAN_ERROR = 0.033401
-BACKTEST_UNSCALED_RATIO_RANGE: tuple[float, float] = (0.687063, 0.974400)  # measured / at-estimate tok/s
+BACKTEST_SIGNED_MEDIAN_ERROR = 0.026184
+BACKTEST_SIGNED_MEAN_ERROR = 0.033540
+BACKTEST_UNSCALED_RATIO_RANGE: tuple[float, float] = (0.687063, 0.969341)  # measured / at-estimate tok/s
 
 # Empirical signed error quantiles (P / M - 1) on the 40-cell bundled backtest (calibrated tier).
 BACKTEST_ERROR_QUANTILES: dict[str, float] = {
-    "min": -0.035332,
+    "min": -0.036103,
     "p10": -0.023964,
-    "p50": 0.025599,
+    "p50": 0.026184,
     "p90": 0.094491,
     "max": 0.140835,
 }
@@ -48,9 +48,9 @@ BACKTEST_ERROR_QUANTILES: dict[str, float] = {
 BACKTEST_RATE_REL_QUANTILES: dict[str, float] = {
     "min": -0.123449,
     "p10": -0.086334,
-    "p50": -0.024960,
+    "p50": -0.025516,
     "p90": 0.024552,
-    "max": 0.036626,
+    "max": 0.037455,
 }
 
 # Observed signed median errors (P / M - 1) on the 20-cell independent node-transfer set

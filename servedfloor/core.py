@@ -846,8 +846,9 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
       small (<= 64; decode-size GEMMs are flat).
     - ``extrapolated``: same (N, K) but M outside the measured range; T = t0 + speed of light / u, with t0 the shape's
       fixed per-call time (weighted fit across its points) and u the boundary point's utilisation once t0 is removed.
-    - ``nearest-shape``: (N, K) not measured; borrow the utilisation of the nearest measured shape of the family within two
-      octaves (|log2 N/N'| + |log2 K/K'| <= 2) at this M.
+    - ``nearest-shape``: (N, K) not measured; borrow the utilisation at this M of the family's shapes within two octaves
+      (|log2 N/N'| + |log2 K/K'| <= 2) measured at this M, their log-utilisations weighted by 1 / (distance + 0.1); the
+      closest shape alone, held at its edge, when none is measured at this M.
     - ``analytical``: nothing close: max(speed of light, the family's fastest measured kernel).
     Utilisation borrowing follows NVIDIA AIConfigurator's interpolation design.  `exclude` drops one (m, n, k) point
     (leave-one-out self-check). `read_gbps` (the --board figure) prices only the analytical speed of light;
@@ -888,16 +889,24 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
         p2 = shape_points(nn, kk)
         return bool(p2) and _same_shape_us(p2, mm) is not None
 
-    def nearest(exclude_self, need_cover):
+    def neighbours(exclude_self, need_cover):
         cands = []
         for nn, kk in {(r[1], r[2]) for r in table}:
             if exclude_self and (nn, kk) == (n, k):
                 continue
             if need_cover and not covers(nn, kk, m):
                 continue
-            cands.append((abs(math.log2(n / nn)) + abs(math.log2(k / kk)), nn, kk))
-        cands.sort()
-        return cands[0] if cands and cands[0][0] <= 2.0 else None
+            d = abs(math.log2(n / nn)) + abs(math.log2(k / kk))
+            if d <= 2.0:
+                cands.append((d, nn, kk))
+        return sorted(cands)
+
+    def borrowed_util(cands):
+        # Inverse-distance-weighted log-utilisation over the neighbours measured at this M. One neighbour picked per M
+        # can change with M and make the borrowed time drop as M grows; the weighted mean keeps it monotone and halves
+        # the p90 of the leave-one-shape-out self-check on MI308X (selfcheck, shape mode).
+        w = [1.0 / (d + 0.1) for d, _, _ in cands]
+        return math.exp(sum(wi * math.log(util_at(nn, kk, m)) for wi, (_, nn, kk) in zip(w, cands)) / sum(w))
 
     pts = shape_points(n, k)
     if pts:
@@ -905,14 +914,14 @@ def gemm_us(device: dict, family: str, m: float, n: int, k: int, wbytes: float |
         if hit is not None:
             return hit
         edge_m = pts[0][0] if m < pts[0][0] else pts[-1][0]
-        if abs(math.log2(m / edge_m)) > 2.0:  # utilisation changes with M; prefer a neighbour measured at this M
-            nb = nearest(True, True)
-            if nb:
-                return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
+        if abs(math.log2(m / edge_m)) > 2.0:  # utilisation changes with M; prefer neighbours measured at this M
+            nbs = neighbours(True, True)
+            if nbs:
+                return max(sol / borrowed_util(nbs), tau), "nearest-shape"
         return max(extrapolated(n, k, m), sol, tau), "extrapolated"
-    nb = nearest(False, True) or nearest(False, False)
-    if nb:
-        return max(sol / util_at(nb[1], nb[2], m), tau), "nearest-shape"
+    nbs = neighbours(False, True) or neighbours(False, False)[:1]
+    if nbs:
+        return max(sol / borrowed_util(nbs), tau), "nearest-shape"
     return max(_gemm_sol_us(device, peak, family, m, n, k, wbytes, read_gbps), tau), "analytical"
 
 

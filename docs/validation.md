@@ -25,7 +25,7 @@ The cases ship in a clone or the sdist, not in the wheel. `servedfloor validate`
 
 | Evidence tier | Dataset | Headline cell error | Key caveat |
 |---|---|---|---|
-| **1. In-sample bundled** *(not predictive evidence)* | **16 step rows** (16 plotted) / **40 throughput cells** (9 arms, 7 sessions; 38 GLM-5.3 + 2 DSV4.1) | **LOSO (6 GLM-5.3 sessions, 38 cells):** median `3.0%`, max `13.7%`, bias `+1.9%`, 31/38 in train-only asym band.<br>**In-sample (40 cells):** median `2.8%`, p90 `9.4%`, max `14.1%`, bias `+2.6%` (mean `+3.3%`, 33/40 positive), 40/40 inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these 40 cells, includes 3 known C9 outliers (up to `+14.1%`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells plus the shipped cold-TTFT case when its session is not held out (5 of 6 folds), not from that one case alone; 2 DeepSeek-V4.1-Flash cells skipped (1 session only). ([LOSO](throughput.md#leave-one-session-out-loso) · [backtest](throughput.md#backtest)) |
+| **1. In-sample bundled** *(not predictive evidence)* | **16 step rows** (16 plotted) / **40 throughput cells** (9 arms, 7 sessions; 38 GLM-5.3 + 2 DSV4.1) | **LOSO (6 GLM-5.3 sessions, 38 cells):** median `3.0%`, max `13.7%`, bias `+1.9%`, 31/38 in train-only asym band.<br>**In-sample (40 cells):** median `3.0%`, p90 `9.4%`, max `14.1%`, bias `+2.6%` (mean `+3.4%`, 33/40 positive), 40/40 inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these 40 cells, includes 3 known C9 outliers (up to `+14.1%`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells plus the shipped cold-TTFT case when its session is not held out (5 of 6 folds), not from that one case alone; 2 DeepSeek-V4.1-Flash cells skipped (1 session only). ([LOSO](throughput.md#leave-one-session-out-loso) · [backtest](throughput.md#backtest)) |
 | **2. Prospective public** *(zero-shot step, pre-registered)* | **15 cells** across 2 public pre-registrations:<br>• [A30](../examples/prereg/qwen3-a30/results/) (Qwen3-1.7B + 4B 8K/15K): **9 cells**<br>• [MI308X](../examples/prereg/qwen3-4b-mi308x/results/) (Qwen3-4B, vLLM 0.34 ROCm): **6 cells** | **Combined (`\|meas/est − 1\|`):** median **`14.6%`**, max **`35.1%`**, ≤10%: **6/15**, >20%: **5/15**.<br>• **A30:** median `5.6%`, max `35.1%`, ≤10%: 6/9, >20%: 3/9.<br>• **MI308X:** median `16.5%`, max `24.3%`, ≤10%: 0/6, >20%: 2/6.<br>**Best one-line baseline** per slice: pooled `12.2%`, A30 `8.6%`, MI308X `28.2%` ([baselines](validation.md#against-one-line-baselines)). | Unseen model/stack; A30 decode B16 missed (`+22.4%`) and prefill hit `+26.7%`/`+35.1%`; MI308X B1 switched to `wvSplitK` (`−24.3%`) and 0/6 landed ≤10%. ([table](validation.md#pre-registered-step-estimates)) |
 | **3. Node-transfer throughput** *(calibrated, private pre-reg)* | [**20 GLM-5.3 cells**](../examples/independent/glm53-mi308x-8k1k/) (8K/1K, C1–C8, MTP + no-spec, two boots on `node2`, calibrated from 4 cases/boot on `node1`) | **Raw (`P/M − 1`):** median **`+5.2%`**, max **`+17.4%`**, **20/20 all high** (MTP `+7.2%` at assumed yield 3.4 / `+5.9%` at measured yield; no-spec `+4.4%`).<br>Equiv. `M/P − 1`: median `−4.9%`, min `−14.8%`. | Same 8K/1K shape as 11 backtest cells; registered in a private repo before running. 20/20 inside `[0.85P, 1.15P]` (equiv. `P/M − 1` in `−13.04%` to `+17.65%`); tightest cell (`nospec cold8k-c6`) is `0.40` tok/s (`0.18%` of `P`) inside the edge. |
 
@@ -45,7 +45,7 @@ The cases ship in a clone or the sdist, not in the wheel. `servedfloor validate`
 |---|---|---|---:|---|
 | GLM-5.3 decode, MI308X TP8 (4 rows) | 1.06–1.29 | 3.00–8.50 | 100% | kernel counts (the B1 census trace); MoE, indexer, BMM and MLA tables (per-row sparse MLA flattens `(B, 6)` to `(6B, 1)` matching vLLM's `qseqlen=1` dispatch) |
 | GLM-5.3 prefill 8K / 128K, C1 TTFT | 1.64 / 1.97 | 4.22 / 3.84 | 100% | the same counts and tables; MoE up to 16K tokens from the large-M table |
-| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.27–1.68 | 3.72–5.66 | 42%–66% | kernel counts (a trace of the FP8-attention path); the MoE table (measured at its shapes); read bandwidth for `hot50k` (possibly fitted on its run) |
+| DeepSeek-V4.1-Flash decode, MI308X TP4/EP4 (4 cases) | 1.26–1.64 | 3.72–5.66 | 40%–63% | kernel counts (a trace of the FP8-attention path); the MoE table (measured at its shapes); read bandwidth for `hot50k` (possibly fitted on its run) |
 | Qwen3-4B, A30 TP1 (4 decode, 2 prefill) | 0.88–1.25 | 1.18–1.33 | **100%** | exact Qwen3-4B GEMMs (5/5 shapes) and graph-replayed `attn_vllm_fa` table added in 0.9.0; piecewise B1/B8/B16 kernel counts from same vLLM run; shared-prefix B8/B16 cases hit L2 KV cache faster than cold-KV table (B1 cancel `9.79×`) |
 <!-- END GEN:validation-step-summary -->
 
@@ -63,9 +63,9 @@ No row is a prediction written before its measurement.
 servedfloor validate, device a30, mi308x: roofline bound and kernel-level estimate vs measured, one row per case (ms)
 case                       model                                 device  phase   layout   B     ctx | roofline kernel est  measured | meas/model    gap  gemm%  measured basis
 dsv41-8k-b1-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  1    8192 |      3.6       15.3      20.3 |       1.33   5.66    42%  device step; classes: piecewise buckets
-dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.3       20.0      29.9 |       1.49   4.07    43%  device step; classes: piecewise buckets
-dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.6       24.7      41.6 |       1.68   3.91    43%  device step; classes: piecewise buckets
-dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.7       31.4      39.9 |       1.27   3.72    66%  device events in graph replay
+dsv41-8k-b4-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  4    8192 |      7.3       20.0      29.9 |       1.49   4.07    42%  device step; classes: piecewise buckets
+dsv41-8k-b8-bf16attn       DeepSeek-V4.1-Flash (bf16_attention)  mi308x  decode  TP4/EP4  8    8192 |     10.6       25.4      41.6 |       1.64   3.91    40%  device step; classes: piecewise buckets
+dsv41-hot50k-b8-fp8attn    DeepSeek-V4.1-Flash (fp8_attention_mono) mi308x  decode  TP4/EP4  8   53763 |     10.7       31.7      39.9 |       1.26   3.72    63%  device events in graph replay
 glm53-cold128k-prefill     GLM-5.3                               mi308x  prefill TP8/EP1  -  131072 |   9529.9    18609.0   36601.4 |       1.97   3.84   100%  client TTFT, unprofiled
 glm53-cold8k-prefill       GLM-5.3                               mi308x  prefill TP8/EP1  -    8192 |    351.9      905.2    1485.2 |       1.64   4.22   100%  client TTFT, unprofiled
 glm53-hot8k-b1-census      GLM-5.3                               mi308x  decode  TP8/EP1  1    8192 |      4.0       26.3      33.8 |       1.29   8.50   100%  client chunk gap p50; classes: profiled kernels
@@ -81,21 +81,21 @@ qwen3-4b-a30-prefill-8k    Qwen/Qwen3-4B                         a30     prefill
 
 per class, for the cases with measured kernel durations (calls per step; ms per step)
 case                       class      calls model calls meas   est ms  meas ms meas/model  flag
-dsv41-8k-b1-bf16attn       attention          355          0     5.55    10.41       1.88  
+dsv41-8k-b1-bf16attn       attention          355          0     5.37    10.41       1.94  
 dsv41-8k-b1-bf16attn       comm                80          0     0.54     9.10      16.71  
-dsv41-8k-b1-bf16attn       draft              137          0     1.18    11.71       9.93  
+dsv41-8k-b1-bf16attn       draft              137          0     1.18    11.71       9.90  
 dsv41-8k-b1-bf16attn       moe                200          0     4.65     4.27       0.92  
-dsv41-8k-b1-bf16attn       other              370          0     3.34     9.69       2.90  
-dsv41-8k-b4-bf16attn       attention          355          0     5.59    14.97       2.68  
+dsv41-8k-b1-bf16attn       other              370          0     3.53     9.69       2.75  
+dsv41-8k-b4-bf16attn       attention          355          0     5.45    14.97       2.75  
 dsv41-8k-b4-bf16attn       comm                80          0     0.72     5.75       7.99  
-dsv41-8k-b4-bf16attn       draft              137          0     1.48     4.42       2.99  
+dsv41-8k-b4-bf16attn       draft              137          0     1.48     4.42       2.98  
 dsv41-8k-b4-bf16attn       moe                200          0     8.85     7.18       0.81  BELOW_ESTIMATE
-dsv41-8k-b4-bf16attn       other              370          0     3.34     9.45       2.83  
-dsv41-8k-b8-bf16attn       attention          355          0     5.61    22.15       3.95  
+dsv41-8k-b4-bf16attn       other              370          0     3.54     9.45       2.67  
+dsv41-8k-b8-bf16attn       attention          355          0     5.97    22.15       3.71  
 dsv41-8k-b8-bf16attn       comm                80          0     0.92     3.60       3.93  
-dsv41-8k-b8-bf16attn       draft              137          0     1.77     3.72       2.10  
+dsv41-8k-b8-bf16attn       draft              137          0     1.80     3.72       2.07  
 dsv41-8k-b8-bf16attn       moe                200          0    13.08     8.09       0.62  BELOW_ESTIMATE
-dsv41-8k-b8-bf16attn       other              370          0     3.36    10.93       3.25  
+dsv41-8k-b8-bf16attn       other              370          0     3.63    10.93       3.01  
 glm53-hot8k-b1-census      attention          219        265     2.17     3.59       1.66  COUNT_DRIFT
 glm53-hot8k-b1-census      comm               156        158     1.46     2.16       1.47  
 glm53-hot8k-b1-census      draft              216        239     2.80     5.00       1.79  COUNT_DRIFT
@@ -122,8 +122,8 @@ stack: cases run on another engine or device than the model's kernel counts were
 
 throughput cases: closed-loop output tok/s predicted from calibration cases (named per case), error = predicted / measured - 1
 case                                     cell             C yield | measured predicted   error  at est | TPOT p50    interval  tier
-dsv41-tput-8k-50k-100k-c8                hot50k-c8        8  3.92 |    614.0     629.5   +2.5%   +7.5% |     11.4    8.8-14.6  calibrated
-dsv41-tput-8k-50k-100k-c8                hot100k-c8       8  3.68 |    505.5     487.6   -3.5%   +2.6% |     13.5    9.5-18.5  calibrated
+dsv41-tput-8k-50k-100k-c8                hot50k-c8        8  3.92 |    614.0     633.4   +3.2%   +8.3% |     11.4    8.8-14.5  calibrated
+dsv41-tput-8k-50k-100k-c8                hot100k-c8       8  3.68 |    505.5     487.3   -3.6%   +3.2% |     13.5    9.5-18.5  calibrated
 glm53-tput-8k-50k-100k-c7-c10            cold8k-c7        7  3.48 |    278.8     294.4   +5.6%  +30.7% |     20.6   12.0-26.3  calibrated
 glm53-tput-8k-50k-100k-c7-c10            cold8k-c8        8  3.48 |    312.0     307.3   -1.5%  +23.8% |     22.4   12.8-28.9  calibrated
 glm53-tput-8k-50k-100k-c7-c10            cold8k-c9        9  3.48 |    285.4     319.4  +11.9%  +41.8% |     26.7   13.4-31.5  calibrated  (known outlier)
@@ -168,7 +168,7 @@ warning (1 case): concurrency 10 is outside the calibrated batches [1, 4, 8]: de
 warning (1 case): concurrency 9 is outside the calibrated batches [1, 4, 8]: decode ratio held at the nearest one
 warning (2 cases): fewer than 2,048 new tokens: a TTFT-based prefill ratio includes per-request client and scheduling time and overstates prefill
 warning (2 cases): prefill ratio measured at 8192 new tokens, this workload prefills 576
-40 cells: median |error| 2.8%, p90 9.4%, max 14.1% (signed median +2.6%, mean +3.3%, 33/40 positive; P10..P90 -2.4%..+9.4%), 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 25.3%
+40 cells: median |error| 3.0%, p90 9.4%, max 14.1% (signed median +2.6%, mean +3.4%, 33/40 positive; P10..P90 -2.4%..+9.4%), 40/40 inside the tier's interval (the envelope of the bundled MI308X backtest, docs/throughput.md: not an independent test for those cases); uncalibrated (at estimate) median |error| 25.3%
 calibration cost: DeepSeek-V4.1-Flash (fp8_attention_mono): 2 ratios -> 2 cells, GLM-5.3: 4 ratios -> 38 cells
 TPOT p50 inside the printed interval for 40/40 cells, inside the model's raw (not tier-widened) interval for 30/40
 decode-calibrated tier (same decode cases, no prefill case) on 40 cells: median |error| 20.2%, error -2.3% to +37.8%
@@ -296,9 +296,9 @@ DeepSeek-V4.1-Flash scenario=fp8_attention  params 763.2B, active 17.1B (excl. l
   4/4    8    6    8192    78.33   0.19   15.91    1.58  memory           3018   0.98         2842
 kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
  TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
-  4/4    1    6    8192 |        3.37         16.56          362      90.6 |   0.00   4.83   6.60   0.54   3.34   1.26
-  4/4    4    6    8192 |        9.77         25.23          951     237.8 |   0.00  12.94   6.67   0.72   3.34   1.56
-  4/4    8    6    8192 |       15.91         34.05         1410     352.4 |   0.00  21.15   6.77   0.92   3.36   1.86
+  4/4    1    6    8192 |        3.37         16.72          359      89.7 |   0.00   4.83   6.54   0.54   3.53   1.27
+  4/4    4    6    8192 |        9.77         25.39          945     236.3 |   0.00  12.94   6.62   0.72   3.54   1.57
+  4/4    8    6    8192 |       15.91         34.29         1400     350.0 |   0.00  21.15   6.72   0.92   3.63   1.87
   gemm priced from: measured table (measured), measured table (nearest-shape)
   moe priced from: measured table (measured)
   attention priced from: analytical (no measured table in this device / spec)
@@ -327,9 +327,9 @@ servedfloor prefill --model dsv41 --device mi308x --tp 4 --ep 4 --new 8192 13107
 ```text
 DeepSeek-V4.1-Flash scenario=fp8_attention  TP4/EP4  chunk 8192
   cached      new chunks | roofline s kernel est s  in tok/s | 1st chunk ms last chunk ms last bind gemm/measured
-       0     8192      1 |       0.25         0.61     13471 |        608.1         608.1   compute          0.74
-       0   131072     16 |       5.21        10.93     11994 |        608.1         757.2   compute          0.74
-last chunk by class (ms): attention 323.3, comm 93.4, draft 37.6, moe 218.5, other 84.4
+       0     8192      1 |       0.25         0.59     13881 |        590.2         590.2   compute          0.80
+       0   131072     16 |       5.21        10.64     12317 |        590.2         739.3   compute          0.80
+last chunk by class (ms): attention 324.4, comm 93.4, draft 36.3, moe 218.5, other 66.6
 last chunk moe, target and draft, priced from (ms): measured table 225.8
 all-reduce: measured engine all-reduce (extrapolated)
 kernel est = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); attention FLOPs are causal over cached + chunk/2 keys; an estimate, not a bound

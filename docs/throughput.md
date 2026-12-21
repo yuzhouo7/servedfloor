@@ -25,7 +25,7 @@ calibration: calibrated - decode ratio per batch + prefill ratio, measured on th
 tiers (point tok/s, zero-shot | decode-only | calibrated): C1: 113 | 96 | 93; C4: 278 | 276 | 239; C8: 388 | 368 | 308
 note: at least one calibration ratio has n=1; repeat k_dec and k_pf 2-3 times to measure spread
 closed loop, fixed lengths, every request decodes to the full output; no queueing, arrivals or variable lengths. TPOT: decode-only to fully interleaved with other requests' prefill.
-interval: [0.85P, 1.15P] around point P (equiv. P/M - 1 in -13.04% to +17.65%); type=empirical_backtest_envelope, source=bundled MI308X backtest (docs/throughput.md), n=40, bias=none applied (prior backtest median +2.6%), not a confidence interval. Asymmetric empirical rate band around point P (n=40): P10..P90 [0.91P, 1.02P], min..max [0.88P, 1.04P]. Empirical P/M-1 quantiles (n=40): P10 -2.4%, P50 +2.6%, P90 +9.4%, max +14.1%. Bundled backtest (33/40 positive, signed median +2.6%, mean +3.3%) and independent node2 (20/20, median +5.2%: MTP +7.2%, no-spec +4.4%) both leaned high.
+interval: [0.85P, 1.15P] around point P (equiv. P/M - 1 in -13.04% to +17.65%); type=empirical_backtest_envelope, source=bundled MI308X backtest (docs/throughput.md), n=40, bias=none applied (prior backtest median +2.6%), not a confidence interval. Asymmetric empirical rate band around point P (n=40): P10..P90 [0.91P, 1.02P], min..max [0.88P, 1.04P]. Empirical P/M-1 quantiles (n=40): P10 -2.4%, P50 +2.6%, P90 +9.4%, max +14.1%. Bundled backtest (33/40 positive, signed median +2.6%, mean +3.4%) and independent node2 (20/20, median +5.2%: MTP +7.2%, no-spec +4.4%) both leaned high.
 ```
 <!-- END GEN:throughput-cli-example -->
 
@@ -82,10 +82,10 @@ The decode ratios come from the GLM-5.3 step-rate cases (an earlier vLLM release
 | hot 8K (93% cached), C1–C8 | 6 | 3.0% | 5.2% | +2.9% | +7% to +15% |
 | hot 50K (93% cached), C7–C10 | 9 | 2.5% | 14.1% | +2.5% | +19% to +36% |
 | hot 100K (93% cached), C7–C10 | 9 | 8.5% | 14.0% | +8.5% | +30% to +46% |
-| DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.0% | 3.5% | −0.5% | +3% to +8% |
+| DeepSeek-V4.1-Flash TP4/EP4, hot 50K / 100K, C8 | 2 | 3.4% | 3.6% | −0.2% | +3% to +8% |
 <!-- END GEN:throughput-backtest-table -->
 
-- All 40 cells fall inside the ±15% interval, which was set from them (in-sample interpolation, not a generalisation test); 35 of the 38 GLM cells are within 10%. Errors lean high: 33 of 40 are positive, signed median +2.6%, mean +3.3% (in 0.7.0: 29 of 40 positive, mean +2.8%; in 0.8.0: 32 of 40 positive, mean +3.3%). Without the three C9 cells the GLM maximum is 9.5%. Those are flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8. The cause was not found.
+- All 40 cells fall inside the ±15% interval, which was set from them (in-sample interpolation, not a generalisation test); 35 of the 38 GLM cells are within 10%. Errors lean high: 33 of 40 are positive, signed median +2.6%, mean +3.4% (in 0.7.0: 29 of 40 positive, mean +2.8%; in 0.8.0: 32 of 40 positive, mean +3.3%). Without the three C9 cells the GLM maximum is 9.5%. Those are flagged `known_outlier`: the engine ran C9 at a mean decode batch of 7.9, no higher than at C8, and C9 was slower than C8. The cause was not found.
 - Independent cells, predicted before they were measured on another node from 4 calibration cases per boot ([examples/independent/glm53-mi308x-8k1k](../examples/independent/glm53-mi308x-8k1k/)): 20 GLM-5.3 8K / 1K cells, C1–C8, with and without MTP, all inside `[0.85P, 1.15P]`, median `P/M − 1` = 5.2%, max 17.4% (fits inside `+17.65%` above; tightest cell `no-spec cold C6` is 194.0 vs lower bound 193.6 tok/s, 0.4 tok/s / 0.2% inside the edge), **every prediction high** (roughly +5% optimistic bias on one same-day, two-boot run on `node2`). The workload shape is one the backtest already has (11 cells); node, day, engine path, calibration set, C2 / C6 and the no-speculation boot are new. Run `python3 examples/reproduce.py` to verify all 20 cells offline.
 - Hot 100K runs about 8–9% high (signed median +8.5%): its prefill ratio was measured on a cold 8K prompt. The command warns when the prefill context differs from the calibration's by more than 4×.
 - Real acceptance (20 cells, yield 3.3–5.5) and acceptance fixed at 3.48 by the engine (18 cells) give similar errors: median 3.0% and 2.7%.
@@ -118,10 +118,10 @@ Evaluated with the single bundled-backtest median bias `+2.6%` (fitted strictly 
 
 | Slice | n | Raw median (`P/M − 1`) | Raw max | Raw `M/P − 1` med / min | High | Backtest-bias-adj median `\|err\|` / bias / max |
 |---|---:|---:|---:|---:|---:|---:|
-| All registered (`node2`) | 20 | +5.2% | +17.4% | −4.9% / −14.8% | 20/20 | 2.5% / +2.5% / 14.5% |
+| All registered (`node2`) | 20 | +5.2% | +17.4% | −4.9% / −14.8% | 20/20 | 2.5% / +2.5% / 14.4% |
 | MTP (assumed yield 3.4) | 10 | +7.2% | +10.3% | −6.7% / −9.3% | 10/10 | 4.5% / +4.5% / 7.5% |
 | MTP (at measured yield) | 10 | +5.9% | +11.3% | −5.6% / −10.2% | 10/10 | 3.2% / +3.2% / 8.5% |
-| No-spec (yield 1) | 10 | +4.4% | +17.4% | −4.2% / −14.8% | 10/10 | 1.8% / +1.8% / 14.5% |
+| No-spec (yield 1) | 10 | +4.4% | +17.4% | −4.2% / −14.8% | 10/10 | 1.7% / +1.7% / 14.4% |
 <!-- END GEN:throughput-independent-table -->
 
 ## Not modelled
