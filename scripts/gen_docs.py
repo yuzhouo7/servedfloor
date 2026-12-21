@@ -519,6 +519,8 @@ def _extra_consistency_checks(val: dict, pr: dict, ind: dict, svg_mod, errors: l
         errors.append(f"README.md does not report '**{n_step} step rows**' matching validate_cases ({n_step})")
     if f"{sum(len(r) for _, r in svg_mod.GROUPS)} validation rows" not in readme:
         errors.append("README.md figure alt text does not match plotted SVG row count")
+    if f"\n{core.__version__}, " not in readme:
+        errors.append(f"README.md Status section does not match core.__version__ ({core.__version__!r})")
     ind_readme = (ROOT / "examples" / "independent" / "glm53-mi308x-8k1k" / "README.md").read_text(encoding="utf-8")
     want_pos = f"{ts['positive_errors']} of {ts['cells']} errors positive"
     if want_pos not in ind_readme:

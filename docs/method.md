@@ -24,8 +24,8 @@ Amazon-FMR/Ergo  params 1105.6B, active 54.8B (excl. lookup/unread 2.1B), checkp
   8/8    8    1    8192    22.25   0.64    4.52    0.57  memory           1770   1.24         1390
 kernel-level estimate = sum over kernels of max(bytes/read, FLOPs/peak, measured kernel time); an estimate, not a bound (micro-benchmark GEMM times can exceed in-graph ones):
  TP/EP   B rows     ctx | roofline ms kernel est ms tok/s at est tok/s/GPU |   gemm    moe   attn   comm  other  draft  (ms per step, per rank)
-  8/8    1    1    8192 |        1.59          9.11          110      13.7 |   7.63   0.46   0.15   0.87   0.00   0.00
-  8/8    8    1    8192 |        4.52         12.41          644      80.6 |   7.68   3.28   0.22   1.24   0.00   0.00
+  8/8    1    1    8192 |        1.59          9.10          110      13.7 |   7.62   0.46   0.15   0.87   0.00   0.00
+  8/8    8    1    8192 |        4.52         12.46          642      80.2 |   7.67   3.28   0.28   1.24   0.00   0.00
   gemm priced from: measured table (nearest-shape)
   moe priced from: analytical (no measured table in this device / spec)
   attention priced from: analytical (no measured table in this device / spec)
@@ -42,7 +42,7 @@ At B1 a rank reads 7.8 GB, 1.6 ms at the read bandwidth (the 0.87 ms all-reduce 
 | Kernel-level estimate | See above | `kernel_est_ms` |
 | Roofline gap | measured ÷ roofline bound | `roofline_gap` |
 | Measured-to-model ratio | measured ÷ estimate | `measured_to_model` |
-| Read bandwidth | The best micro-benchmark read, or a higher marginal read rate from a serving trace when one is given (bundled MI308X: 4,924 GB/s, slope of step time on expert bytes over 208 steps, r = 0.988) | `hbm_read_gbps` |
+| Read bandwidth | The best micro-benchmark read, or a higher marginal read rate from a serving trace when one is given (bundled MI308X: 4,924 GB/s MFMA/MoE trace slope over 208 steps, r = 0.988, paired with the 3,124 GB/s streaming micro-benchmark rate for non-MFMA streaming ops while keeping whole-step `roofline_ms` backward compatible) | `hbm_read_gbps`, `hbm_read_mfma_gbps`, `hbm_read_stream_gbps` |
 | Minimum kernel duration | Shortest device time of one kernel in a graph; charged per small kernel and as the floor of MoE and attention kernels | `kernel_min_us` |
 | Measurement record | One JSON line from a micro-benchmark or a trace ([format](measurement-records.md)) | |
 
@@ -60,10 +60,10 @@ The borrowing follows NVIDIA AIConfigurator's interpolation design. `servedfloor
 ```text
 mi308x: leave-one-out GEMM prediction error (predicted / measured - 1), by family and source
 family                     left out source            n median |err|  p90 |err| M<=128 med
-bf16                       point    extrapolated     22         8.4%     173.9%          -
-bf16                       point    measured        352         2.6%      60.1%       0.9%
+bf16                       point    extrapolated     32         4.7%     173.9%          -
+bf16                       point    measured        542         1.9%      57.5%       0.9%
 bf16                       shape    analytical       17         8.1%       9.1%       7.8%
-bf16                       shape    nearest-shape   357        21.8%     115.1%      14.8%
+bf16                       shape    nearest-shape   557        12.7%      87.9%      10.5%
 blockscale_bpreshuffle     point    extrapolated     16         0.7%       2.1%          -
 blockscale_bpreshuffle     point    measured        271         0.5%      11.6%       0.5%
 blockscale_bpreshuffle     point    nearest-shape     1         8.1%       8.1%          -
@@ -78,12 +78,17 @@ fp8_pertensor_hipblaslt    shape    nearest-shape   102        16.7%     132.2% 
 fp8_pertensor_aiter        point    extrapolated      6         1.0%       6.4%          -
 fp8_pertensor_aiter        point    measured         96         3.7%      20.3%       2.5%
 fp8_pertensor_aiter        shape    nearest-shape   102         6.1%      77.1%       7.3%
+wvsplitk_bf16              point    extrapolated     16        31.6%      32.9%      31.6%
+wvsplitk_bf16              point    measured         96         5.9%      21.6%       5.9%
+wvsplitk_bf16              shape    nearest-shape   112        10.1%      29.9%      10.1%
 moe:moe_aiter_bf16         point    extrapolated      3        44.5%      46.4%          -
 moe:moe_aiter_bf16         point    measured          5        16.5%      28.3%          -
 moe:moe_aiter_fp8          point    extrapolated      7         8.0%      40.5%          -
 moe:moe_aiter_fp8          point    measured         41         4.0%      15.8%          -
-attn:attn_aiter_mla_fp8    point    extrapolated      6         2.8%       8.2%          -
-attn:attn_aiter_mla_fp8    point    measured          3         4.1%       6.7%          -
+attn:attn_dsv41_mono_fp8   point    extrapolated      2         3.6%       5.7%          -
+attn:attn_dsv41_mono_fp8   point    measured          1         1.3%       1.3%          -
+attn:attn_aiter_mla_fp8    point    extrapolated      8         2.1%       5.4%          -
+attn:attn_aiter_mla_fp8    point    measured         12         0.9%       4.0%          -
 attn:attn_indexer_fp8      point    extrapolated     12        19.3%      66.4%          -
 attn:attn_indexer_fp8      point    measured          6        19.0%      23.5%          -
 

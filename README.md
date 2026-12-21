@@ -97,10 +97,10 @@ A worked case: [one ROCm optimisation of this model](https://github.com/yuzhouo7
 | `servedfloor decode` / `prefill` | Roofline bound and kernel-level estimate, e.g. `servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 8 --ctx 8192` |
 | `servedfloor throughput` | Closed-loop output tok/s, E2E and TPOT interval, calibrated from measured steps ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/throughput.md)) |
 | `servedfloor check` / `validate` | Both numbers next to one measured step, or every bundled case (run from a clone root after `pip install .`, set `SERVEDFLOOR_CASES`, or pass `--cases`; add `--loso` for leave-one-session-out CV) |
-| `servedfloor diagnose` / `diff` | Where a profiled step loses time against the roofline, and what an optimisation saved; supports `--rules` ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md)) |
+| `servedfloor diagnose` / `diff` | Where a profiled step loses time against the roofline, multi-stream overlap / critical path, profiler-amplification gating (`--unprofiled-ms`), and what an optimisation saved; supports `--rules`, `--phase prefill`, and model-bundled rules ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md)) |
 | `servedfloor arrival` | Multi-rank collective arrival skew vs all-rank wire overlap, host launch lag vs in-graph compute skew (prefill or decode) ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#3b-multi-rank-collective-arrival-skew-arrival)) |
-| `servedfloor steps` | Step times from an engine's iteration log, beside the estimate ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#6b-step-times-without-a-profiler-steps)) |
-| `servedfloor window judge`, `rocprof`, `export` | Whether a profiled window ran like its unprofiled neighbours; a rocprofv3 trace as a `check` case and device records ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#5-what-the-profiled-window-cost-window-judge)) |
+| `servedfloor steps` | Step times from an engine's iteration log (prefill curve, decode bucketing, multi-prompt detection), beside the estimate ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#6b-step-times-without-a-profiler-steps)) |
+| `servedfloor window judge`, `rocprof`, `export` | Whether a profiled window ran like its unprofiled neighbours (incl. prefill/queueing contamination); a rocprofv3 trace as a `check` case and device records ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/diagnose.md#5-what-the-profiled-window-cost-window-judge)) |
 | `servedfloor-collect` | Measure a GPU node ([guide](https://github.com/yuzhouo7/servedfloor/blob/main/docs/collect.md)) |
 | `servedfloor selfcheck`, `kernel`, `device`, `inventory` | Interpolation error, per-kernel binding, profile building, safetensors byte inventory |
 
@@ -118,4 +118,4 @@ A worked case: [one ROCm optimisation of this model](https://github.com/yuzhouo7
 
 ## Status
 
-0.9.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.
+0.10.0, alpha: the model TOML, device-profile and validation-case formats may still change. See the [changelog](https://github.com/yuzhouo7/servedfloor/blob/main/CHANGELOG.md). Apache-2.0.

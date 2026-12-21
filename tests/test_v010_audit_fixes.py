@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -728,9 +729,9 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
         self.assertTrue(any("PREFILL_CONTAMINATION" in p for p in res_reset["problems"]))
 
     def test_p1_8_kernel_cli_help_schema_and_strict_validation(self):
-        env = {"PYTHONPATH": str(ROOT)}
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
         h = subprocess.run([sys.executable, "-B", "-m", "servedfloor", "kernel", "--help"],
-                           capture_output=True, text=True, cwd=ROOT, env=env)
+                           capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
         self.assertEqual(h.returncode, 0)
         self.assertIn("kernel", h.stdout)
         self.assertIn("dtype", h.stdout)
@@ -742,14 +743,14 @@ class P0CollectThroughputRocprofModelFixes(unittest.TestCase):
             bad_name = d / "bad_name.jsonl"
             bad_name.write_text('{"name": "gemm1", "us": 100, "bytes": 1e6, "flops": 1e9, "dtype": "fp8"}\n', encoding="utf-8")
             r1 = subprocess.run([sys.executable, "-B", "-m", "servedfloor", "kernel", "--in", str(bad_name), "--device", "mi308x"],
-                                capture_output=True, text=True, cwd=ROOT, env=env)
+                                capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
             self.assertNotEqual(r1.returncode, 0)
             self.assertIn("'name' instead of 'kernel'", r1.stderr)
 
             bad_fmt = d / "bad_fmt.jsonl"
             bad_fmt.write_text('{"kernel": "gemm1", "us": 100, "bytes": 1e6, "flops": 1e9, "format": "fp8"}\n', encoding="utf-8")
             r2 = subprocess.run([sys.executable, "-B", "-m", "servedfloor", "kernel", "--in", str(bad_fmt), "--device", "mi308x"],
-                                capture_output=True, text=True, cwd=ROOT, env=env)
+                                capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
             self.assertNotEqual(r2.returncode, 0)
             self.assertIn("'format' instead of 'dtype'", r2.stderr)
 

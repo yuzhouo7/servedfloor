@@ -47,7 +47,7 @@ Kernel durations from a profiled window are fine for per-class time; the profile
 
 ## Kernel records (`servedfloor kernel`)
 
-JSON lines, one per kernel: `kernel` (name), `us` (duration), `bytes` (bytes moved, e.g. from hardware counters), `flops`, and `dtype` (`bf16`, `fp8`, `a16w4`, `a8w4` or a peak family of the device). See [`examples/kernels.jsonl`](../examples/kernels.jsonl).
+JSON lines, one per kernel: `kernel` (name; not `name`), `us` (duration), `bytes` (bytes moved, e.g. from hardware counters), `flops`, and `dtype` (`bf16`, `fp8`, `a16w4`, `a8w4` or a peak family of the device; not `format`). `servedfloor kernel --help` prints the exact JSONL schema, and common mistyped keys (`name` instead of `kernel`, `format` instead of `dtype`) fail fast with a clear error. See [`examples/kernels.jsonl`](../examples/kernels.jsonl).
 
 A record the device cannot tag (for example `fp8` on a device without an FP8 peak) prints a line with `kernel` and `error`, and the remaining records are still tagged.
 
