@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,18 @@ def _load(name, path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _rmtree(path):
+    """Remove a temp tree including read-only .git/objects files on Windows."""
+    def _clear_ro(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_ro)
+    else:
+        shutil.rmtree(path, onerror=_clear_ro)
 
 
 class Spec(unittest.TestCase):
@@ -69,7 +82,7 @@ class Predictions(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls.tmp)
+        _rmtree(cls.tmp)
 
     def test_twenty_cells_with_baselines(self):
         self.assertEqual(len(self.p["cells"]), 20)
@@ -116,7 +129,10 @@ class Predictions(unittest.TestCase):
         out = self.tmp / "reproduced.json"
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.mp.main(["--device", str(DIR / "collect" / "mi308x-node.json"), "--out", str(out)]), 0)
-        self.assertEqual(out.read_bytes(), frozen.read_bytes())
+        # Frozen make_predictions.py uses platform-default newlines (CRLF on Windows), while .gitattributes keeps
+        # collect-tier.json LF; normalize CRLF so reproducibility holds on both Linux and Windows without touching
+        # any frozen file.
+        self.assertEqual(out.read_bytes().replace(b"\r\n", b"\n"), frozen.read_bytes())
 
     def test_tier_problems(self):
         cells = {"decode-b1-ctx2450": {"sources": {"gemm": ["measured"], "attention": ["measured"],
@@ -430,7 +446,7 @@ class Scorer(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls.tmp)
+        _rmtree(cls.tmp)
 
     def _run(self, name, factor, *, tier_factor=1.0, gate_ok=True, tamper=False, collect_ok=True, serve_sha=None,
              receipt=True, inconclusive=(), extra_log=""):
@@ -558,13 +574,14 @@ class Scorer(unittest.TestCase):
         bundle = repo / "examples" / "prereg" / "qwen3-32b-mi308x"
         (repo / "servedfloor").mkdir(parents=True)
         bundle.mkdir(parents=True)
-        (repo / "servedfloor" / "core.py").write_text("x = 1\n", encoding="utf-8")
-        (repo / "servedfloor" / "window.py").write_text("w = 1\n", encoding="utf-8")
-        (bundle / "make_predictions.py").write_text("m = 1\n", encoding="utf-8")
+        (repo / "servedfloor" / "core.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+        (repo / "servedfloor" / "window.py").write_text("w = 1\n", encoding="utf-8", newline="\n")
+        (bundle / "make_predictions.py").write_text("m = 1\n", encoding="utf-8", newline="\n")
         (bundle / "measure").mkdir()
-        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8")
+        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8", newline="\n")
         shutil.copy(DIR / "score.py", bundle)
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        git = ["git", "-C", str(repo), "-c", "core.autocrlf=false", "-c", "user.name=t",
+               "-c", "user.email=t@example.invalid"]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-qm", "freeze"], check=True)
@@ -573,12 +590,12 @@ class Scorer(unittest.TestCase):
         (bundle / "freeze-manifest.json").write_text(json.dumps(
             {"git_head": head, "files_sha256": {"make_predictions.py": sha(bundle / "make_predictions.py"),
                                                 "measure/run.py": sha(bundle / "measure" / "run.py")}}),
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         sc = _load("prereg32_score_repo", bundle / "score.py")
         self.assertEqual(sc.manifest_problems(), [])
-        (bundle / "measure" / "run.py").write_text("r = 2\n", encoding="utf-8")
+        (bundle / "measure" / "run.py").write_text("r = 2\n", encoding="utf-8", newline="\n")
         self.assertEqual(sc.manifest_problems(), ["measure/run.py: differs from the freeze manifest"])
-        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8")
+        (bundle / "measure" / "run.py").write_text("r = 1\n", encoding="utf-8", newline="\n")
         ran = {p.relative_to(repo).as_posix(): sha(p) for p in (repo / "servedfloor" / "core.py", bundle / "score.py",
                                                                  bundle / "make_predictions.py",
                                                                  bundle / "measure" / "run.py",
