@@ -1,5 +1,5 @@
 include LICENSE NOTICE README.md CHANGELOG.md REPRODUCING.md Makefile
 recursive-include docs *.md *.py *.js *.svg *.png *.json
-recursive-include examples *.json *.jsonl *.log *.md *.py *.sh *.txt
+recursive-include examples *.json *.jsonl *.log *.md *.py *.sh *.txt *.gz *.sha256
 recursive-include scripts *.py
 recursive-include tests *.py *.json

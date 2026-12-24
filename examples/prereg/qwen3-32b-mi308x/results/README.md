@@ -9,7 +9,7 @@ The bundle was frozen in `f733733` and pushed with `bc4c506`; GitHub's CI run fo
 | **Primary**: collect tier | **PASS** | 20/20 within 15%, median 3.1%, largest 7.7% |
 | S1: zero-shot tier, same rule | PASS | 16/20 within 15% (exactly the line), median 6.3%, largest 41.6% |
 | S2: collect tier against the four baselines | PASS | 3.1% against 19.3% for the best baseline (nearest row scaled by roofline) |
-| S3: by phase | PASS | decode 15/15, median 2.6%; prefill 5/5, median 4.3% |
+| S3: by phase | PASS | decode 15/15, median 2.6%; prefill 5/5, median 4.2% |
 | S4: roofline is a lower bound | PASS | no cell below it |
 
 ## Cells
@@ -41,7 +41,7 @@ Error is `measured / estimate − 1`.
 
 ## What it shows
 
-- **Measuring the node is what buys the accuracy.** The zero-shot tier prices the same model from tables measured at other shapes. It holds on decode (14 of 15 cells within 15%) but over-prices the 1K, 2K and 4K prefills by 21–42%. With the node's own tables those cells miss by 4–6%.
+- **Measuring the node is what buys the accuracy.** The zero-shot tier prices the same model from tables measured at other shapes. It holds on decode (14 of 15 cells within 15%) but the 1K, 2K and 4K prefills ran 21–42% below its estimate. With the node's own tables those cells miss by 4–6%.
 - **All five prefills are slower than the collect tier, by 3.6–6.2%, and about half of that is one known gap.** The collector does not measure how fast the engine's small kernels move their activations, so the tier streams those bytes at the read rate (the protocol says so). The profiled 8,192-token prefill puts a number on it: GEMMs, all-reduce and attention are at 1.00, 0.99 and 1.05 of the estimate, the small kernels at 2.2.
 
   | class, 8,192-token prefill | estimate ms | profiled ms |
@@ -51,7 +51,7 @@ Error is `measured / estimate − 1`.
   | comm | 120.2 | 119.3 |
   | other (small kernels) | 22.1 | 49.0 |
 
-  That is 1,409 GB/s on their activation bytes, and 1,408 GB/s in the 16,384-token window. Priced at that rate the five prefills miss by +1.4% to +3.7%. Most of the rest of the 8,192-token gap is attention, 5% slower in the engine than measured alone. This is a second reading made after the result, not a score. `servedfloor diagnose --phase prefill --model … --new …` now prints the rate.
+  That is 1,409 GB/s on their activation bytes, and 1,408 GB/s in the 16,384-token window. Priced at that rate the five prefills miss by +1.4% to +3.7%. About half of what then remains at 8,192 tokens is attention, 5% slower in the engine than measured alone. This is a second reading made after the result, not a score. `servedfloor diagnose --phase prefill --model … --new …` now prints the rate.
 - **Batch 4 is the worst decode batch**, 6.5–7.7% slow at all three contexts. No window was profiled at B4, so the class responsible is not known.
 - **In the profiled decode windows the classes land near the estimate, except attention at B1 (37% slower).** At B1 the estimate and the kernel times are 5.11 / 4.94 ms (gemm), 0.76 / 1.04 (attention) and 1.72 / 1.65 (other); at B16, 8.38 / 7.53, 1.50 / 1.53 and 2.04 / 1.93. The profiler stalls the host on this stack, so only kernel durations are read, and each window holds only 3 aligned steps.
 
@@ -67,4 +67,7 @@ One collect card and one serving card touched a GPU, and both completed. Neither
 
 - `raw/`: the serving card's receipt, the client logs, and the GPU process lists before and after the timed phase. `profile-*.log` are the client logs of the four profiled windows, which are not scored.
 - `score.json`: `python3 ../score.py raw`, from a clone (the tree check reads the freeze commit from git).
-- `unpublished.sha256`: the engine logs and the 16 profiler traces. They carry local build and container identifiers and are not published. The class times above come from those traces, so they cannot be checked from this repository.
+- `traces/`: sanitized copies of the 16 profiler traces, by window and rank. [`sanitize_traces.py`](sanitize_traces.py) wrote them and lists what it removed. The class times above come from them: `servedfloor diagnose traces/prefill-8192 --phase prefill --new 8192 --model qwen3-32b --device ../collect/mi308x-node.json --tp 4`, and `traces/decode-b16 --batch 16 --ctx 2450 --rows 1` for decode.
+- `originals.sha256`: the sha256 of each original trace and of the two engine logs.
+
+**Deviation from the protocol:** it says sanitized copies of the engine and collector logs are published too. They are not: nothing here uses them, and they are mostly local paths and identifiers.
