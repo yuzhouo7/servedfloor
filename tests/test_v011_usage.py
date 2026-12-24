@@ -97,7 +97,7 @@ class Ceiling(unittest.TestCase):
                               "--concurrency", "8", "--input", "8192", "--output", "128", "--json", str(p))
             self.assertEqual(rc, 0)
             self.assertIn("no kernel-estimate row", out)
-            self.assertIsNone(json.loads(p.read_text())["results"][0]["kernel_estimate_tok_s"])
+            self.assertIsNone(json.loads(p.read_text(encoding="utf-8"))["results"][0]["kernel_estimate_tok_s"])
 
 
 class PrefillBurst(unittest.TestCase):
