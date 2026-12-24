@@ -6,7 +6,7 @@ Every other bundled case was measured first and compared afterwards. A directory
 |---|---|---|
 | [`qwen3-a30/`](qwen3-a30/) | a model it has not seen (Qwen3-1.7B, counts carried over from Qwen3-4B); Qwen3-4B at 8K and 15K context | [measured](qwen3-a30/results/): 21 of 22 claim cells pass, 1 misses |
 | [`qwen3-4b-mi308x/`](qwen3-4b-mi308x/) | a model spec written for an A30 on an MI308X; counts from vLLM 0.16 CUDA on a vLLM 0.34 ROCm build; no GEMM table at its shapes | [measured](qwen3-4b-mi308x/results/): 16 of 19 claim cells pass by the registered scorer (two B1 passes are scorer artefacts), 3 miss |
-| [`qwen3-32b-mi308x/`](qwen3-32b-mi308x/) | a model never run (counts carried over from Qwen3-4B), TP4 on MI308X, B32, context to 16K, prefill to 16K; one primary endpoint on the collect tier; the measurement code frozen with the predictions | frozen, not measured |
+| [`qwen3-32b-mi308x/`](qwen3-32b-mi308x/) | a model never run (counts carried over from Qwen3-4B), TP4 on MI308X, B32, context to 16K, prefill to 16K; one primary endpoint on the collect tier; the measurement code frozen with the predictions | [measured](qwen3-32b-mi308x/results/): primary endpoint **PASS**, 20 of 20 cells within 15%, median 3.1%; all four secondary endpoints pass |
 
 ## Protocol history before the push
 

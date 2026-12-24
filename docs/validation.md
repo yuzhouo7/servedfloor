@@ -21,12 +21,13 @@ The cases ship in a clone or the sdist, not in the wheel. `servedfloor validate`
 ## Evidence summary
 
 <!-- BEGIN GEN:validation-evidence-cards -->
-**Takeaway:** zero-shot step estimates miss by a median **`14.6%`** prospectively (max `35.1%`); calibrated closed-loop throughput runs roughly **5% high** on another node (median `+5.2%`, max `+17.4%`, 20/20 high).
+**Takeaway:** on a node measured at the model's own shapes, step estimates missed a frozen blind test by a median **`3.1%`** (max `7.7%`, 20 cells); from the bundled tables alone, zero-shot, they miss by `6.3%` there and **`14.6%`** on the earlier pre-registrations (max `35.1%`); calibrated closed-loop throughput runs roughly **5% high** on another node (median `+5.2%`, max `+17.4%`, 20/20 high).
 
 | Evidence tier | Dataset | Headline cell error | Key caveat |
 |---|---|---|---|
 | **1. In-sample bundled** *(not predictive evidence)* | **16 step rows** (16 plotted) / **40 throughput cells** (9 arms, 7 sessions; 38 GLM-5.3 + 2 DSV4.1) | **LOSO (6 GLM-5.3 sessions, 38 cells):** median `3.1%`, max `14.2%`, bias `+2.3%`, 32/38 in train-only asym band.<br>**In-sample (40 cells):** median `3.2%`, p90 `10.3%`, max `14.8%`, bias `+3.2%` (mean `+3.6%`, 33/40 positive), 40/40 inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these 40 cells, includes 3 known C9 outliers (up to `+14.8%`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells plus the shipped cold-TTFT case when its session is not held out (5 of 6 folds), not from that one case alone; 2 DeepSeek-V4.1-Flash cells skipped (1 session only). ([LOSO](throughput.md#leave-one-session-out-loso) · [backtest](throughput.md#backtest)) |
 | **2. Prospective public** *(zero-shot step, pre-registered)* | **15 cells** across 2 public pre-registrations:<br>• [A30](../examples/prereg/qwen3-a30/results/) (Qwen3-1.7B + 4B 8K/15K): **9 cells**<br>• [MI308X](../examples/prereg/qwen3-4b-mi308x/results/) (Qwen3-4B, vLLM 0.34 ROCm): **6 cells** | **Combined (`\|meas/est − 1\|`):** median **`14.6%`**, max **`35.1%`**, ≤10%: **6/15**, >20%: **5/15**.<br>• **A30:** median `5.6%`, max `35.1%`, ≤10%: 6/9, >20%: 3/9.<br>• **MI308X:** median `16.5%`, max `24.3%`, ≤10%: 0/6, >20%: 2/6.<br>**Best one-line baseline** per slice: pooled `12.2%`, A30 `8.6%`, MI308X `28.2%` ([baselines](validation.md#against-one-line-baselines)). | Unseen model/stack; A30 decode B16 missed (`+22.4%`) and prefill hit `+26.7%`/`+35.1%`; MI308X B1 switched to `wvSplitK` (`−24.3%`) and 0/6 landed ≤10%. ([table](validation.md#pre-registered-step-estimates)) |
+| **2b. Prospective public, node measured first** *(pre-registered, measurement code frozen too)* | [**20 cells**](../examples/prereg/qwen3-32b-mi308x/results/): Qwen3-32B TP4 on MI308X, decode B1–B32 at 2K–16K context, prefill 1K–16K. The model had never been run; `servedfloor-collect` had measured its shapes on the node | **Collect tier (`\|meas/est − 1\|`):** median **`3.1%`**, max `7.7%`, ≤15%: **20/20**.<br>**Zero-shot tier:** median `6.3%`, max `41.6%`, ≤15%: 16/20.<br>**Best pre-registered baseline:** `19.3%`. | One dense model, one node, one engine build, no speculative decoding. All 5 prefills run slower than estimated (`+3.6%` to `+6.2%`). ([table](validation.md#second-blind-test)) |
 | **3. Node-transfer throughput** *(calibrated, private pre-reg)* | [**20 GLM-5.3 cells**](../examples/independent/glm53-mi308x-8k1k/) (8K/1K, C1–C8, MTP + no-spec, two boots on `node2`, calibrated from 4 cases/boot on `node1`) | **Raw (`P/M − 1`):** median **`+5.2%`**, max **`+17.4%`**, **20/20 all high** (MTP `+7.2%` at assumed yield 3.4 / `+5.9%` at measured yield; no-spec `+4.4%`).<br>Equiv. `M/P − 1`: median `−4.9%`, min `−14.8%`. | Same 8K/1K shape as 11 backtest cells; registered in a private repo before running. 20/20 inside `[0.85P, 1.15P]` (equiv. `P/M − 1` in `−13.04%` to `+17.65%`); tightest cell (`nospec cold8k-c6`) is `0.40` tok/s (`0.18%` of `P`) inside the edge. |
 
 - *Claim-count footnote:* the earlier “21 of 22” (A30) and “16 of 19” (MI308X) tallies mix claim types — **15 of the 41 claims** (9/22 A30, 6/19 MI308X) are directional `measured ≥ roofline` assertions, 15 are two-sided total-time checks (12/15 passed, several with wide bands), and 11 are trace checks (10/11 passed). Use the cell errors above as the headline.
@@ -192,6 +193,22 @@ Two sets of step predictions were pushed with their pass lines before the measur
 - **A30**: 1.7B decode B16 missed at +22.4% against a 0.85–1.20 line; prefill at +26.7% and +35.1% passed only because the pre-registered line was wide (0.95–1.60).
 - **MI308X**: every cell missed the point estimate by 13.8–24.3% (0/6 within 10%); +21.5% (decode B16) and +17.3% (prefill 8K) passed because the pre-registered lines were wide (0.90–2.40 and 0.90–2.00). Under the registered scorer, two B1 passes (`D3-B1`, `D4-B1`) and one miss (`D5-B1`) are artefacts of a scorer defect (`wvSplitK` booked as `other`); with that fixed the tally is still 16/19, but the misses move from `D2-B1`, `D5-B1`, `P2-2048` to `D2-B1` (−24.3%), `D4-B1` and `P2-2048` (−14.6%).
 - Run `python3 examples/reproduce.py` to re-score all 15 timing cells directly from `results/raw/*.log` against `predictions.json` and `score.json` (the 11 trace-only claims need the optional trace tarball on the `v0.5.0` release).
+
+## Second blind test
+
+[Qwen3-32B at TP4 on MI308X](../examples/prereg/qwen3-32b-mi308x/results/), 20 cells: decode B1–B32 at 2,450–16,450 tokens of context and cold prefill of 1K–16K tokens. No engine had served the model on the node. The protocol, both tiers of estimates, four baselines, the measurement code and the scorer were pushed before the serving run, with one primary endpoint (collect tier: at least 16 of 20 cells within 15%, median at most 10%). It and all four secondary endpoints passed.
+
+<!-- BEGIN GEN:validation-blind2-table -->
+| Tier | Within 15% | Median / max `\|error\|` | Signed median | Decode median / max | Prefill median / max |
+|---|---:|---:|---:|---:|---:|
+| **collect** (primary): the node measured first | 20/20 | 3.1% / 7.7% | +2.8% | 2.6% / 7.7% | 4.2% / 6.2% |
+| zero-shot: the bundled profile | 16/20 | 6.3% / 41.6% | −4.2% | 4.2% / 15.7% | 20.7% / 41.6% |
+| best of four pre-registered baselines | — | 19.3% / — | — | — | — |
+<!-- END GEN:validation-blind2-table -->
+
+- **The collect tier is the way to use the tool on your own node**: run `servedfloor-collect` at the model's shapes, then estimate. Collecting took under four minutes of the node and loaded no weights.
+- **The zero-shot tier passed at the line, 16 of 20.** Decode held; the 1K–4K prefills were over-priced by 21–42%, because the bundled tables were not measured at this model's per-rank shapes.
+- **Every collect-tier prefill was slower than estimated.** The collector does not measure the rate the engine's small kernels move activations at. `servedfloor diagnose --phase prefill --model … --new …` reads that rate off a profiled prefill ([guide](diagnose.md)).
 
 ## Against one-line baselines
 

@@ -1,0 +1,225 @@
+{
+ "client_rc": {
+  "decode-16450": 0,
+  "decode-2450": 0,
+  "decode-8450": 0,
+  "prefill": 0
+ },
+ "complete": true,
+ "ended": "2026-12-22T11:36:07.806348+00:00",
+ "engine_argv_profiled": [
+  "vllm",
+  "serve",
+  "/app/models/Qwen3-32B",
+  "--served-model-name",
+  "q",
+  "--dtype",
+  "bfloat16",
+  "--tensor-parallel-size",
+  "4",
+  "--max-model-len",
+  "20480",
+  "--max-num-batched-tokens",
+  "8192",
+  "--enable-prefix-caching",
+  "--seed",
+  "17",
+  "--compilation-config",
+  "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\"}",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "8100",
+  "--profiler-config",
+  "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/evidence/traces\", \"torch_profiler_activities\": [\"CUDA\"], \"ignore_frontend\": true, \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"torch_profiler_with_flops\": false, \"torch_profiler_with_memory\": false, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
+ ],
+ "engine_argv_timed": [
+  "vllm",
+  "serve",
+  "/app/models/Qwen3-32B",
+  "--served-model-name",
+  "q",
+  "--dtype",
+  "bfloat16",
+  "--tensor-parallel-size",
+  "4",
+  "--max-model-len",
+  "20480",
+  "--max-num-batched-tokens",
+  "8192",
+  "--enable-prefix-caching",
+  "--seed",
+  "17",
+  "--compilation-config",
+  "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\"}",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "8100"
+ ],
+ "env": {
+  "AITER_ROCM_ARCH": "gfx942;gfx950",
+  "HIP_CLANG_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/lib/llvm/bin",
+  "HIP_DEVICE_LIB_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_core/lib/llvm/amdgcn/bitcode",
+  "HIP_FORCE_DEV_KERNARG": "1",
+  "HIP_PATH": "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel",
+  "HIP_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7",
+  "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+  "HSA_NO_SCRATCH_RECLAIM": "1",
+  "VLLM_NO_USAGE_STATS": "1"
+ },
+ "frozen_tier": {
+  "collect_node_fingerprint": "1cb88f90ca93e9f6",
+  "collect_receipt_sha256": "74225d130298607ff6a8add939575da5a86d07a441d1ae443ead1e78059009aa",
+  "tier_sha256": "30e6b32b0afbf07890b2e274e9833b0f3bc5e1611f8065273e1d62c8bcd8c448"
+ },
+ "idle_after": {
+  "free_frac": [
+   0.9884,
+   0.9974,
+   0.9884,
+   0.9974,
+   0.9975,
+   0.9975,
+   0.9975,
+   0.9975
+  ],
+  "gpus": 8,
+  "node_fingerprint": "1cb88f90ca93e9f6",
+  "ok": true,
+  "t": "2026-12-22T11:33:04.962265+00:00",
+  "tag": "after"
+ },
+ "idle_before": {
+  "free_frac": [
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976,
+   0.9976
+  ],
+  "gpus": 8,
+  "node_fingerprint": "1cb88f90ca93e9f6",
+  "ok": true,
+  "t": "2026-12-22T11:03:00.933106+00:00",
+  "tag": "before"
+ },
+ "mode": "serve",
+ "model_gate": {
+  "ok": true,
+  "sha256": {
+   "config.json": "97e295b63283935788fac5e4f8860862a56d4089538cafc93f0431f2ebe483bb",
+   "model.safetensors.index.json": "bed42c6c55274bc08a1f616bceb3bcb84b3f02cb6584c573bd18c6519291ecd0"
+  }
+ },
+ "phases": [
+  {
+   "phase": "gate_before",
+   "t": "2026-12-22T11:03:01.303558+00:00"
+  },
+  {
+   "phase": "boot_timed_start",
+   "t": "2026-12-22T11:03:01.304043+00:00"
+  },
+  {
+   "phase": "boot_timed",
+   "t": "2026-12-22T11:06:25.330709+00:00"
+  },
+  {
+   "phase": "decode-2450",
+   "t": "2026-12-22T11:10:48.111488+00:00"
+  },
+  {
+   "phase": "decode-8450",
+   "t": "2026-12-22T11:22:41.781605+00:00"
+  },
+  {
+   "phase": "decode-16450",
+   "t": "2026-12-22T11:32:36.306793+00:00"
+  },
+  {
+   "phase": "prefill",
+   "t": "2026-12-22T11:32:58.347382+00:00"
+  },
+  {
+   "phase": "profile",
+   "t": "2026-12-22T11:36:07.806320+00:00"
+  }
+ ],
+ "profile_rc": {
+  "profile-b1": 0,
+  "profile-b16": 0,
+  "profile-prefill-16384": 0,
+  "profile-prefill-8192": 0
+ },
+ "schema": "sf-prereg-qwen3-32b-mi308x/v2",
+ "skipped": [],
+ "started": "2026-12-22T11:02:56.318825+00:00",
+ "timed_complete": true,
+ "tree_sha256": {
+  "examples/prereg/qwen3-32b-mi308x/README.md": "553136ffbbaa92abe1238f6270e3109f744e332ddba49e0f6e82ffbf207a2fab",
+  "examples/prereg/qwen3-32b-mi308x/collect/collect-tier.json": "30e6b32b0afbf07890b2e274e9833b0f3bc5e1611f8065273e1d62c8bcd8c448",
+  "examples/prereg/qwen3-32b-mi308x/collect/mi308x-node.json": "467d32260c44f35c13967fd5f0a9c7b6ffba048760c6afa812ce918ab382b523",
+  "examples/prereg/qwen3-32b-mi308x/collect/receipt.json": "74225d130298607ff6a8add939575da5a86d07a441d1ae443ead1e78059009aa",
+  "examples/prereg/qwen3-32b-mi308x/freeze-manifest.json": "86ec1a9ec1648d553c44d230f29ecd6c079e9a1825b9811011c7474ed496ad60",
+  "examples/prereg/qwen3-32b-mi308x/make_predictions.py": "21ca448876c94f110bcd43c2902f96b856849a99e617275170aa3b27bac8d820",
+  "examples/prereg/qwen3-32b-mi308x/measure/client.py": "1f13cd0bb9633ad58223736de20904308424557a90913489a7972fa3e6e91259",
+  "examples/prereg/qwen3-32b-mi308x/measure/run.py": "362c77ee43eb87c19dbeea3d9982ec0a0118c302e6b5e4023bfa5a7ae1c43cd3",
+  "examples/prereg/qwen3-32b-mi308x/predictions.json": "9edb6f9ee707cc181e95ce5e5cf3a682039f400df7fe2eb8db90c21ef426f239",
+  "examples/prereg/qwen3-32b-mi308x/protocol.md": "a564549ac13deecd644ffc21b030d5edd0401594b96fb711a130c8f06f997eed",
+  "examples/prereg/qwen3-32b-mi308x/score.py": "c7f70e0a44edf65b43540fa193246d4e074250ca4d457d40f4d181611741b626",
+  "servedfloor/__init__.py": "1dd7a8b20a10eec110d09871710987685956328cbe283e5ebe2c6417dabc889d",
+  "servedfloor/__main__.py": "889f673c2145e28095264339dbb3be024859a0bd7242435c479850567be2fd49",
+  "servedfloor/arrival.py": "07ca9293c76bed67269b5dd5b63dfa1df4895c6f22a95ac8579686f6de4a85cb",
+  "servedfloor/collect.py": "1fe19d05509c09fa3c4e9ffc7fd3fd8d23c99dccfa51ae493c880a5fe5df0543",
+  "servedfloor/constants.py": "65485204a36e2c86310508321c3aa6c7e2e4188a93ac729db0c1a6678071107c",
+  "servedfloor/core.py": "56b12502436b4e901ab56bc301cc07b171e3fed39152e47bf02c7e79395f5ab9",
+  "servedfloor/devices/a30.json": "fad771f198787db435e1309476e7a28bee703f930bfd7902a115922176f436a9",
+  "servedfloor/devices/example-synthetic.json": "75677e50229e8a9c8b134c0d5bc298b98f350cc69b328bea21a63d457c692e0a",
+  "servedfloor/devices/mi308x.json": "914a1d2593d31012b24babaf89a8eaf09273bd62260e27f29c73e0444043bf4f",
+  "servedfloor/diagnose.py": "4a5531129152f341716eceb6ee5d337b76e2643bc921231f68993758c0469513",
+  "servedfloor/export.py": "f4bf9769dafa6a179f9855b88a069a56ef3849b66e4a5d29aee5d5879e08c491",
+  "servedfloor/kernelbench.py": "86fcc208f4e2c2fccdd1fb49fcf3c2fbed3a5b9737d7fab0081f0f9331453f03",
+  "servedfloor/models/dsv41.inventory.json": "2ee492aa1e0dbc171796db703f09e6e2bcb89ede40359461e9a5ea471fa653ab",
+  "servedfloor/models/dsv41.toml": "6554de3442a3ec013015d1c9b97098bd688f2bace9c40d40db8c45237b826f19",
+  "servedfloor/models/ergo.inventory.json": "5048bf61094a3cea9ca5114bc17533dc4ed48e39112432d8ca2cc9e69b2689dd",
+  "servedfloor/models/ergo.toml": "df5275e5e28a9c824a50bf37b197817996b28d2b1148089759d58360b2a7ffd5",
+  "servedfloor/models/glm53.inventory.json": "74930791294cb99e32e5654b57a0437273473addeb991a2651faaa0b913572c2",
+  "servedfloor/models/glm53.toml": "05b3b7011720a074310d03edcb069a5d24b3b0fd05169184ef52e0278a8e8940",
+  "servedfloor/models/qwen3-1.7b.inventory.json": "b6f2999d9640a0a628a825971559aa2f6b630c9c62ad022fbb37436cb08ecb32",
+  "servedfloor/models/qwen3-1.7b.toml": "79a41daeb929859aa62e3537d9ad14dbed5a331bb19ef86e323eb9f2ace02faf",
+  "servedfloor/models/qwen3-32b.inventory.json": "9f028fee92cd5b22bb6a013231a58f953b35b023bae67bb67a8fb29caafc6cb9",
+  "servedfloor/models/qwen3-32b.toml": "8e1c55d8545325477a252e41c5300d2f5d3494517f195db7c1040a115924bf61",
+  "servedfloor/models/qwen3-4b.inventory.json": "f81c72fe6f297a46536f5fe7bac4926a49139911e484af2d705fe7ea9f99d05a",
+  "servedfloor/models/qwen3-4b.toml": "6aa6de4cb227b3a7a8409b7b2230b5eef0f3702cfc9e5f4fe01e00011d42a024",
+  "servedfloor/rocprof.py": "638da94d580174cbdf8c551db4589540bcfcc50d804e3458cdce6f071ebe10d4",
+  "servedfloor/steplog.py": "f516f3b67b8a0858a49e4565cc296eaaefead6ed332f3130ee2bd72209da10b6",
+  "servedfloor/throughput.py": "f1077430070d457f839163483fe23e1a09123ecd5a79d288bcf83bdea3244337"
+ },
+ "updated": "2026-12-22T11:36:07.806352+00:00",
+ "verdict": "MEASURED",
+ "versions": {
+  "aiter": {
+   "local_sha256": "3368c09d6a07bfb8",
+   "version": "0.1.30.dev0"
+  },
+  "hip": {
+   "version": "7.15.26333"
+  },
+  "torch": {
+   "local_sha256": "90ff33ae7a340eb5",
+   "version": "2.13.0"
+  },
+  "triton": {
+   "local_sha256": "eb7b2c18b51bd343",
+   "version": "3.8.0"
+  },
+  "vllm": {
+   "local_sha256": "ef739f3b965dc9ed",
+   "version": "0.34.0rc1.dev1001"
+  }
+ }
+}
