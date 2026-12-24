@@ -1820,6 +1820,8 @@ class Model:
             else:
                 merged[key] = row
         self.groups: list[dict] = list(merged.values())
+        if repeats and not unmatched:
+            self._check_repeats(spec_path)
         if unmatched:
             raise ServedfloorError(f"{spec_path}: {len(unmatched)} tensor groups match no role, e.g. {unmatched[:3]}")
         known = set(self.spec["parallel"]["tp_split"]) | set(self.spec["parallel"]["replicated"]) | set(
@@ -1855,6 +1857,16 @@ class Model:
                 raise ServedfloorError(f"model spec {spec_path}: [[repeat]] once must list roles of this spec (got {once!r})")
             out[sec] = (runs, tuple(once))
         return out
+
+    def _check_repeats(self, spec_path) -> None:
+        """With [[repeat]] the hand-written moe_layers must be the executed count."""
+        for sec, e in self.spec.get("experts", {}).items():
+            per_tensor = [g["n"] for g in self.groups if g["sec"] == sec and g["role"] == "expert" and not g["is_scale"]]
+            want = int(e["num_experts"]) * int(e["moe_layers"])
+            if per_tensor and max(per_tensor) == min(per_tensor) and per_tensor[0] % int(e["num_experts"]) == 0 \
+                    and per_tensor[0] != want:
+                raise ServedfloorError(f"model spec {spec_path}: [experts.{sec}] moe_layers = {e['moe_layers']}, but the inventory "
+                                       f"with [[repeat]] runs {per_tensor[0] // int(e['num_experts'])} MoE layers")
 
     def _scenario_chain(self, spec_path) -> list[dict]:
         """The selected scenario preceded by the scenarios it `extends` (parents first)."""
@@ -3883,7 +3895,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--indexer-tables", action="store_true")
     sp.add_argument("--json", type=Path, metavar="PATH")
 
-    ce = sub.add_parser("ceiling", help="closed-loop output tok/s at the datasheet and measured hardware limits, "
+    ce = sub.add_parser("ceiling", help="closed-loop output tok/s at the board's and the measured hardware limits, "
                                         "beside a measured rate (docs/throughput.md)")
     ce.add_argument("--model", required=True)
     ce.add_argument("--scenario")

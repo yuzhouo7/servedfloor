@@ -207,7 +207,7 @@ Two sets of step predictions were pushed with their pass lines before the measur
 <!-- END GEN:validation-blind2-table -->
 
 - **The collect tier is the way to use the tool on your own node**: run `servedfloor-collect` at the model's shapes, then estimate. Collecting took under four minutes of the node and loaded no weights.
-- **The zero-shot tier passed at the line, 16 of 20.** Decode held; the 1K–4K prefills were over-priced by 21–42%, because the bundled tables were not measured at this model's per-rank shapes.
+- **The zero-shot tier passed at the line, 16 of 20.** Decode held; the 1K–4K prefills ran 21–42% below the estimate, because the bundled tables were not measured at this model's per-rank shapes.
 - **Every collect-tier prefill was slower than estimated.** The collector does not measure the rate the engine's small kernels move activations at. `servedfloor diagnose --phase prefill --model … --new …` reads that rate off a profiled prefill ([guide](diagnose.md)).
 
 ## Against one-line baselines

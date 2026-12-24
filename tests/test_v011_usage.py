@@ -36,7 +36,7 @@ class Ceiling(unittest.TestCase):
 
     def test_tiers_are_the_step_functions_at_those_limits(self):
         r = ceiling.ceiling(self.m, MI, measured_tok_s=582.26, **self.KW)
-        self.assertEqual([t["tier"] for t in r["tiers"]], ["datasheet", "profile", "stream"])
+        self.assertEqual([t["tier"] for t in r["tiers"]], ["board", "profile", "stream"])
         board = r["tiers"][0]
         self.assertEqual(board["read_gbps"], 5325.0)
         self.assertAlmostEqual(board["peak_tflops"]["fp8"], 465.3056)
@@ -58,11 +58,32 @@ class Ceiling(unittest.TestCase):
         ceiling.ceiling(self.m, MI, **self.KW)
         self.assertEqual(MI, before)
         r = ceiling.ceiling(Model("qwen3-4b"), core.load_device("a30"), tp=1, ep=1, concurrency=1, input_len=2048, output=64)
-        self.assertNotIn("datasheet", [t["tier"] for t in r["tiers"]])
-        self.assertTrue(any("no row here is a hard limit" in n for n in r["notes"]))
+        self.assertNotIn("board", [t["tier"] for t in r["tiers"]])
+        self.assertTrue(any("measured rates are not limits" in n for n in r["notes"]))
+        # a board figure that lacks a format the profile has cannot price the model at board peaks
+        r = ceiling.ceiling(self.m, MI | {"board_peak_tflops": {"bf16": 232.0}}, **self.KW)
+        self.assertEqual(r["tiers"][0]["tier"], "profile")
+        self.assertTrue(any("board_peak_tflops for fp8" in n for n in r["notes"]))
+
+    def test_work_an_engine_may_skip_is_said(self):
+        on = ceiling.ceiling(self.m, MI, **self.KW)
+        off = ceiling.ceiling(self.m, MI, **(self.KW | {"replay": False}))
+        self.assertFalse(any("prefill_replay" in n for n in on["notes"]))
+        self.assertTrue(any("prefill_replay" in n for n in off["notes"]))
+        kw = dict(tp=8, ep=1, concurrency=8, input_len=131072, output=64, rows=6, yield_=3.0)
+        whole, split = (ceiling.ceiling(Model("glm53"), MI, q_split=q, **kw) for q in (None, True))
+        self.assertGreater(split["tiers"][0]["bound_tok_s"], 1.3 * whole["tiers"][0]["bound_tok_s"])
+        self.assertTrue(any("--prefill-q-split" in n for n in whole["notes"]))
+        self.assertFalse(any("--prefill-q-split" in n for n in split["notes"]))
+
+    def test_cached_tokens_are_not_prefilled(self):
+        r = ceiling.ceiling(self.m, MI, **(self.KW | {"cached": 7168}))
+        want = core.prefill_run(self.m, ceiling.tier_devices(MI)[0][0][1], tp=4, ep=4, new=1024, cached=7168, chunk=8192, replay=True,
+                                q_split=True)
+        self.assertAlmostEqual(r["tiers"][0]["prefill_ms_per_request"], want["roofline_ms"], places=6)
 
     def test_inputs(self):
-        for bad in ({"yield_": None}, {"cached": 8192}, {"yield_": 7.0}, {"measured_tok_s": 0.0}):
+        for bad in ({"yield_": None}, {"output": 1}, {"cached": 8192}, {"yield_": 7.0}, {"measured_tok_s": 0.0}):
             with self.assertRaises(ServedfloorError):
                 ceiling.ceiling(self.m, MI, **(self.KW | bad))
         with self.assertRaises(SystemExit):
@@ -108,6 +129,16 @@ class PrefillBurst(unittest.TestCase):
             self.assertIn('"type": "activation"', buf.getvalue())
             self.assertNotIn("rows=", buf.getvalue())
 
+    def test_no_rate_when_launches_or_replay_set_the_time(self):
+        m, run = Model("qwen3-4b"), {"new": 16384}
+        self.assertIsNone(diagnose._implied_activation_rate(m, MI, 1, run | {"replay_trimmed_chunks": 1}, 90.0, 90.0))
+        est = core.prefill_run(m, MI, tp=1, ep=1, new=16384, chunk=8192)
+        o = sum(s["classes"]["other"]["ms"] for s in est["steps"])
+        self.assertIsNotNone(diagnose._implied_activation_rate(m, MI, 1, run, o, o))
+        self.assertIsNone(diagnose._implied_activation_rate(m, MI, 1, run, o, 0.0))
+        self.assertIsNone(diagnose._implied_activation_rate(m, MI, 1, run, o / 2, o))
+        self.assertIsNone(diagnose._implied_activation_rate(Model("ergo"), MI, 1, run, o, o))
+
     def test_new_needs_prefill_and_a_model_alone_says_what_is_missing(self):
         with tempfile.TemporaryDirectory() as td:
             p = self._trace(Path(td), 1000.0)
@@ -135,6 +166,7 @@ class FloorAdvice(unittest.TestCase):
         self.assertTrue(gemm["below_model_floor"])
         self.assertIn("within the board's 5325", advice)
         self.assertIn("not a hard limit", self._report(gb / 3300 * 1e6, hbm_read_gbps=3130.0, board_hbm_gbps=None)[0])
+        self.assertIn("kernels of the class are missing", self._report(gb / 5000 * 1e6, hbm_read_gbps=3130.0)[0])
         self.assertEqual(self._report(gb / 9000 * 1e6)[0], "Check shapes, routing and classification.")
 
 
@@ -156,7 +188,8 @@ class LoopedModel(unittest.TestCase):
     def test_repeat_is_checked(self):
         src = (ROOT / "servedfloor" / "models" / "glm54.toml").read_text(encoding="utf-8")
         inv = ROOT / "servedfloor" / "models" / "glm54.inventory.json"
-        for a, b in (('section = "loop"', 'section = "lop"'), ("runs = 2", "runs = 0"), ('once = ["indexer"]', 'once = ["idx"]')):
+        for a, b in (('section = "loop"', 'section = "lop"'), ("runs = 2", "runs = 0"), ('once = ["indexer"]', 'once = ["idx"]'),
+                     ("moe_layers = 103", "moe_layers = 75")):
             with tempfile.TemporaryDirectory() as td:
                 p = Path(td) / "m.toml"
                 p.write_text(src.replace(a, b, 1).replace("glm54.inventory.json", inv.as_posix()), encoding="utf-8")
@@ -214,6 +247,31 @@ class SparsePrefillAttention(unittest.TestCase):
     def test_keys_match_the_models_mean(self):
         for q, c in ((8192, 0), (512, 0), (4096, 1000), (100, 9000)):
             self.assertAlmostEqual(kernelbench.sparse_prefill_keys(q, c, 2048)[1], core._mean_capped(c, q, 2048), delta=0.6)
+
+    def test_each_query_reads_distinct_visible_keys(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("needs torch")
+        b = mock.Mock(torch=torch, dev="cpu", cuda=False)
+        for q, c, span in ((300, 7, 64), (512, 0, 2048), (256, 4096, 2048)):
+            with mock.patch.object(kernelbench, "_aiter_mla_fp8_call") as call:
+                kernelbench._aiter_mla_fp8_sparse_prefill_fn(b, {}, q, c, span)
+            (_, _, batch, rows, kv, ptr, idx), kw = call.call_args
+            self.assertEqual((batch, rows, kv, kw["sparse"], kw["max_split"]), (q, 1, c + q, True, max(1, span // 128)))
+            for i in (0, 1, q // 2, q - 1):
+                mine = idx[ptr[i]:ptr[i + 1]].tolist()
+                self.assertEqual(len(mine), min(span, c + i + 1))
+                self.assertEqual(mine, sorted(set(mine)))
+                self.assertLessEqual(mine[-1], c + i)
+
+    def test_merged_decode_rows_and_replay_keep_the_table_price(self):
+        m = Model("glm53")
+        kw = dict(tp=8, ep=1, new=8192, chunk=8192)
+        alone, mixed = (core.prefill_run(m, self._dev(), decode_batch=n, decode_rows=6, **kw)["attention_ms_by_source"]["measured"]
+                        for n in (0, 4))
+        self.assertGreaterEqual(mixed, alone)
+        self.assertLess(mixed, 1.1 * alone)
 
     def test_prices_the_sparse_group_and_only_inside_the_table(self):
         dev, m = self._dev(), Model("glm53")

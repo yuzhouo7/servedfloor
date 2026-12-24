@@ -8,7 +8,9 @@ One group of C requests, each prefilling `new` tokens and decoding `output` toke
 `serial` runs every prefill chunk alone and then decodes the full batch: the reference to quote for an engine that does
 not mix the two. A step that mixes them reads the weights once and overlaps compute-bound prefill with memory-bound
 decode, so it can beat `serial`; `bound` counts only work no schedule avoids (the FLOPs add up, and a mixed step reads
-at least what the decode step reads). Neither includes collectives, host time or activation traffic.
+at least what the decode step reads). It bounds schedules, not implementations: the work is the spec's, in the chosen
+scenario and options, so an engine that does less of it (prefill replay, index queries split across ranks) has a higher
+bound. Neither includes collectives, host time or activation traffic.
 """
 from __future__ import annotations
 
@@ -31,8 +33,8 @@ from .throughput import Workload
 
 
 def tier_devices(device: dict) -> tuple[list[tuple[str, dict]], list[str]]:
-    """The profile at each set of limits, hardest first: datasheet peaks, the profile's own rates, the stream
-    micro-benchmark where it differs. Second value: why the datasheet tier is missing."""
+    """The profile at each set of limits, hardest first: the board's peaks, the profile's own rates, the stream
+    micro-benchmark where it differs. Second value: where the board's compute peaks come from, or why its tier is missing."""
     def at(gbps: float, peaks: dict | None = None) -> dict:
         d = {k: v for k, v in device.items() if k not in ("hbm_read_mfma_gbps", "hbm_read_stream_gbps",
                                                           "hbm_read_microbench_gbps")}
@@ -42,12 +44,16 @@ def tier_devices(device: dict) -> tuple[list[tuple[str, dict]], list[str]]:
         return d
 
     tiers, notes = [], []
-    peaks, _ = _board_reference(device)
-    if device.get("board_hbm_gbps") and peaks:
-        tiers.append(("datasheet", at(device["board_hbm_gbps"], peaks)))
+    peaks, source = _board_reference(device)
+    short = [f for f in device["gemm_peak_tflops"] if f not in peaks]
+    if device.get("board_hbm_gbps") and not short:
+        tiers.append(("board", at(device["board_hbm_gbps"], peaks)))
+        notes.append(f"board row: {device['board_hbm_gbps']:.0f} GB/s nominal; compute peaks from {source}: "
+                     + ", ".join(f"{f} {r:.1f}" for f, r in sorted(peaks.items())) + " TFLOP/s")
     else:
-        missing = [n for n, ok in (("board_hbm_gbps", device.get("board_hbm_gbps")), ("board_peak_tflops", peaks)) if not ok]
-        notes.append(f"device {device['name']} has no {' or '.join(missing)}: no datasheet tier, so no row here is a hard limit")
+        missing = [n for n, bad in (("board_hbm_gbps", not device.get("board_hbm_gbps")),
+                                    (f"board_peak_tflops for {', '.join(short)}", short)) if bad]
+        notes.append(f"device {device['name']} has no {' or '.join(missing)}: no board row, and measured rates are not limits")
     tiers.append(("profile", at(device["hbm_read_gbps"])))
     micro = device.get("hbm_read_microbench_gbps") or device.get("hbm_read_stream_gbps")
     if micro and abs(micro - device["hbm_read_gbps"]) > 1e-6 * device["hbm_read_gbps"]:
@@ -60,6 +66,8 @@ def ceiling(model: Model, device: dict, *, tp: int, ep: int, concurrency: int, i
             touch: float | None = None, replay: bool = False, indexer_tables: bool = False, q_split: bool | None = None,
             measured_tok_s: float | None = None) -> dict:
     _need_positive(tp=tp, ep=ep, concurrency=concurrency, input=input_len, output=output, chunk=chunk)
+    if output < 2:
+        raise ServedfloorError(f"--output must be >= 2 (got {output}): the first token comes from the prefill")
     if not 0 <= cached < input_len:
         raise ServedfloorError(f"--cached must be >= 0 and below --input (got {cached} of {input_len})")
     if yield_ is None and rows != 1:
@@ -102,8 +110,15 @@ def ceiling(model: Model, device: dict, *, tp: int, ep: int, concurrency: int, i
     if model.expert_cfg("target") and touch is None:
         notes.append("experts read per step assume uniform routing; real routing repeats experts and reads fewer bytes, "
                      "so pass --expert-touch (measured) before calling a memory-bound row a limit")
-    if measured_tok_s and res[0]["tier"] == "datasheet" and measured_tok_s > res[0]["bound_tok_s"]:
-        notes.append("measured is above the datasheet bound: the yield, routing, layout or spec does not match this run")
+    if model.spec.get("prefill_replay") and not replay:
+        notes.append("this spec declares [prefill_replay]; without --replay the prefill work, and both rates, assume an "
+                     "engine that does not trim")
+    if tp > 1 and q_split is None and any(g.get("q_heads_split") is False and not g.get("prefill_q_split")
+                                          for g in model.spec.get("kv_groups", [])):
+        notes.append("the index queries are priced as repeated on every rank, as this scenario declares; an engine that splits "
+                     "them (--prefill-q-split) does less work and has a higher bound")
+    if measured_tok_s and res[0]["tier"] == "board" and measured_tok_s > res[0]["bound_tok_s"]:
+        notes.append("measured is above the board bound: the yield, routing, layout or spec does not match this run")
     return {"concurrency": concurrency, "input": input_len, "cached": cached, "output": output, "rows": rows,
             "yield": yld, "verify_steps": steps, "chunk": chunk, "measured_tok_s": measured_tok_s,
             "tiers": res, "kernel_estimate_tok_s": est,
@@ -139,8 +154,8 @@ def run_cli(a) -> int:
     print(f"{model.spec['name']}{_scenario_tag(model)} on {dev['name']} TP{a.tp}/EP{a.ep}, rows {a.rows:g}, chunk {a.chunk}")
     for r in runs:
         print_ceiling(r)
-    print("\nserial = every prefill chunk alone, then full-batch decode; bound = work no schedule avoids (mixed steps share "
-          "reads and overlap the two phases). Collectives, host time and activations are in neither.")
+    print("\nserial = every prefill chunk alone, then full-batch decode; bound = work no schedule of this spec and "
+          "these options avoids (mixed steps share reads and overlap the phases). Collectives, host time and activations are in neither.")
     for n in dict.fromkeys(n for r in runs for n in r["notes"]):
         print(f"note: {n}")
     if a.json:

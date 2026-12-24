@@ -64,7 +64,7 @@ It also prints the rate the small kernels (norms, activation functions, KV-cache
 
 ### "Below model floor"
 
-A class faster than its floor withholds the roofline ratios. The report now says which of two things it is. If every such class implies a read rate above the profile's but within the board's, the profile's rate is only a measured rate that this kernel beats (common with a collected profile, whose read rate is the stream micro-benchmark), and the model is not contradicted. Otherwise the shapes, routing or kernel classes do not match the trace.
+A class faster than its floor withholds the roofline ratios. The report now says which of two things it is. If every such class implies a read rate at most 15% above the profile's, the profile's rate is only a measured rate that this kernel beats (common with a collected profile, whose read rate is the stream micro-benchmark), and the model is not contradicted. Further above, but within the board's rate, it cannot tell that from missing kernels and says so. Beyond the board's rate the shapes, routing or kernel classes do not match the trace.
 
 ## 3b. Multi-rank collective arrival skew: `arrival`
 

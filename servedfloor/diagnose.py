@@ -2067,10 +2067,13 @@ def _floor_advice(report: dict) -> str:
     n_below = sum(bool(c.get("below_model_floor")) for c in report["classes"])
     if hbm and implied and len(implied) == n_below and all(v > hbm for v in implied.values()):
         rates = ", ".join(f"{k} {v:.0f}" for k, v in implied.items())
-        if board and max(implied.values()) <= board:
+        if board and max(implied.values()) <= min(board, 1.15 * hbm):
             return (f"Implied read (GB/s): {rates}, above the profile's {hbm:.0f} but within the board's {board:.0f}: "
                     "the profile's rate is not a hard limit, so the model is not contradicted.")
-        if not board and max(implied.values()) <= 1.1 * hbm:
+        if board and max(implied.values()) <= board:
+            return (f"Implied read (GB/s): {rates}, against the profile's {hbm:.0f} and the board's {board:.0f}: either the "
+                    "profile's rate is low for these kernels, or kernels of the class are missing. Check the call counts.")
+        if not board and max(implied.values()) <= 1.15 * hbm:
             return (f"Implied read (GB/s): {rates}, against the profile's {hbm:.0f}, a measured rate and not a hard limit "
                     "(the profile has no board_hbm_gbps to check against).")
     return "Check shapes, routing and classification."

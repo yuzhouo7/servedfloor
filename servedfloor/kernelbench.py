@@ -715,10 +715,17 @@ def _aiter_mla_fp8_sparse_prefill_fn(b, shape, queries, cached, span):
     owner = torch.repeat_interleave(torch.arange(queries, device=b.dev), keys)
     nth = torch.arange(owner.numel(), device=b.dev) - ptr[owner].to(torch.int64)
     idx = (nth * seen[owner] // keys[owner]).to(torch.int32)
-    return _aiter_mla_fp8_call(b, shape, queries, 1, cached + queries, ptr, idx, sparse=True)
+    # vLLM's sparse MLA builder caps the KV splits per query: one per 128 selected keys, a power of two, at most the CU count
+    # (AITER's default splits each query across every CU, a different layout).
+    splits = min(2 ** math.ceil(math.log2(max(1, span // 128))), _compute_units(b))
+    return _aiter_mla_fp8_call(b, shape, queries, 1, cached + queries, ptr, idx, sparse=True, max_split=splits)
 
 
-def _aiter_mla_fp8_call(b, shape, batch, rows, kv_rows, kv_indptr, kv_indices, sparse):
+def _compute_units(b) -> int:
+    return int(b.torch.cuda.get_device_properties(0).multi_processor_count) if b.cuda else 1 << 30
+
+
+def _aiter_mla_fp8_call(b, shape, batch, rows, kv_rows, kv_indptr, kv_indices, sparse, max_split=None):
     """`mla_decode_fwd` with FP8 q/kv, per-tensor scales, and persistent `a8w8_ps` metadata."""
     import aiter
     from aiter.mla import mla_decode_fwd
@@ -753,6 +760,7 @@ def _aiter_mla_fp8_call(b, shape, batch, rows, kv_rows, kv_indptr, kv_indices, s
                 work[0], work[2], work[1], work[3], work[4], work[5],
                 page_size=1, kv_granularity=16, max_seqlen_qo=rows, uni_seqlen_qo=rows,
                 fast_mode=True, dtype_q=f8, dtype_kv=f8,
+                **({} if max_split is None else {"max_split_per_batch": max_split}),
             )
             kw.update(
                 work_meta_data=work[0], work_indptr=work[1], work_info_set=work[2],
@@ -760,7 +768,11 @@ def _aiter_mla_fp8_call(b, shape, batch, rows, kv_rows, kv_indptr, kv_indices, s
             )
             has_persistent = True
         except Exception:
+            if sparse:  # the engine always runs the persistent kernel here; another one would be mislabelled
+                raise
             has_persistent = False
+    if sparse and not has_persistent:
+        raise RuntimeError("aiter has no get_mla_metadata_v1: the persistent sparse MLA kernel cannot be timed")
     if not has_persistent and "num_kv_splits" in params:
         kw["num_kv_splits"] = None
     del aiter

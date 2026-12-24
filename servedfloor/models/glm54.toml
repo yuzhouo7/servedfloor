@@ -1,8 +1,9 @@
-# GLM-5.4 (zai-org/GLM-5.4, MXFP8 checkpoint) as a MI308X node serves it: vLLM's GLM-5.4 branch on ROCm, TP8, MTP5, the
-# weights re-quantised at load to FP8 with one scale per 128x128 block (gfx942 has no MXFP8 matrix instructions).
+# GLM-5.4 (zai-org/GLM-5.4, MXFP8 checkpoint) as one MI308X node ran it: a local build of vLLM's GLM-5.4 branch on ROCm,
+# TP8, MTP5, with the weights re-quantised at load to FP8, one scale per 128x128 block (gfx942 has no MXFP8 matrix
+# instructions). Upstream vLLM serves the checkpoint's own format, on newer GPUs.
 # Inventory: safetensors headers of the 282 shards, with layers 26-53 ("loop") and the MTP layer 78 ("mtp") apart.
 #
-# The model is looped: 78 stored layers (3 dense, 75 MoE), of which layers 26-53 run twice a step, so a step runs 106
+# The model is looped (config.json: loop_prelude_layers 26, loop_layers 28, loop_cycles 2): 78 stored layers (3 dense, 75 MoE), of which layers 26-53 run twice a step, so a step runs 106
 # layers and 103 MoE layers. The second run attends only to the 2,048 rows the first run's indexer selected plus the last
 # 128 tokens, and does not run the indexer again. Every other shape (hidden size, heads, MLA ranks, experts) is
 # GLM-5.3's (glm53.toml), and so are the draft layout and the sources of the fields not commented here.
@@ -36,7 +37,7 @@ once = ["indexer"]  # the second run reuses the first run's selection
 'embed_tokens' = "embedding"
 '\.self_attn\.(kv_b_proj|q_b_proj|o_proj)\.' = "attn_split"
 '\.mlp\.(gate|up|down)_proj\.' = "dense_ffn"
-'\.self_attn\.indexer\.(wq_b|wk|weights_proj)\.' = "indexer"
+'\.self_attn\.indexer\.' = "indexer"  # with its k_norm: the whole indexer runs once
 '\.self_attn\.(q_a_proj|kv_a_proj_with_mqa)\.' = "attn_repl"
 '\.mlp\.gate\.' = "router"
 '\.eh_proj\.' = "draft_proj"
@@ -181,8 +182,8 @@ bytes_per_token = 576
 span = 2048
 per = "row"
 
-# The second run of layers 26-53, from their own latent cache. Stock vLLM launches it as two attentions (the selected rows,
-# the last 128 tokens; main + reduce each) and a merge.
+# The second run of layers 26-53, from their own latent cache. The traced build launched it as two attentions (the
+# selected rows, the last 128 tokens; main + reduce each) and a merge. The measured decode table prices it as one attention.
 [[kv_groups]]
 name = "loop-latent"
 attn_family = "attn_aiter_mla_fp8"

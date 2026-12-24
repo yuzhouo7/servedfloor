@@ -139,19 +139,21 @@ GLM-5.3 on mi308x TP8/EP1, rows 6, chunk 8192
 
 C8: 8192 in (0 cached), 1024 out, 185.1 verify steps per request at yield 5.527, measured 385.3 tok/s
   limits           read GB/s | prefill ms/req    bind | decode ms/step    bind | serial tok/s bound tok/s | % serial % bound
-  datasheet             5325 |         290.64 compute |          15.73  memory |       1564.5      2814.2 |    24.6%   13.7%
+  board                 5325 |         290.64 compute |          15.73  memory |       1564.5      2814.2 |    24.6%   13.7%
   profile               4924 |         351.91 compute |          17.01  memory |       1373.8      2527.3 |    28.0%   15.2%
   stream                3124 |         351.91 compute |          26.80  memory |       1053.4      1651.2 |    36.6%   23.3%
   kernel estimate            |                        |                        |        503.9             |    76.5%
 
-serial = every prefill chunk alone, then full-batch decode; bound = work no schedule avoids (mixed steps share reads and overlap the two phases). Collectives, host time and activations are in neither.
+serial = every prefill chunk alone, then full-batch decode; bound = work no schedule of this spec and these options avoids (mixed steps share reads and overlap the phases). Collectives, host time and activations are in neither.
+note: board row: 5325 GB/s nominal; compute peaks from CDNA 3 dense estimate, 80 CU at 1420 MHz: bf16 232.7, fp8 465.3 TFLOP/s
 note: experts read per step assume uniform routing; real routing repeats experts and reads fewer bytes, so pass --expert-touch (measured) before calling a memory-bound row a limit
+note: the index queries are priced as repeated on every rank, as this scenario declares; an engine that splits them (--prefill-q-split) does less work and has a higher bound
 ```
 <!-- END GEN:throughput-ceiling-example -->
 
-- **Rows.** `datasheet` uses the board's HBM bandwidth and dense TFLOP/s, `profile` the rates the rest of the tool uses, `stream` the read micro-benchmark. `kernel estimate` is the uncalibrated `throughput` prediction: the sum of measured kernel times and all-reduce. A device without `board_hbm_gbps` and `board_peak_tflops` gets no `datasheet` row, and then no row is a hard limit.
+- **Rows.** `board` uses the board's nominal HBM bandwidth and dense TFLOP/s (the note under the table says where the compute peaks come from; MI308X's are derived from its compute units and a 1,420 MHz clock, not read from a datasheet), `profile` the rates the rest of the tool uses, `stream` the read micro-benchmark. `kernel estimate` is the uncalibrated `throughput` prediction: the sum of measured kernel times and all-reduce. A device without `board_hbm_gbps` and `board_peak_tflops` gets no `board` row, and measured rates are not limits.
 - **`serial`** runs each request's prefill chunks alone, then decodes the full batch: C × prefill + (output − 1) ÷ yield × decode, each step at max(bytes ÷ read, FLOPs ÷ peak). It is the usual "theoretical throughput" of a brief, and **it is not a limit**: a step that carries both prefill and decode reads the weights once and overlaps compute-bound prefill with memory-bound decode.
-- **`bound`** counts only work no schedule avoids: the larger of all FLOPs and the decode steps' reads. The `datasheet` bound is a hard limit for the given yield, layout and expert routing.
+- **`bound`** counts only work no schedule avoids: the larger of all FLOPs and the decode steps' reads. It bounds schedules, not implementations: the work is what the spec, scenario and options describe, at the given yield, layout and routing. An engine that does less has a higher bound, for example with prefill replay (`--replay`) or index queries split across ranks (`--prefill-q-split`); the command says when either applies. The decode context is held at the prompt length, which favours the bound.
 - **Routing.** Bytes assume independent uniform routing, the most distinct experts a step is likely to read. Real tokens repeat experts, so a measured `--expert-touch` raises a memory-bound limit.
 - **Reading the gap.** From `serial` to `kernel estimate` is per-kernel efficiency and all-reduce; from there to the measured rate is what kernels do not explain (host gaps, scheduling, a batch that is not always full). The gap is not a promise of savings.
 
