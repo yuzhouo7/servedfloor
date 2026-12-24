@@ -40,10 +40,13 @@ import re
 import statistics
 import struct
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.request
 import warnings
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -512,6 +515,7 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     moe_by_key: dict[tuple, list] = {}
     attn_by_key: dict[tuple, list] = {}
     pattn_by_key: dict[tuple, list] = {}
+    psparse_by_key: dict[tuple, list] = {}
     bmm_by_key: dict[tuple, list] = {}
     pidx_by_key: dict[tuple, list] = {}
     budgets: set[float] = set()
@@ -575,6 +579,14 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
             if us == 0:
                 continue
             pattn_by_key.setdefault((fam, queries, cached, qh, kvh, hd, fph), []).append(float(us))
+        elif t == "attn_prefill_sparse":
+            fam = _req_str(r, "family", what)
+            key = (fam, _req_int(r, "queries", what), float(_req_num(r, "keys_per_query", what, gt=0)),
+                   _req_int(r, "q_heads", what), _req_int(r, "head_dim", what))
+            us = _req_num(r, "us", what, ge=0)
+            if us == 0:
+                continue
+            psparse_by_key.setdefault(key, []).append(float(us))
         elif t == "bmm":
             fam = _req_str(r, "family", what)
             b = _req_int(r, "b", what)
@@ -650,6 +662,10 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     for (fam, q, c, qh, kvh, hd, fph), us in pattn_by_key.items():
         out.setdefault("prefill_attn_table", {}).setdefault(fam, []).append(
             [q, c, qh, kvh, hd, round(_finite_median(us, f"attn_prefill {fam}"), 3), fph])
+    # sparse prefill attention: [queries, keys_per_query, q_heads, head_dim, us]
+    for (fam, q, kpq, qh, hd), us in psparse_by_key.items():
+        out.setdefault("prefill_sparse_attn_table", {}).setdefault(fam, []).append(
+            [q, kpq, qh, hd, round(_finite_median(us, f"attn_prefill_sparse {fam}"), 3)])
     # prefill indexer: [q_rows, ctx, q_heads, head_dim, clean_logits, us]; prefill top-k: [q_rows, ctx, k, us,
     # keys_per_q] (keys_per_q left out when not recorded: every row then sees ctx keys). A repeated point: its median.
     if len(budgets) > 1:
@@ -666,8 +682,8 @@ def _add_kernel_tables(out: dict, rows: list[dict]) -> None:
     for (fam, n, block), us in pgather_by_key.items():  # prefill gather: [tokens, block_size, us]
         out.setdefault("prefill_gather_table", {}).setdefault(fam, []).append(
             [n, block, round(_finite_median(us, f"prefill_gather {fam}"), 3)])
-    for key in ("moe_table", "attn_table", "prefill_attn_table", "bmm_table", "prefill_indexer_table",
-                "prefill_topk_table", "prefill_gather_table"):
+    for key in ("moe_table", "attn_table", "prefill_attn_table", "prefill_sparse_attn_table", "bmm_table",
+                "prefill_indexer_table", "prefill_topk_table", "prefill_gather_table"):
         for fam in out.get(key, {}):
             out[key][fam].sort(key=lambda x: [v if v is not None else -1 for v in x])
     for skips in out.get("moe_skipped", {}).values():
@@ -1334,6 +1350,24 @@ def prefill_attn_us(device: dict, families: list[str], queries: float, kpq: floa
     return _prefill_attn_sol_us(device, queries, kpq, qh, kvh, hd, fph) / math.exp(lu), src, fam
 
 
+def prefill_sparse_attn_us(device: dict, families: list[str], queries: float, kpq: float, qh: int,
+                           hd: int) -> tuple[float, str] | None:
+    """Time of one sparse prefill-attention layer (`queries` queries reading `kpq` selected keys each on average) from the
+    device's `prefill_sparse_attn_table` ([queries, keys_per_query, q_heads, head_dim, us]): log-log in query-key pairs
+    between the points of the same heads and head dim. None outside them: the group keeps its formula."""
+    for fam in families:
+        pts: dict[float, list[float]] = {}
+        for r in device.get("prefill_sparse_attn_table", {}).get(fam, []):
+            if (r[2], r[3]) == (qh, hd) and r[4] > 0:
+                pts.setdefault(float(r[0] * r[1]), []).append(r[4])
+        if pts:
+            curve = sorted((x, statistics.median(us)) for x, us in pts.items())
+            x = queries * kpq
+            if curve[0][0] * (1 - 1e-6) <= x <= curve[-1][0] * (1 + 1e-6):
+                return _loglog(curve, min(max(x, curve[0][0]), curve[-1][0])), "measured"
+    return None
+
+
 def _grid_us(pts: list[tuple[float, float, float]], q: float, x: float) -> float | None:
     """Time at (q, x) from measured (q, x, us) points, log-linear in both, only inside the measured points: x between
     two points of the same q on each side of q (or at a measured q). None outside: nothing is extrapolated."""
@@ -1470,14 +1504,47 @@ def kernel_selfcheck(device: dict) -> dict:
 # ---------------------------------------------------------------------------------------------- weight inventory
 # Grouped schema: groups of tensors with the same template (numeric path components -> "#"), dtype and shape;
 # "n" tensors, "bytes" total; optional "section".
-def group_tensors(tensors: dict[str, tuple[str, list, int]]) -> list[dict]:
+def group_tensors(tensors: dict[str, tuple[str, list, int]], sections: dict[str, tuple[int, int]] | None = None) -> list[dict]:
+    """`sections` names decoder-layer ranges, {name: (first, last)}: their tensors are grouped apart under that
+    `section`, every other tensor under "main"."""
     acc: dict[tuple, dict] = {}
+    hits = dict.fromkeys(sections or {}, 0)
     for name, (dtype, shape, nbytes) in tensors.items():
-        key = (TEMPLATE_RE.sub(".#", name), dtype, tuple(shape))
-        g = acc.setdefault(key, {"template": key[0], "dtype": dtype, "shape": list(shape), "n": 0, "bytes": 0})
+        sec = ""
+        if sections:
+            # the decoder's own layer number: a vision tower counts its blocks separately
+            lm = _LAYER_RE.search(name)
+            layer = int(lm.group(1)) if lm and not _VISION_RE.search(name) else -1
+            sec = next((s for s, (lo, hi) in sections.items() if lo <= layer <= hi), "main")
+            if sec in hits:
+                hits[sec] += 1
+        key = (sec, TEMPLATE_RE.sub(".#", name), dtype, tuple(shape))
+        g = acc.setdefault(key, ({"section": sec} if sec else {})
+                           | {"template": key[1], "dtype": dtype, "shape": list(shape), "n": 0, "bytes": 0})
         g["n"] += 1
         g["bytes"] += nbytes
+    empty = [k for k, v in hits.items() if not v]
+    if empty:
+        raise ServedfloorError(f"--section {', '.join(empty)}: no tensor is in that layer range")
     return [acc[k] for k in sorted(acc)]
+
+
+_LAYER_RE = re.compile(r"\blayers\.(\d+)\.")
+_VISION_RE = re.compile(r"\b(visual|vision\w*)\.")
+
+
+def parse_sections(specs: list[str]) -> dict[str, tuple[int, int]]:
+    """`loop=26-53`, `mtp=78` -> {"loop": (26, 53), "mtp": (78, 78)}."""
+    out: dict[str, tuple[int, int]] = {}
+    for spec in specs:
+        m = re.fullmatch(r"([A-Za-z_][\w-]*)=(\d+)(?:-(\d+))?", spec)
+        if not m:
+            raise ServedfloorError(f"--section wants NAME=FIRST[-LAST] with layer numbers, e.g. mtp=78 (got {spec!r})")
+        lo, hi = int(m[2]), int(m[3] or m[2])
+        if m[1] in out or m[1] == "main" or hi < lo or any(lo <= b and a <= hi for a, b in out.values()):
+            raise ServedfloorError(f"--section {spec!r}: names must be unique and not 'main', and ranges must not overlap")
+        out[m[1]] = (lo, hi)
+    return out
 
 
 _MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024  # matches Hugging Face safetensors limit
@@ -1504,8 +1571,15 @@ def _header_from_file(path: Path) -> dict:
 def _header_from_url(url: str) -> dict:
     def get(lo: int, hi: int) -> bytes:
         req = urllib.request.Request(url, headers={"Range": f"bytes={lo}-{hi}", "User-Agent": "servedfloor"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.read()
+        for left in (2, 1, 0):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return r.read()
+            except OSError as e:
+                # a missing or forbidden file will not appear on a retry; a dropped connection or a 5xx may
+                if not left or (isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code != 429):
+                    raise
+                time.sleep(3 - left)
 
     try:
         raw_n = get(0, 7)
@@ -1545,13 +1619,16 @@ def _flatten(headers: list[dict]) -> dict:
     return out
 
 
-def finish_inventory(tensors: dict, source: dict, index_total: int | None) -> dict:
-    groups = group_tensors(tensors)
+def finish_inventory(tensors: dict, source: dict, index_total: int | None,
+                     sections: dict[str, tuple[int, int]] | None = None) -> dict:
+    groups = group_tensors(tensors, sections)
+    if sections:
+        source = source | {"sections": {k: list(v) for k, v in sections.items()}}
     return {"schema": "servedfloor-inventory/v1", "source": source, "tensor_count": len(tensors),
             "weight_bytes": sum(g["bytes"] for g in groups), "index_total_size": index_total, "groups": groups}
 
 
-def inventory_from_hf(repo: str, revision: str, base: str) -> dict:
+def inventory_from_hf(repo: str, revision: str, base: str, sections: dict | None = None) -> dict:
     index_url = f"{base}/{repo}/resolve/{revision}/model.safetensors.index.json"
     try:
         with urllib.request.urlopen(urllib.request.Request(index_url, headers={"User-Agent": "servedfloor"}),
@@ -1564,13 +1641,16 @@ def inventory_from_hf(repo: str, revision: str, base: str) -> dict:
     shards = sorted({s for s in index["weight_map"].values() if isinstance(s, str) and s})
     if not shards:
         raise ServedfloorError(f"HuggingFace index {index_url}: empty 'weight_map'")
-    heads = [_header_from_url(f"{base}/{repo}/resolve/{revision}/{s}") for s in shards]
+    # Two small range requests per shard: a 280-shard model takes minutes one shard at a time.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        heads = list(pool.map(_header_from_url, (f"{base}/{repo}/resolve/{revision}/{s}" for s in shards)))
     meta = index.get("metadata")
     total = meta.get("total_size") if isinstance(meta, dict) else None
-    return finish_inventory(_flatten(heads), {"repo": repo, "revision": revision, "shards": len(shards)}, total)
+    return finish_inventory(_flatten(heads), {"repo": repo, "revision": revision, "shards": len(shards)}, total,
+                            sections)
 
 
-def inventory_from_dir(d: Path) -> dict:
+def inventory_from_dir(d: Path, sections: dict | None = None) -> dict:
     if not d.is_dir():
         raise ServedfloorError(f"--weights-dir {str(d)!r} is not a directory")
     shards = sorted(d.glob("*.safetensors"))
@@ -1586,10 +1666,10 @@ def inventory_from_dir(d: Path) -> dict:
     src = {"weights_dir": str(d), "shards": len(shards)}
     if idx.exists():
         src["index_sha256"] = _sha256(idx)
-    return finish_inventory(_flatten([_header_from_file(p) for p in shards]), src, total)
+    return finish_inventory(_flatten([_header_from_file(p) for p in shards]), src, total, sections)
 
 
-def inventory_from_raw(path: Path) -> dict:
+def inventory_from_raw(path: Path, sections: dict | None = None) -> dict:
     """Raw dump {"dir", "index_sha256", "config_sha256", "shards": {shard: {name: [dtype, shape, bytes]}}}."""
     _need_file(path, "raw inventory")
     raw = _read_json(path, "raw inventory", expect_dict=True)
@@ -1606,7 +1686,7 @@ def inventory_from_raw(path: Path) -> dict:
                 raise ServedfloorError(f"raw inventory {path}: shard {sname!r} tensor {k!r} must be [dtype, shape, bytes]")
             tensors[k] = (v[0], v[1], v[2])
     src = {k: raw.get(k) for k in ("dir", "index_sha256", "config_sha256")} | {"shards": len(raw["shards"])}
-    return finish_inventory(tensors, src, raw.get("index_total_size"))
+    return finish_inventory(tensors, src, raw.get("index_total_size"), sections)
 
 
 # ------------------------------------------------------------------------------------------------- model spec
@@ -1714,7 +1794,10 @@ class Model:
                 if "diagnose_rules" in sc:
                     self.spec["diagnose_rules"] = list(sc["diagnose_rules"])
         self.served = served
-        self.groups: list[dict] = []
+        # Layers a step runs more than once (a looped model): their tensors are read, and their kernels launched, every
+        # time. The groups below count executions; `stored` keeps the checkpoint's count for params().
+        repeats = self._repeats(spec_path)
+        merged: dict[tuple, dict] = {}
         unmatched = []
         for g in self.inventory["groups"]:
             name = g["template"]
@@ -1725,8 +1808,18 @@ class Model:
             sec = alias.get(g.get("section"), g.get("section")) or next(
                 (s for p, s in sections if p.search(name)), "target")
             factor = next((f for p, f in self.packed if p.search(name)), 1)
-            self.groups.append(g | {"role": role, "sec": sec, "factor": factor,
-                                    "is_scale": bool(self.scale_re.search(name))})
+            runs, keep = repeats.get(g.get("section"), (1, ()))
+            runs = 1 if role in keep else runs
+            row = g | {"role": role, "sec": sec, "factor": factor, "is_scale": bool(self.scale_re.search(name)),
+                       "n": g["n"] * runs, "bytes": g["bytes"] * runs, "stored": g["n"]}
+            # one tensor template of one section is one kernel, whichever source sections its layers came from
+            key = (sec, name, g["dtype"], tuple(g["shape"]))
+            if key in merged:
+                for f in ("n", "bytes", "stored"):
+                    merged[key][f] += row[f]
+            else:
+                merged[key] = row
+        self.groups: list[dict] = list(merged.values())
         if unmatched:
             raise ServedfloorError(f"{spec_path}: {len(unmatched)} tensor groups match no role, e.g. {unmatched[:3]}")
         known = set(self.spec["parallel"]["tp_split"]) | set(self.spec["parallel"]["replicated"]) | set(
@@ -1743,6 +1836,25 @@ class Model:
                 if not any(rx.search(nm) for nm in names):
                     warnings.warn(f"{spec_path.name}: [fold] {sec} pattern {pat!r} matches no tensor group in that "
                                   f"section (scenario {self.scenario!r}); nothing is folded by it", stacklevel=2)
+
+    def _repeats(self, spec_path) -> dict[str, tuple[int, tuple]]:
+        """`[[repeat]]`: {inventory section: (runs per step, roles that still run once)}."""
+        out: dict[str, tuple[int, tuple]] = {}
+        entries = self.spec.get("repeat", [])
+        have = {g.get("section") for g in self.inventory["groups"]}
+        roles = set(self.spec["roles"].values())
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            raise ServedfloorError(f"model spec {spec_path}: 'repeat' must be an array of tables ([[repeat]])")
+        for e in entries:
+            sec, runs, once = e.get("section"), e.get("runs"), e.get("once", [])
+            if sec not in have or sec is None or sec in out:
+                raise ServedfloorError(f"model spec {spec_path}: [[repeat]] section {sec!r} is not an inventory section, or is given twice")
+            if not _is_int(runs) or runs < 1:
+                raise ServedfloorError(f"model spec {spec_path}: [[repeat]] runs must be an integer >= 1 (got {runs!r})")
+            if not isinstance(once, list) or set(once) - roles:
+                raise ServedfloorError(f"model spec {spec_path}: [[repeat]] once must list roles of this spec (got {once!r})")
+            out[sec] = (runs, tuple(once))
+        return out
 
     def _scenario_chain(self, spec_path) -> list[dict]:
         """The selected scenario preceded by the scenarios it `extends` (parents first)."""
@@ -1810,7 +1922,7 @@ class Model:
         for g in self.groups:
             if g["is_scale"]:
                 continue
-            n = _elems(g["shape"], g["factor"]) * g["n"]
+            n = _elems(g["shape"], g["factor"]) * g["stored"]
             total += n
             if g["role"] == "expert":
                 e = self.expert_cfg(g["sec"])
@@ -2952,6 +3064,19 @@ def kernel_estimate(model: Model, device: dict, res: dict, *, tp: int, ep: int, 
                     rest_f = max(0.0, g.get("flops", 0.0) - g["prefill_flops"]) / n_l
                     us = max(hit[0] + max(rest_b / bw_stream, rest_f / (_peak_tflops(device, fam) * 1e6)), kn * tau)
                     src = hit[1]
+            elif (prefill_chunk and g.get("prefill_flops") and device.get("prefill_sparse_attn_table") and hd
+                  and spec_g.get("per") == "row" and "span" in spec_g and "q_heads" in spec_g):
+                # Sparse attention: every prefill query reads its own selected keys. Decode rows merged in stay analytical.
+                qh = int(spec_g["q_heads"])
+                qh = max(1, math.ceil(qh / tp)) if spec_g.get("q_heads_split", True) else qh
+                fph = float(spec_g.get("flops_per_head_token", 4 * int(hd)))
+                kpq = g["prefill_flops"] / (g["queries"] * n_l * qh * fph)
+                hit = prefill_sparse_attn_us(device, attn_families(spec_g), g["queries"], kpq, qh, int(hd))
+                if hit:
+                    rest_b = max(0.0, g["bytes"] - g.get("prefill_bytes", g["bytes"])) / n_l
+                    rest_f = max(0.0, g.get("flops", 0.0) - g["prefill_flops"]) / n_l
+                    us = max(hit[0] + max(rest_b / bw_stream, rest_f / (_peak_tflops(device, fam) * 1e6)), kn * tau)
+                    src = hit[1]
             elif tables and afam and hd and "q_heads" in spec_g:
                 qh = int(spec_g["q_heads"])
                 qh = max(1, math.ceil(qh / tp)) if spec_g.get("q_heads_split", True) else qh
@@ -3585,7 +3710,7 @@ def load_device(path: str | Path) -> dict:
         bv = dev.get(bkey)
         if bv is not None and (not _is_finite(bv) or bv <= 0):
             raise ServedfloorError(f"device profile {p}: {bkey!r} must be finite and > 0")
-    for tkey in ("gemm_table", "moe_table", "attn_table", "prefill_attn_table", "bmm_table",
+    for tkey in ("gemm_table", "moe_table", "attn_table", "prefill_attn_table", "prefill_sparse_attn_table", "bmm_table",
                  "prefill_indexer_table", "prefill_topk_table", "prefill_gather_table"):
         if dev.get(tkey) is not None and not isinstance(dev[tkey], dict):
             raise ServedfloorError(f"device profile {p}: {tkey!r} must be a JSON object")
@@ -3681,6 +3806,9 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--raw", type=Path, help="raw header dump {shards: {shard: {name: [dtype, shape, bytes]}}}")
     i.add_argument("--revision", default="main")
     i.add_argument("--hf-base", default="https://huggingface.co")
+    i.add_argument("--section", action="append", default=[], metavar="NAME=FIRST[-LAST]",
+                   help="group these decoder layers apart under a section name, e.g. mtp=78 for an MTP layer or loop=26-53 "
+                        "for layers the model runs twice ([section_alias] and [[repeat]] in the model spec); repeatable")
     i.add_argument("--out", type=Path, required=True)
 
     c = sub.add_parser("decode", help="roofline bound and kernel-level estimate per decode step for a model spec")
@@ -3754,6 +3882,30 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--replay", action="store_true")
     sp.add_argument("--indexer-tables", action="store_true")
     sp.add_argument("--json", type=Path, metavar="PATH")
+
+    ce = sub.add_parser("ceiling", help="closed-loop output tok/s at the datasheet and measured hardware limits, "
+                                        "beside a measured rate (docs/throughput.md)")
+    ce.add_argument("--model", required=True)
+    ce.add_argument("--scenario")
+    ce.add_argument("--device", default=dev_default, required=dev_default is None)
+    ce.add_argument("--tp", type=int, default=8)
+    ce.add_argument("--ep", type=int, default=1)
+    ce.add_argument("--rows", type=float, default=1, help="token rows verified per request (1 + draft tokens)")
+    ce.add_argument("--yield", dest="yield_", type=float,
+                    help="output tokens per request per verify step (1 + accepted / drafts); required with --rows > 1")
+    ce.add_argument("--concurrency", type=int, nargs="+", required=True, help="requests in flight (closed loop)")
+    ce.add_argument("--input", type=int, required=True, help="prompt tokens per request")
+    ce.add_argument("--cached", type=int, default=0, help="prompt tokens served from the prefix cache")
+    ce.add_argument("--output", type=int, required=True, help="output tokens per request")
+    ce.add_argument("--chunk", type=int, default=8192, help="tokens per prefill step (max-num-batched-tokens)")
+    ce.add_argument("--expert-touch", type=float, help="measured distinct experts per layer and decode step")
+    ce.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None,
+                    help="as in prefill: index queries split across the TP ranks")
+    ce.add_argument("--replay", action="store_true", help="as in prefill: SWA bounded replay")
+    ce.add_argument("--indexer-tables", action="store_true", help="as in prefill (kernel-estimate row only)")
+    ce.add_argument("--measured-tok-s", type=float, nargs="+", metavar="TOK_S",
+                    help="measured output tok/s, one per --concurrency: prints it as a share of each limit")
+    ce.add_argument("--json", type=Path, metavar="PATH", help="write full results as JSON to this path")
 
     tq = sub.add_parser("throughput", help="closed-loop output tok/s, E2E and TPOT of a fixed-shape workload, "
                                            "calibrated with measured cases (docs/throughput.md)")
@@ -3846,6 +3998,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="include gpu_memcpy / gpu_memset trace events alongside GPU kernels")
     dg.add_argument("--phase", choices=("decode", "prefill"), default="decode",
                     help="trace phase to extract: pure decode steps (default) or prefill bursts")
+    dg.add_argument("--new", type=int, help="with --phase prefill and --model: prompt tokens each burst prefills, to "
+                                            "compare its classes with the estimate")
+    dg.add_argument("--cached", type=int, default=0, help="with --new: prefix tokens already in the KV cache")
+    dg.add_argument("--chunk", type=int, default=8192, help="with --new: tokens per prefill step (max-num-batched-tokens)")
+    dg.add_argument("--prefill-q-split", action=argparse.BooleanOptionalAction, default=None, help="with --new: as in prefill")
+    dg.add_argument("--replay", action="store_true", help="with --new: as in prefill")
+    dg.add_argument("--indexer-tables", action="store_true", help="with --new: as in prefill")
     dg.add_argument("--expert-touch", type=float, help="measured distinct experts per layer (overrides uniform routing)")
     dg.add_argument("--rank-touch", type=float, help="busiest rank's distinct experts per layer (measured routing)")
     dg.add_argument("--pmc", type=Path, help="optional rocprofv3 PMC summary (JSON, JSONL, or CSV)")
@@ -3970,8 +4129,9 @@ def _run(a: argparse.Namespace) -> int:
             raise ServedfloorError(f"cannot serialize device profile: {e}") from None
         (_write_text(a.out, text, "device profile") if a.out else sys.stdout.write(text))
     elif a.cmd == "inventory":
-        inv = (inventory_from_hf(a.hf, a.revision, a.hf_base) if a.hf else
-               inventory_from_dir(a.weights_dir) if a.weights_dir else inventory_from_raw(a.raw))
+        secs = parse_sections(a.section)
+        inv = (inventory_from_hf(a.hf, a.revision, a.hf_base, secs) if a.hf else
+               inventory_from_dir(a.weights_dir, secs) if a.weights_dir else inventory_from_raw(a.raw, secs))
         if inv.get("index_total_size") not in (None, inv["weight_bytes"]):
             print(f"warning: tensor bytes {inv['weight_bytes']} != index total_size {inv['index_total_size']}",
                   file=sys.stderr)
@@ -4051,6 +4211,9 @@ def _run(a: argparse.Namespace) -> int:
     elif a.cmd == "throughput":
         from . import throughput as tp_mod
         return tp_mod.run_cli(a)
+    elif a.cmd == "ceiling":
+        from . import ceiling as ceiling_mod
+        return ceiling_mod.run_cli(a)
     elif a.cmd == "steps":
         from . import steplog
         _need_file(a.log, "iteration log")
@@ -4247,11 +4410,16 @@ def _run(a: argparse.Namespace) -> int:
             print("note: no --device given; pricing against the bundled mi308x profile", file=sys.stderr)
             dev = load_device("mi308x")
         model = Model(a.model, a.scenario) if a.model else None
+        if model and a.phase == "prefill" and a.new is None:
+            print("note: --model prices a prefill burst only with --new (the prompt tokens it prefills); "
+                  "showing measured times alone", file=sys.stderr)
         report = diag_mod.diagnose_traces(
             a.traces, model=model, device=dev, tp=a.tp, ep=a.ep, batch=a.batch, ctx=a.ctx, rows=a.rows,
             tokens=a.tokens, expert_touch=a.expert_touch, rank_touch=a.rank_touch,
             pmc_path=a.pmc, rules_path=a.rules, top_n=a.top, max_steps=a.max_steps,
             unprofiled_ms=a.unprofiled_ms, include_memops=a.include_memops, phase=a.phase,
+            prefill=None if a.new is None else {"new": a.new, "cached": a.cached, "chunk": a.chunk, "q_split": a.prefill_q_split,
+                                                "replay": a.replay, "indexer_tables": a.indexer_tables},
         )
         diag_mod.print_report(report, top_n=a.top)
         if a.json:

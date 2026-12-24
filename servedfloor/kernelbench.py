@@ -690,7 +690,36 @@ def _vllm_rocm_fn(b, shape, batch, rows, ctx, causal=False):
 
 
 def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):
-    """AITER FP8 MLA decode (`mla_decode_fwd` with FP8 q/kv, per-tensor scales, and persistent `a8w8_ps` metadata)."""
+    """AITER FP8 MLA decode: `batch` requests of `rows` query rows, each over its own `ctx` latent rows."""
+    torch = b.torch
+    return _aiter_mla_fp8_call(
+        b, shape, batch, rows, batch * ctx,
+        torch.arange(0, (batch + 1) * ctx, ctx, device=b.dev, dtype=torch.int32),
+        torch.arange(0, batch * ctx, device=b.dev, dtype=torch.int32), sparse=False)
+
+
+def sparse_prefill_keys(queries: int, cached: int, span: int) -> tuple[list[int], float]:
+    """Keys each query of a sparse prefill chunk attends to (all it can see, at most `span`), and their mean."""
+    keys = [min(span, cached + i + 1) for i in range(queries)]
+    return keys, sum(keys) / queries
+
+
+def _aiter_mla_fp8_sparse_prefill_fn(b, shape, queries, cached, span):
+    """The same kernel as a sparse-attention model's prefill runs it: `queries` single-row queries over ONE latent cache of
+    cached + queries rows, each reading its own min(span, visible) rows, spread evenly over what it can see."""
+    torch = b.torch
+    seen = torch.arange(cached + 1, cached + queries + 1, device=b.dev, dtype=torch.int64)
+    keys = seen.clamp(max=span)
+    ptr = torch.zeros(queries + 1, device=b.dev, dtype=torch.int32)
+    ptr[1:] = keys.cumsum(0).to(torch.int32)
+    owner = torch.repeat_interleave(torch.arange(queries, device=b.dev), keys)
+    nth = torch.arange(owner.numel(), device=b.dev) - ptr[owner].to(torch.int64)
+    idx = (nth * seen[owner] // keys[owner]).to(torch.int32)
+    return _aiter_mla_fp8_call(b, shape, queries, 1, cached + queries, ptr, idx, sparse=True)
+
+
+def _aiter_mla_fp8_call(b, shape, batch, rows, kv_rows, kv_indptr, kv_indices, sparse):
+    """`mla_decode_fwd` with FP8 q/kv, per-tensor scales, and persistent `a8w8_ps` metadata."""
     import aiter
     from aiter.mla import mla_decode_fwd
     torch = b.torch
@@ -701,11 +730,9 @@ def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):
     padded_qh = 16 if qh < 16 and 16 % qh == 0 else qh
     f8 = b.fp8()
     q = torch.randn(batch * rows, padded_qh, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
-    kv = torch.randn(batch * ctx, 1, 1, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
+    kv = torch.randn(kv_rows, 1, 1, hd, device=b.dev, dtype=torch.bfloat16).to(f8)
     o = torch.empty(batch * rows, padded_qh, vd, device=b.dev, dtype=torch.bfloat16)
     qo_indptr = torch.arange(0, (batch + 1) * rows, rows, device=b.dev, dtype=torch.int32)
-    kv_indptr = torch.arange(0, (batch + 1) * ctx, ctx, device=b.dev, dtype=torch.int32)
-    kv_indices = torch.arange(0, batch * ctx, device=b.dev, dtype=torch.int32)
     last = torch.ones(batch, device=b.dev, dtype=torch.int32)
     q_scale = torch.ones(1, device=b.dev, dtype=torch.float32)
     kv_scale = torch.ones(1, device=b.dev, dtype=torch.float32)
@@ -719,7 +746,7 @@ def _aiter_mla_fp8_fn(b, shape, batch, rows, ctx):
     has_persistent = False
     if get_info is not None and get_meta is not None:
         try:
-            meta_info = get_info(batch, rows, padded_qh, f8, f8, is_sparse=False, fast_mode=True)
+            meta_info = get_info(batch, rows, padded_qh, f8, f8, is_sparse=sparse, fast_mode=True)
             work = [torch.empty(size, dtype=dt, device=b.dev) for size, dt in meta_info]
             get_meta(
                 qo_indptr, kv_indptr, last, padded_qh, 1, True,
@@ -911,6 +938,44 @@ def run_attn_prefill(b, shapes: list[dict], tokens: list[int], cached: list[int]
                     b.torch.cuda.empty_cache()
         if dead:
             put(_skipped("attn_prefill", f"{fam} {shape['label']}", dead))
+    return recs
+
+
+def run_attn_prefill_sparse(b, shapes: list[dict], tokens: list[int], cached: list[int], cap_s: float,
+                            only: list[str] | None = None, emit=None) -> list[dict]:
+    """Time one sparse (selected-keys) MLA prefill-attention layer per MLA shape with a `span`: `tokens` new queries after
+    `cached` cached rows. Records (`attn_prefill_sparse`) go to `emit(rec)` as they are produced. Eager, as a prefill runs."""
+    fam, recs = "attn_aiter_mla_fp8", []
+
+    def put(r):
+        recs.append(r)
+        if emit:
+            emit(r)
+    if not b.cuda or (only and not any(o in fam for o in only)):
+        return recs
+    start = time.perf_counter()
+    for shape in shapes:
+        for c in cached:
+            for n in tokens:
+                what = f"{fam} {shape['label']} tokens={n} cached={c}"
+                if time.perf_counter() - start > cap_s:
+                    put(_skipped("attn_prefill_sparse", what, "time cap"))
+                    continue
+                try:
+                    fn = _aiter_mla_fp8_sparse_prefill_fn(b, shape, n, c, shape["span"])
+                    fn()
+                    b.sync()
+                    sec = _time_fn(b, fn)
+                except Exception as e:
+                    put(_skipped("attn_prefill_sparse", what, f"{e!r}"))
+                    continue
+                put({"type": "attn_prefill_sparse", "family": fam, "queries": n, "cached": c, "span": shape["span"],
+                     "keys_per_query": round(sparse_prefill_keys(n, c, shape["span"])[1], 3),
+                     "q_heads": shape["q_heads"], "head_dim": shape["head_dim"], "us": round(sec * 1e6, 2),
+                     "label": shape.get("label"),
+                     "what": f"{fam}: one sparse MLA prefill layer, {n} new tokens after {c} cached, "
+                             f"at most {shape['span']} keys a query"})
+                b.torch.cuda.empty_cache()
     return recs
 
 

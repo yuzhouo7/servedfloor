@@ -794,6 +794,24 @@ def _class_bytes_per_rank(model: core.Model, res: dict) -> dict[str, float]:
     return dict(out)
 
 
+def _implied_activation_rate(model: core.Model, device: dict, tp: int, run: dict, est_ms: float, meas_ms: float) -> dict | None:
+    """The rate the small kernels moved the spec's `[activations]` bytes at in a profiled prefill (GB/s), the record a
+    device profile needs as `activation_gbps`: servedfloor-collect does not measure it, since it takes the engine's own
+    fused kernels. None without declared bytes, with replay (not every layer runs every token), or when launches, not
+    bytes, set the class's time."""
+    act = model.spec.get("activations", {})
+    per_tok = float(act.get("bytes_per_token_layer", 0)) + float(act.get("sharded_bytes_per_token_layer", 0)) / tp
+    nbytes = per_tok * run["new"] * int(model.spec["layers"]["target"])
+    if nbytes <= 0 or "replay_trimmed_chunks" in run:
+        return None
+    priced = float(device.get("activation_gbps") or core._read_gbps_for_op(device, "stream"))
+    moved_ms = meas_ms - (est_ms - nbytes / (priced * 1e6))  # less the launches and sampling priced beside the bytes
+    if est_ms < nbytes / (priced * 1e6) * 0.999 or moved_ms < 0.5 * meas_ms or moved_ms <= 0:
+        return None
+    return {"gb": round(nbytes / 1e9, 3), "gbps": round(nbytes / (moved_ms * 1e6), 1), "priced_gbps": round(priced, 1),
+            "in_profile": bool(device.get("activation_gbps"))}
+
+
 def _class_work(model: core.Model, res: dict) -> dict[str, dict[str, float]]:
     """Partition decode_step's useful work by trace class and model compute family."""
     work = defaultdict(lambda: defaultdict(float))
@@ -1002,8 +1020,12 @@ def diagnose_traces(
     unprofiled_ms: float | None = None,
     include_memops: bool = False,
     phase: str = "decode",
+    prefill: dict | None = None,
 ) -> dict:
-    """Analyze multi-rank Kineto traces and produce a ranked hardware-roofline & kernel-floor bottleneck report."""
+    """Analyze multi-rank Kineto traces and produce a ranked hardware-roofline & kernel-floor bottleneck report.
+
+    `prefill` (phase "prefill" only) describes one burst for the model comparison, as prefill_run arguments: `new` and
+    optionally `cached`, `chunk`, `q_split`, `replay`, `indexer_tables`."""
     if not core._is_int(top_n) or top_n < 0:
         raise core.ServedfloorError(f"--top must be an integer >= 0 (got {top_n!r})")
     if max_steps is not None and (not core._is_int(max_steps) or max_steps < 1):
@@ -1012,6 +1034,8 @@ def diagnose_traces(
         raise core.ServedfloorError(f"--unprofiled-ms must be finite and > 0 (got {unprofiled_ms!r})")
     if phase not in ("decode", "prefill"):
         raise core.ServedfloorError(f"--phase must be 'decode' or 'prefill' (got {phase!r})")
+    if prefill is not None and phase != "prefill":
+        raise core.ServedfloorError("--new describes a prefill burst; use it with --phase prefill")
     core._need_positive(batch=batch)
     if tokens is not None:
         core._need_pos_finite(tokens=tokens)
@@ -1516,6 +1540,7 @@ def diagnose_traces(
             "layout": f"TP{tp}/EP{ep}",
             "batch": batch, "rows": eff_rows, "tokens": round(batch * eff_rows, 2), "ctx": ctx,
             "hbm_read_gbps": round(hbm_gbps, 1) if hbm_gbps else None,
+            "board_hbm_gbps": device.get("board_hbm_gbps"),
             "achieved_step_gbps": achieved_step_gbps,
             "roofline_ms": round(d_res["roofline_ms"], 3),
             "roofline_plus_comm_ms": round(d_res["roofline_plus_comm_ms"], 3),
@@ -1529,6 +1554,29 @@ def diagnose_traces(
             "moe_routing": routing if "expert" in d_res["bytes_per_rank"] else None,
             "below_model_floor": deskewed_step_ms < d_res["roofline_ms"],
             "kernel_min_us": tau,
+        }
+
+    elif model is not None and device is not None and prefill is not None:
+        # A burst is a whole prompt: every chunk of it, so the estimate is the run's, summed over its chunks. Class
+        # rooflines are left out (prefill attention is bound by FLOPs the class floors do not carry).
+        run = core.prefill_run(model, device, tp=tp, ep=ep, **({"chunk": 8192} | prefill))
+        cls_est = defaultdict(float)
+        for x in run["steps"]:
+            for ck, v in x["classes"].items():
+                cls_est[ck] += v["ms"]
+        trusted = not profiler_dominated and not profiler_amplified
+        model_ref = {
+            "model": model.spec["name"], "scenario": model.scenario, "device": device["name"], "layout": f"TP{tp}/EP{ep}",
+            "new": run["new"], "cached": run["cached"], "chunk": run["chunk"], "chunks": run["chunks"],
+            "roofline_ms": round(run["roofline_ms"], 3),
+            "roofline_plus_comm_ms": round(run["roofline_plus_comm_ms"], 3),
+            "kernel_est_ms": round(run["kernel_est_ms"], 3),
+            "roofline_gap": round(deskewed_step_ms / run["roofline_ms"], 2) if trusted else None,
+            "measured_to_model": round(deskewed_step_ms / run["kernel_est_ms"], 2) if trusted else None,
+            "kernels_to_model": round(deskewed_kernel_ms / run["kernel_est_ms"], 2) if not wire_comm_withheld else None,
+            "roofline_eff_pct": None, "below_model_floor": trusted and deskewed_step_ms < run["roofline_ms"],
+            "kernel_min_us": tau,
+            "activation": _implied_activation_rate(model, device, tp, run, cls_est["other"], cls_meas["other"]["deskewed_ms"]),
         }
 
     class_rows = []
@@ -1562,7 +1610,7 @@ def diagnose_traces(
         })
 
     step_compute = None
-    if model_ref is not None:
+    if model_ref is not None and phase == "decode":
         passes = len(d_res["draft_rows"])
         eager_draft = bool(passes) and any(r["mode"] != "graph" for r in usable)
         draft_graphs_all = [st["draft_graphs"] for sg in aligned_steps for st in sg]
@@ -2009,6 +2057,25 @@ def _print_compute(report: dict) -> None:
     print("  Mixed references use modeled time at each format's peak. These ratios are independent of HBM estimates.")
 
 
+def _floor_advice(report: dict) -> str:
+    """What a class below its floor points at: a read rate that is not a limit, or a mismatch with the model."""
+    ref = report["model_reference"]
+    hbm, board = ref.get("hbm_read_gbps"), ref.get("board_hbm_gbps")
+    # Implied read rate of each such class; one the profile's rate already covers is under its FLOP floor instead.
+    implied = {c["class"]: c["bytes_mb"] / c["deskewed_ms"] for c in report["classes"]
+               if c.get("below_model_floor") and c["bytes_mb"] and c["deskewed_ms"]}
+    n_below = sum(bool(c.get("below_model_floor")) for c in report["classes"])
+    if hbm and implied and len(implied) == n_below and all(v > hbm for v in implied.values()):
+        rates = ", ".join(f"{k} {v:.0f}" for k, v in implied.items())
+        if board and max(implied.values()) <= board:
+            return (f"Implied read (GB/s): {rates}, above the profile's {hbm:.0f} but within the board's {board:.0f}: "
+                    "the profile's rate is not a hard limit, so the model is not contradicted.")
+        if not board and max(implied.values()) <= 1.1 * hbm:
+            return (f"Implied read (GB/s): {rates}, against the profile's {hbm:.0f}, a measured rate and not a hard limit "
+                    "(the profile has no board_hbm_gbps to check against).")
+    return "Check shapes, routing and classification."
+
+
 def print_report(report: dict, top_n: int = 15) -> None:
     """Print the ranked bottleneck report to stdout."""
     ss = report["step_summary"]
@@ -2024,7 +2091,9 @@ def print_report(report: dict, top_n: int = 15) -> None:
     print(hdr)
     if ref:
         sc = f" ({ref['scenario']})" if ref.get("scenario") else ""
-        print(f"  model: {ref['model']}{sc} on {ref['device']} {ref['layout']} B={ref['batch']} rows={ref['rows']} ctx={ref['ctx']}")
+        shape = (f"B={ref['batch']} rows={ref['rows']} ctx={ref['ctx']}" if "batch" in ref else
+                 f"new={ref['new']} cached={ref['cached']} in {ref['chunks']} chunk(s) of {ref['chunk']}")
+        print(f"  model: {ref['model']}{sc} on {ref['device']} {ref['layout']} {shape}")
         print(f"  roofline {ref['roofline_ms']:.2f} ms (+AR {ref['roofline_plus_comm_ms']:.2f} ms) | "
               f"kernel est {ref['kernel_est_ms']:.2f} ms | de-skewed step {ss['deskewed_step_ms']:.2f} ms")
         if ref["roofline_eff_pct"] is not None:
@@ -2034,12 +2103,22 @@ def print_report(report: dict, top_n: int = 15) -> None:
                   f"meas/model {ref['measured_to_model']}x | estimated read {ref['achieved_step_gbps']:.0f} GB/s")
         elif ref.get("below_model_floor"):
             print("  step below model floor, roofline ratios withheld")
-        print("  Roof percentages and read rates use model work and bytes. Hardware counters are separate.")
+        elif ref.get("measured_to_model") is not None:
+            print(f"  gap {ref['roofline_gap']}x | meas/model {ref['measured_to_model']}x")
+        act = ref.get("activation")
+        if act and abs(act["gbps"] / act["priced_gbps"] - 1) > 0.1:
+            why = ("the profile's activation_gbps" if act["in_profile"] else
+                   "the stream read rate, as the profile has no activation_gbps")
+            print(f"  small kernels moved their {act['gb']:.1f} GB of activations at {act['gbps']:.0f} GB/s; the estimate uses "
+                  f"{act['priced_gbps']:.0f} ({why}). To price this stack's prefill, build the profile with an extra record "
+                  f'{{"type": "activation", "gbps": {act["gbps"]:.0f}}}')
+        if phase == "decode":
+            print("  Roof percentages and read rates use model work and bytes. Hardware counters are separate.")
         if ref.get("moe_routing") == "uniform":
             print("  MoE assumes uniform routing. Use --rank-touch or --expert-touch for measured routing.")
         mismatches = [c["class"] for c in report["classes"] if c.get("below_model_floor")]
         if mismatches:
-            print(f"  below model floor: {', '.join(mismatches)}. Roofline ratios withheld. Check shapes, routing and classification.")
+            print(f"  below model floor: {', '.join(mismatches)}. Roofline ratios withheld. {_floor_advice(report)}")
         if ref.get("draft_graphs_fused"):
             print(f"  draft capture: {ref['draft_graphs_median']:g} graph(s)/step covering "
                   f"{ref['draft_passes_expected']} modeled draft passes (fused multi-pass draft graph)")

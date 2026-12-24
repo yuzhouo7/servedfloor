@@ -24,6 +24,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +81,42 @@ def _run_cli(*args: str) -> str:
     if rc != 0:
         raise SystemExit(f"gen_docs: servedfloor {' '.join(args)} exited {rc}: {err.getvalue()}")
     return buf.getvalue().lstrip("\n").rstrip("\n")
+
+
+def _blind2_stats() -> dict:
+    """The second blind test (examples/prereg/qwen3-32b-mi308x/), from the frozen scorer's score.json."""
+    sc = _load_json(ROOT / "examples" / "prereg" / "qwen3-32b-mi308x" / "results" / "score.json")
+
+    def tier(key: str, phase: str = "") -> dict:
+        e = [c[key] for n, c in sc["cells"].items() if n.startswith(phase)]
+        a = [abs(x) for x in e]
+        return {"n": len(e), "med": statistics.median(a), "max": max(a), "le10": sum(x <= 0.10 for x in a),
+                "le15": sum(x <= 0.15 for x in a), "gt20": sum(x > 0.20 for x in a), "signed": statistics.median(e),
+                "lo": min(e), "hi": max(e)}
+
+    verdicts = [sc["primary"]["verdict"]] + [sc[k]["verdict"] for k in ("S1_zero_shot", "S2_baselines", "S3_by_phase", "S4_roofline")]
+    return {"score": sc, "verdicts": verdicts, "collect": tier("err_collect"), "zero": tier("err_zero_shot"),
+            "collect_dec": tier("err_collect", "decode"), "collect_pf": tier("err_collect", "prefill"),
+            "zero_dec": tier("err_zero_shot", "decode"), "zero_pf": tier("err_zero_shot", "prefill"),
+            "best_baseline": min(b["baseline_median_abs_err"] for b in sc["S2_baselines"]["by_baseline"].values())}
+
+
+def _blind2_reprices(errors: list[str]) -> None:
+    """README says the current release prices the second blind test's cells as they were frozen."""
+    d = ROOT / "examples" / "prereg" / "qwen3-32b-mi308x"
+    spec = importlib.util.spec_from_file_location("prereg_q32_predict", d / "make_predictions.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, args, frozen in (("zero-shot", [], d / "predictions.json"),
+                                   ("collect", ["--device", str(d / "collect" / "mi308x-node.json")], d / "collect" / "collect-tier.json")):
+            out = Path(tmp) / f"{name}.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = mod.main([*args, "--out", str(out)])
+            got, want = (({c: v["kernel_est_ms"] for c, v in _load_json(p)["estimates"].items()}) for p in (out, frozen))
+            if rc or got != want:
+                errors.append(f"this release no longer prices the second blind test's {name} tier as frozen: reword the "
+                              "README's 'as they were frozen' and say which release the result belongs to")
 
 
 def _prereg_stats() -> dict:
@@ -265,7 +302,7 @@ def _fmt_pct_signed(x: float) -> str:
     return f"{x:+.1%}".replace("-", "−")
 
 
-def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod, bl: dict) -> dict[str, dict[str, str]]:
+def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod, bl: dict, b2: dict) -> dict[str, dict[str, str]]:
     ts = val["throughput_summary"]
     lo = loso["overall"]
     lq = lo["raw"]
@@ -336,13 +373,15 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
         ind_link = f"{GH_TREE}/examples/independent/glm53-mi308x-8k1k/" if abs_links else "../examples/independent/glm53-mi308x-8k1k/"
         a30_link = f"{GH_TREE}/examples/prereg/qwen3-a30/results/" if abs_links else "../examples/prereg/qwen3-a30/results/"
         mi_link = f"{GH_TREE}/examples/prereg/qwen3-4b-mi308x/results/" if abs_links else "../examples/prereg/qwen3-4b-mi308x/results/"
+        q32_link = f"{GH_TREE}/examples/prereg/qwen3-32b-mi308x/results/" if abs_links else "../examples/prereg/qwen3-32b-mi308x/results/"
         out_lines = [
-            f"**Takeaway:** zero-shot step estimates miss by a median **`{pc['med_abs']:.1%}`** prospectively (max `{pc['max_abs']:.1%}`); calibrated closed-loop throughput runs roughly **5% high** on another node (median `{_fmt_pct_signed(ind['med_err'])}`, max `{_fmt_pct_signed(ind['max_err'])}`, {ind['pos']}/{ind['n']} high).",
+            f"**Takeaway:** on a node measured at the model's own shapes, step estimates missed a frozen blind test by a median **`{b2['collect']['med']:.1%}`** (max `{b2['collect']['max']:.1%}`, {b2['collect']['n']} cells); from the bundled tables alone, zero-shot, they miss by `{b2['zero']['med']:.1%}` there and **`{pc['med_abs']:.1%}`** on the earlier pre-registrations (max `{pc['max_abs']:.1%}`); calibrated closed-loop throughput runs roughly **5% high** on another node (median `{_fmt_pct_signed(ind['med_err'])}`, max `{_fmt_pct_signed(ind['max_err'])}`, {ind['pos']}/{ind['n']} high).",
             "",
             "| Evidence tier | Dataset | Headline cell error | Key caveat |",
             "|---|---|---|---|",
             f"| **1. In-sample bundled** *(not predictive evidence)* | **{n_step} step rows** ({n_plot} plotted) / **{ts['cells']} throughput cells** ({n_arms} arms, {n_sessions} sessions; {n_glm_cells} GLM-5.3 + {n_dsv_cells} DSV4.1) | **LOSO ({lo['folds']} GLM-5.3 sessions, {lo['cells']} cells):** median `{lq['p50_abs']:.1%}`, max `{lq['max_abs']:.1%}`, bias `{_fmt_pct_signed(lq['p50'])}`, {lo['within_train_asym_band']}/{lo['cells']} in train-only asym band.<br>**In-sample ({ts['cells']} cells):** median `{ts['median_abs_error']:.1%}`, p90 `{ts['p90_abs_error']:.1%}`, max `{ts['max_abs_error']:.1%}`, bias `{_fmt_pct_signed(ts['median_error'])}` (mean `{_fmt_pct_signed(ts['mean_error'])}`, {ts['positive_errors']}/{ts['cells']} positive), {ts['within_band']}/{ts['cells']} inside ±15%. | **Not predictive evidence:** the ±15% band was fitted on these {ts['cells']} cells, includes {n_outliers} known C9 outliers (up to `+{ts['max_abs_error']:.1%}`), 11 cells share the prefill-calibration session, all GLM-5.3 LOSO folds still share the same 3 external decode stepfit cases, and LOSO fits `k_pf` as the median over other sessions' cold throughput cells plus the shipped cold-TTFT case when its session is not held out (5 of 6 folds), not from that one case alone{sk_note}. ([LOSO]({tput_link}#leave-one-session-out-loso) · [backtest]({tput_link}#backtest)) |",
             f"| **2. Prospective public** *(zero-shot step, pre-registered)* | **{pc['n']} cells** across 2 public pre-registrations:<br>• [A30]({a30_link}) (Qwen3-1.7B + 4B 8K/15K): **{pa['n']} cells**<br>• [MI308X]({mi_link}) (Qwen3-4B, vLLM 0.34 ROCm): **{pm['n']} cells** | **Combined (`\\|meas/est − 1\\|`):** median **`{pc['med_abs']:.1%}`**, max **`{pc['max_abs']:.1%}`**, ≤10%: **{pc['le10']}/{pc['n']}**, >20%: **{pc['gt20']}/{pc['n']}**.<br>• **A30:** median `{pa['med_abs']:.1%}`, max `{pa['max_abs']:.1%}`, ≤10%: {pa['le10']}/{pa['n']}, >20%: {pa['gt20']}/{pa['n']}.<br>• **MI308X:** median `{pm['med_abs']:.1%}`, max `{pm['max_abs']:.1%}`, ≤10%: {pm['le10']}/{pm['n']}, >20%: {pm['gt20']}/{pm['n']}.<br>**Best one-line baseline** per slice: pooled `{bm[bb['all']]['med_abs']:.1%}`, A30 `{bm[bb['a30']]['a30']['med_abs']:.1%}`, MI308X `{bm[bb['mi308x']]['mi308x']['med_abs']:.1%}` ([baselines]({val_link}#against-one-line-baselines)). | Unseen model/stack; A30 decode B16 missed (`{a30_b16_e}`) and prefill hit `{a30_p2k_e}`/`{a30_p8k_e}`; MI308X B1 switched to `wvSplitK` (`{mi_b1_e}`) and {pm['le10']}/{pm['n']} landed ≤10%. ([table]({val_link}#pre-registered-step-estimates)) |",
+            f"| **2b. Prospective public, node measured first** *(pre-registered, measurement code frozen too)* | [**{b2['collect']['n']} cells**]({q32_link}): Qwen3-32B TP4 on MI308X, decode B1–B32 at 2K–16K context, prefill 1K–16K. The model had never been run; `servedfloor-collect` had measured its shapes on the node | **Collect tier (`\\|meas/est − 1\\|`):** median **`{b2['collect']['med']:.1%}`**, max `{b2['collect']['max']:.1%}`, ≤15%: **{b2['collect']['le15']}/{b2['collect']['n']}**.<br>**Zero-shot tier:** median `{b2['zero']['med']:.1%}`, max `{b2['zero']['max']:.1%}`, ≤15%: {b2['zero']['le15']}/{b2['zero']['n']}.<br>**Best pre-registered baseline:** `{b2['best_baseline']:.1%}`. | One dense model, one node, one engine build, no speculative decoding. All {b2['collect_pf']['n']} prefills run slower than estimated (`{_fmt_pct_signed(b2['collect_pf']['lo'])}` to `{_fmt_pct_signed(b2['collect_pf']['hi'])}`). ([table]({val_link}#second-blind-test)) |",
             f"| **3. Node-transfer throughput** *(calibrated, private pre-reg)* | [**{ind['n']} GLM-5.3 cells**]({ind_link}) (8K/1K, C1–C8, MTP + no-spec, two boots on `node2`, calibrated from 4 cases/boot on `node1`) | **Raw (`P/M − 1`):** median **`{_fmt_pct_signed(ind['med_err'])}`**, max **`{_fmt_pct_signed(ind['max_err'])}`**, **{ind['pos']}/{ind['n']} all high** (MTP `{_fmt_pct_signed(ind['mtp_med'])}` at assumed yield 3.4 / `{_fmt_pct_signed(ind['mtp_am_med'])}` at measured yield; no-spec `{_fmt_pct_signed(ind['ns_med'])}`).<br>Equiv. `M/P − 1`: median `{_fmt_pct_signed(ind['med_mp'])}`, min `{_fmt_pct_signed(ind['min_mp'])}`. | Same 8K/1K shape as 11 backtest cells; registered in a private repo before running. {ind['inside']}/{ind['n']} inside `[0.85P, 1.15P]` (equiv. `P/M − 1` in {band_equiv}); tightest cell (`{tight['boot']} {tight['label']}`) is `{tight['margin']:.2f}` tok/s (`{tight['margin_pct']:.2%}` of `P`) inside the edge. |",
             "",
             f"- *Claim-count footnote:* the earlier “{pa['claims_pass']} of {pa['claims_tot']}” (A30) and “{pm['claims_pass']} of {pm['claims_tot']}” (MI308X) tallies mix claim types — **{pc['roof_tot']} of the {pc['claims_tot']} claims** ({pa['roof_tot']}/{pa['claims_tot']} A30, {pm['roof_tot']}/{pm['claims_tot']} MI308X) are directional `measured ≥ roofline` assertions, {pc['two_tot']} are two-sided total-time checks ({pc['two_pass']}/{pc['two_tot']} passed, several with wide bands), and {pc['trace_tot']} are trace checks ({pc['trace_pass']}/{pc['trace_tot']} passed). Use the cell errors above as the headline.",
@@ -397,6 +436,19 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
         f"| **Combined** | **{pc['n']}** | **{pc['claims_pass']}/{pc['claims_tot']} ({pc['roof_pass']}/{pc['roof_tot']}, {pc['two_pass']}/{pc['two_tot']}, {pc['trace_pass']}/{pc['trace_tot']})** | — | **{pc['med_abs']:.1%} / {pc['max_abs']:.1%}** | **{pc['le10']}/{pc['n']}** | **{pc['gt20']}/{pc['n']}** |",
     ])
 
+    # Second blind test: both tiers by phase
+    def b2_row(label: str, dec: dict, pf: dict, al: dict) -> str:
+        return (f"| {label} | {al['le15']}/{al['n']} | {al['med']:.1%} / {al['max']:.1%} | {_fmt_pct_signed(al['signed'])} | "
+                f"{dec['med']:.1%} / {dec['max']:.1%} | {pf['med']:.1%} / {pf['max']:.1%} |")
+
+    blind2_table = "\n".join([
+        "| Tier | Within 15% | Median / max `\\|error\\|` | Signed median | Decode median / max | Prefill median / max |",
+        "|---|---:|---:|---:|---:|---:|",
+        b2_row("**collect** (primary): the node measured first", b2["collect_dec"], b2["collect_pf"], b2["collect"]),
+        b2_row("zero-shot: the bundled profile", b2["zero_dec"], b2["zero_pf"], b2["zero"]),
+        f"| best of four pre-registered baselines | — | {b2['best_baseline']:.1%} / — | — | — | — |",
+    ])
+
     # Pre-registered cells against one-line baselines
     bl_lines = [
         f"| Estimate (fitted on the {bl['insample_rows']} rows bundled at `4a8c669`) | Median `\\|error\\|` | Max | ≤ 10% | > 20% | A30 median | MI308X median | Decode median | Prefill median | Signed median |",
@@ -418,12 +470,13 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
     at_a_glance = "\n".join([
         "| Bundled measurements | Models and engine | Bundled measured rows |",
         "|---|---|---|",
-        f"| AMD Instinct MI308X, one 8-GPU node | GLM-5.3 TP8 and DeepSeek-V4.1-Flash TP4/EP4, vLLM 0.33–0.34 ROCm; Qwen3-4B TP1 only in one pre-registration | {len(mi_rows)} step rows, {ts['cells']} closed-loop throughput cells |",
+        f"| AMD Instinct MI308X, one 8-GPU node | GLM-5.3 TP8 and DeepSeek-V4.1-Flash TP4/EP4, vLLM 0.33–0.34 ROCm; Qwen3-4B TP1 and Qwen3-32B TP4 only in pre-registrations | {len(mi_rows)} step rows, {ts['cells']} closed-loop throughput cells |",
         f"| NVIDIA A30 | Qwen3-4B TP1, vLLM 0.16 CUDA; Qwen3-1.7B only in one pre-registration | {len(a30_rows)} step rows |",
         "",
         "Any other GPU, model or engine starts from `servedfloor-collect` and a model TOML, and is unvalidated until `servedfloor check` compares it with a measured step.",
         "",
-        f"- **Pre-registered cells outside the bundled data** (a new model, device or context, nothing fitted to them): the {pc['n']} step cells missed by a median `{pc['med_abs']:.1%}` (A30 `{pa['med_abs']:.1%}`, MI308X `{pm['med_abs']:.1%}`; {pc['le10']}/{pc['n']} within 10%, {pm['le10']}/{pm['n']} on MI308X). Those are the estimates frozen on 2026-12-09. 0.9.0 changed the A30 and MI308X tables after seeing these results, so the current release has no held-out step result yet.",
+        f"- **Pre-registered cells outside the bundled data** (a new model, device or context, nothing fitted to them): the {pc['n']} step cells missed by a median `{pc['med_abs']:.1%}` (A30 `{pa['med_abs']:.1%}`, MI308X `{pm['med_abs']:.1%}`; {pc['le10']}/{pc['n']} within 10%, {pm['le10']}/{pm['n']} on MI308X). Those are the estimates frozen on 2026-12-09. 0.9.0 changed the A30 and MI308X tables after seeing these results.",
+        f"- **Second blind test, on a node measured first** ([Qwen3-32B TP4 on MI308X]({GH_TREE}/examples/prereg/qwen3-32b-mi308x/results/), a model never run before): with `servedfloor-collect` run on the node at the model's shapes, {b2['collect']['le15']} of {b2['collect']['n']} cells are within 15%, median `{b2['collect']['med']:.1%}`, against `{b2['best_baseline']:.1%}` for the best of four baselines registered with it. From the bundled tables alone it is {b2['zero']['le15']} of {b2['zero']['n']}, median `{b2['zero']['med']:.1%}`, with short prefills over-priced by up to `{-b2['zero_pf']['lo']:.0%}`. This release prices those cells as they were frozen. It is one dense model without speculative decoding.",
         f"- **Against one-line baselines** fitted on the {bl['insample_rows']} rows bundled at the time ([table](https://github.com/yuzhouo7/servedfloor/blob/main/docs/validation.md#against-one-line-baselines)): on the pooled median one wins, {BASELINE_PROSE[bb['all']]} (`{best_all['med_abs']:.1%}` against the estimate's `{sf['med_abs']:.1%}`), but 9 of the 15 cells are A30 and it misses MI308X by `{best_all['mi308x']['med_abs']:.1%}`. Per device none wins: the best on A30 misses by `{best_a30['a30']['med_abs']:.1%}` against `{sf['a30']['med_abs']:.1%}`, the best on MI308X, where every row bundled then was a large MoE model, by `{best_mi['mi308x']['med_abs']:.1%}` against `{sf['mi308x']['med_abs']:.1%}`. On both A30 prefill cells every baseline fitted on A30 rows is closer than the estimate.",
         f"- **Calibrated throughput on another node of the same stack:** {ind['inside']}/{ind['n']} cells inside ±15%, but all {ind['pos']} high (median `{_fmt_pct_signed(ind['med_err'])}`).",
         "- **Use it** to find which kernel class holds a step's next milliseconds and to check a stack against its own measurements. **Not for** capacity planning under open-loop arrivals, queueing or SLOs, or for a GPU, model or engine with no measurements here.",
@@ -504,6 +557,11 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
         "examples/validation/glm53-cold8k-prefill.json",
     )
 
+    node1 = _load_json(ROOT / "examples" / "validation" / "glm53-tput-8k-50k-100k-c8-node1.json")
+    cell = next(c for c in node1["cells"] if c["label"] == "cold8k-c8")
+    ceil_out = _run_cli("ceiling", "--model", "glm53", "--device", "mi308x", "--tp", "8", "--rows", "6", "--yield", str(cell["yield"]),
+                        "--concurrency", "8", "--input", "8192", "--output", "1024", "--measured-tok-s", str(cell["output_tok_s"]))
+
     per_model = "\n".join([
         "```bash",
         "servedfloor decode --model glm53 --device mi308x --tp 8 --rows 6 --batch 1 4 8 --ctx 8192",
@@ -531,11 +589,13 @@ def _build_blocks(val: dict, loso: dict, pr: dict, ind: dict, neg: dict, svg_mod
             "validation-cli-output": f"```text\n{val_out}\n```",
             "validation-prereg-table": prereg_table,
             "validation-prereg-baselines": baseline_table,
+            "validation-blind2-table": blind2_table,
             "validation-per-model-outputs": per_model,
         },
         "docs/throughput.md": {
             "throughput-cli-example": f"```text\n{tput_out}\n```",
             "throughput-backtest-table": bt_table,
+            "throughput-ceiling-example": f"```text\n{ceil_out}\n```",
             "throughput-loso-table": loso_table,
             "throughput-independent-table": ind_table,
         },
@@ -669,7 +729,11 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     _check_constants(val, ind, errors)
     _baseline_claim_checks(bl, errors)
-    blocks = _build_blocks(val, loso, pr, ind, neg, svg_mod, bl)
+    b2 = _blind2_stats()
+    if set(b2["verdicts"]) != {"PASS"} or b2["score"]["run_problems"] or not b2["score"]["tree_check"]:
+        errors.append("the second blind test's score.json is not the all-PASS registered score the docs describe")
+    _blind2_reprices(errors)
+    blocks = _build_blocks(val, loso, pr, ind, neg, svg_mod, bl, b2)
 
     changed: list[str] = []
     for rel, mapping in blocks.items():

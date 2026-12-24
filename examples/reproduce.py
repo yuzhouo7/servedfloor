@@ -23,11 +23,15 @@ What this checks offline from a clone or unpacked sdist:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import math
+import shutil
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -312,6 +316,25 @@ def check_prereg(errors: list[str], root: Path = ROOT) -> None:
           "(v0.5.0 release) and commit 23b2808.")
 
 
+def check_blind2(errors: list[str], root: Path = ROOT) -> None:
+    """The second blind test, by its own frozen scorer. The tree check needs the freeze commit from git, so an unpacked
+    sdist cannot run it; everything else is compared with the committed score.json."""
+    d = root / "examples" / "prereg" / "qwen3-32b-mi308x"
+    want = _load_json(d / "results" / "score.json")
+    scorer = _load_module("prereg_q32_score", d / "score.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(d / "results" / "raw", Path(tmp) / "raw")
+        with contextlib.redirect_stdout(io.StringIO()):
+            scorer.main([str(Path(tmp) / "raw"), "--no-tree-check"])
+        got = _load_json(Path(tmp) / "score.json")
+    ok = got | {"tree_check": True} == want
+    if not ok:
+        errors.append("qwen3-32b-mi308x: the frozen scorer's output differs from results/score.json")
+    p = want["primary"]
+    print(f"[blind test 2] {p['cells']} cells {'verified' if ok else 'FAILED'} from results/raw by the frozen scorer: primary "
+          f"{p['verdict']}, {p['within_15pct']}/{p['cells']} within 15%, median |err| {p['median_abs_err']:.1%}")
+
+
 def check_baselines(errors: list[str], root: Path = ROOT) -> None:
     d = root / "examples" / "prereg" / "baselines"
     res = _load_module("prereg_baselines", d / "baselines.py").compare(root)
@@ -411,6 +434,7 @@ def main() -> int:
     errors: list[str] = []
     check_independent(errors)
     check_prereg(errors)
+    check_blind2(errors)
     check_baselines(errors)
     if not args.skip_validate:
         check_validate(errors)

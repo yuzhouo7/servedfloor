@@ -124,6 +124,37 @@ Evaluated with the single bundled-backtest median bias `+3.2%` (fitted strictly 
 | No-spec (yield 1) | 10 | +4.4% | +17.4% | −4.2% / −14.8% | 10/10 | 1.7% / +1.2% / 13.8% |
 <!-- END GEN:throughput-independent-table -->
 
+## Against the hardware: `servedfloor ceiling`
+
+`throughput` predicts what a calibrated stack delivers. `ceiling` puts a measured rate next to what the hardware allows for the same workload:
+
+```bash
+servedfloor ceiling --model glm53 --device mi308x --tp 8 --rows 6 --yield 5.527 \
+  --concurrency 8 --input 8192 --output 1024 --measured-tok-s 385.3
+```
+
+<!-- BEGIN GEN:throughput-ceiling-example -->
+```text
+GLM-5.3 on mi308x TP8/EP1, rows 6, chunk 8192
+
+C8: 8192 in (0 cached), 1024 out, 185.1 verify steps per request at yield 5.527, measured 385.3 tok/s
+  limits           read GB/s | prefill ms/req    bind | decode ms/step    bind | serial tok/s bound tok/s | % serial % bound
+  datasheet             5325 |         290.64 compute |          15.73  memory |       1564.5      2814.2 |    24.6%   13.7%
+  profile               4924 |         351.91 compute |          17.01  memory |       1373.8      2527.3 |    28.0%   15.2%
+  stream                3124 |         351.91 compute |          26.80  memory |       1053.4      1651.2 |    36.6%   23.3%
+  kernel estimate            |                        |                        |        503.9             |    76.5%
+
+serial = every prefill chunk alone, then full-batch decode; bound = work no schedule avoids (mixed steps share reads and overlap the two phases). Collectives, host time and activations are in neither.
+note: experts read per step assume uniform routing; real routing repeats experts and reads fewer bytes, so pass --expert-touch (measured) before calling a memory-bound row a limit
+```
+<!-- END GEN:throughput-ceiling-example -->
+
+- **Rows.** `datasheet` uses the board's HBM bandwidth and dense TFLOP/s, `profile` the rates the rest of the tool uses, `stream` the read micro-benchmark. `kernel estimate` is the uncalibrated `throughput` prediction: the sum of measured kernel times and all-reduce. A device without `board_hbm_gbps` and `board_peak_tflops` gets no `datasheet` row, and then no row is a hard limit.
+- **`serial`** runs each request's prefill chunks alone, then decodes the full batch: C × prefill + (output − 1) ÷ yield × decode, each step at max(bytes ÷ read, FLOPs ÷ peak). It is the usual "theoretical throughput" of a brief, and **it is not a limit**: a step that carries both prefill and decode reads the weights once and overlaps compute-bound prefill with memory-bound decode.
+- **`bound`** counts only work no schedule avoids: the larger of all FLOPs and the decode steps' reads. The `datasheet` bound is a hard limit for the given yield, layout and expert routing.
+- **Routing.** Bytes assume independent uniform routing, the most distinct experts a step is likely to read. Real tokens repeat experts, so a measured `--expert-touch` raises a memory-bound limit.
+- **Reading the gap.** From `serial` to `kernel estimate` is per-kernel efficiency and all-reduce; from there to the measured rate is what kernels do not explain (host gaps, scheduling, a batch that is not always full). The gap is not a promise of savings.
+
 ## Not modelled
 
 Open-loop arrivals, queueing and time to first token under load; variable or EOS-terminated output lengths; multi-turn prefix reuse beyond a fixed cached share; the engine running fewer requests than C (finite benchmarks ramp up and drain); preemption. For those use a serving simulator such as [Vidur](https://github.com/microsoft/vidur). The backtest is one device family, synthetic fixed-length prompts and one client harness.

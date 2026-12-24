@@ -13,7 +13,7 @@ python3 -B scripts/gen_docs.py --check
 
 This verifies:
 1. All 20 independent throughput cells (`examples/independent/glm53-mi308x-8k1k/score.json`) re-scored from `predictions.json` and `cases/`.
-2. All 15 publicly pre-registered timing cells (30 timing claims) re-scored directly from `examples/prereg/*/results/raw/*.log`, plus the 11 trace-claim verdicts against the saved profiles in `score.json`.
+2. All 15 publicly pre-registered timing cells (30 timing claims) re-scored directly from `examples/prereg/*/results/raw/*.log`, plus the 11 trace-claim verdicts against the saved profiles in `score.json`; and the 20 cells of `qwen3-32b-mi308x`, re-scored by its frozen scorer.
 3. `servedfloor validate` (16 step rows + 40 backtest throughput cells) and `servedfloor validate --loso` (6 GLM-5.3 leave-one-session-out folds + 1 skipped single-session DSV4.1 arm).
 4. That `servedfloor/constants.py`, `README.md`, `docs/validation.md`, `docs/throughput.md`, `docs/negative-results.md`, and `docs/img/validation.svg` match live outputs.
 

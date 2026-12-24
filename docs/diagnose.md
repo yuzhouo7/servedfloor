@@ -52,6 +52,20 @@ An observed percentage above 100% of a measured GEMM reference sets `above_measu
 
 A missing or inconsistent sample gives a null rate and a `withheld_reason`. This includes rates above the modeled theoretical peak, draft kernels inseparable from the target and profiler-dominated step or draft times. A class below the estimated memory time may still show its compute rate: top-k fixes useful expert work while the number of distinct experts controls the weight read estimate. A low percentage alone cannot establish how much faster a bandwidth-limited workload can run.
 
+### A prefill burst against the estimate
+
+`--phase prefill` with `--model` and `--new N` (the prompt tokens each burst prefills; add `--cached` and `--chunk` when they are not 0 and 8,192) compares the burst with `servedfloor prefill` for the same tokens, class by class, summed over its chunks:
+
+```bash
+servedfloor diagnose traces/ --phase prefill --model qwen3-32b --device mynode.json --tp 4 --new 8192 --unprofiled-ms 1840
+```
+
+It also prints the rate the small kernels (norms, activation functions, KV-cache writes) moved the spec's `[activations]` bytes at, when that is more than 10% off the rate the estimate used. `servedfloor-collect` cannot measure this rate, because it belongs to the engine's own fused kernels, so a freshly collected profile prices those bytes at the read rate and its prefill estimates run low. Put the printed `activation` record in a file and rebuild the profile with `servedfloor device --extra`. In the [second blind test](../examples/prereg/qwen3-32b-mi308x/results/) this was about half of the 4–6% by which prefill was under-estimated.
+
+### "Below model floor"
+
+A class faster than its floor withholds the roofline ratios. The report now says which of two things it is. If every such class implies a read rate above the profile's but within the board's, the profile's rate is only a measured rate that this kernel beats (common with a collected profile, whose read rate is the stream micro-benchmark), and the model is not contradicted. Otherwise the shapes, routing or kernel classes do not match the trace.
+
 ## 3b. Multi-rank collective arrival skew: `arrival`
 
 When `diagnose` flags `skew_dominated`, or when investigating collective time in prefill or decode traces, `servedfloor arrival` aligns matching collective barriers across ranks (by `hipGraphLaunch` / `cudaGraphLaunch` correlation in graph mode, or by overlapping collective intervals in eager mode):

@@ -1,0 +1,256 @@
+# GLM-5.4 (zai-org/GLM-5.4, MXFP8 checkpoint) as a MI308X node serves it: vLLM's GLM-5.4 branch on ROCm, TP8, MTP5, the
+# weights re-quantised at load to FP8 with one scale per 128x128 block (gfx942 has no MXFP8 matrix instructions).
+# Inventory: safetensors headers of the 282 shards, with layers 26-53 ("loop") and the MTP layer 78 ("mtp") apart.
+#
+# The model is looped: 78 stored layers (3 dense, 75 MoE), of which layers 26-53 run twice a step, so a step runs 106
+# layers and 103 MoE layers. The second run attends only to the 2,048 rows the first run's indexer selected plus the last
+# 128 tokens, and does not run the indexer again. Every other shape (hidden size, heads, MLA ranks, experts) is
+# GLM-5.3's (glm53.toml), and so are the draft layout and the sources of the fields not commented here.
+#
+# Not validated: no case in examples/validation runs this model. The vision tower is not priced.
+name = "GLM-5.4"
+inventory = "glm54.inventory.json"
+hidden_size = 6144
+quant_scale = 'weight_scale_inv$'
+split_k = ['o_proj\.weight$', 'down_proj\.weight$']
+
+[layers]
+target = 106  # executed: 50 once, 28 twice
+draft = 1
+
+[section_alias]
+main = "target"
+loop = "target"
+mtp = "draft"
+
+[[repeat]]
+section = "loop"
+runs = 2
+once = ["indexer"]  # the second run reuses the first run's selection
+
+[roles]
+'\.visual\.' = "vision"
+'\.mlp\.experts\.#\.' = "expert"
+'\.mlp\.shared_experts\.' = "shared"
+'^lm_head\.' = "lm_head"
+'embed_tokens' = "embedding"
+'\.self_attn\.(kv_b_proj|q_b_proj|o_proj)\.' = "attn_split"
+'\.mlp\.(gate|up|down)_proj\.' = "dense_ffn"
+'\.self_attn\.indexer\.(wq_b|wk|weights_proj)\.' = "indexer"
+'\.self_attn\.(q_a_proj|kv_a_proj_with_mqa)\.' = "attn_repl"
+'\.mlp\.gate\.' = "router"
+'\.eh_proj\.' = "draft_proj"
+'^loop_region_gate|(norm|layernorm)\.(weight|bias)$|\.(enorm|hnorm)\.' = "small"
+
+[served]
+expert = "fp8_block128"
+shared = "fp8_block128"
+dense_ffn = "fp8_block128"
+attn_split = "fp8_block128"
+attn_repl = "fp8_block128"
+
+[experts.target]
+num_experts = 256
+top_k = 8
+moe_layers = 103  # executed: 47 once, 28 twice
+
+[experts.draft]
+num_experts = 256
+top_k = 8
+moe_layers = 1
+
+[draft]
+passes = 5
+first_rows = "target"
+rows = 1
+reread = ["lm_head"]
+logits_rows = "request"
+
+[compute_format]
+expert = "fp8"
+shared = "fp8"
+dense_ffn = "fp8"
+attn_split = "fp8"
+attn_repl = "fp8"
+indexer = "fp8"
+lm_head = "bf16"
+router = "bf16"
+draft_proj = "bf16"
+
+[gemm]
+expert = "blockscale_ck"
+attn_split = "blockscale_ck"
+attn_repl = "blockscale_ck"
+dense_ffn = "blockscale_ck"
+indexer = "blockscale_ck"
+router = "bf16"
+lm_head = "bf16"
+draft_proj = "bf16"
+
+[fuse]
+'\.self_attn\.(q_a_proj|kv_a_proj_with_mqa)\.weight$' = "fused_qkv_a"
+'\.mlp\.(gate|up)_proj\.weight$' = "dense_gate_up"
+'\.indexer\.(wk|weights_proj)\.weight$' = "indexer_k_weights"
+
+[[bmm_ops]]
+name = "mla_w_uk"
+batch_heads = 64
+n = 512
+k = 192
+dtype = "bf16"
+layers = 106
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mla_w_uv"
+batch_heads = 64
+n = 256
+k = 512
+dtype = "bf16"
+layers = 106
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mtp_mla_w_uk"
+section = "draft"
+batch_heads = 64
+n = 512
+k = 192
+dtype = "bf16"
+layers = 1
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[[bmm_ops]]
+name = "mtp_mla_w_uv"
+section = "draft"
+batch_heads = 64
+n = 256
+k = 512
+dtype = "bf16"
+layers = 1
+class = "gemm"
+replaces = 'kv_b_proj\.weight$'
+
+[activations]
+bytes_per_token_layer = 98304
+draft_bytes_per_token_layer = 98304
+
+[sampling]
+vocab_size = 154880
+kernels = 4
+dtype_bytes = 4
+per_draft_pass = false
+
+[calibrated_on]
+engine = "vLLM"
+version = "0.35 (GLM-5.4 branch)"
+device = "mi308x"
+trace = "one serving trace, TP8 MTP5, cold 8K prompt, batch 8 (small-kernel count only)"
+
+# Small kernels: 2,062 a step in that trace outside the gemm, moe, attention and comm classes. The draft passes and the
+# work outside the graphs keep GLM-5.3's counts (126 and 94) and the rest is spread over the 106 target layers.
+[kernels]
+moe_includes = ["shared"]
+moe_family = "moe_aiter_fp8"
+small_per_layer = 17.4
+small_per_draft_layer = 25.2
+small_per_step = 90
+
+[parallel]
+tp_split = ["attn_split", "shared", "dense_ffn", "lm_head"]
+replicated = ["attn_repl", "indexer", "router", "draft_proj", "small"]
+lookup = ["embedding"]
+unread = ["vision"]
+allreduce_per_layer = 2
+
+[[kv_groups]]
+name = "sparse-latent"
+attn_family = "attn_aiter_mla_fp8"
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2176
+attn_format = "fp8"
+layers = 78
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+# The second run of layers 26-53, from their own latent cache. Stock vLLM launches it as two attentions (the selected rows,
+# the last 128 tokens; main + reduce each) and a merge.
+[[kv_groups]]
+name = "loop-latent"
+attn_family = "attn_aiter_mla_fp8"
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 5
+q_heads = 64
+flops_per_head_token = 2176
+attn_format = "fp8"
+layers = 28
+bytes_per_token = 576
+span = 2176
+per = "row"
+
+[[kv_groups]]
+name = "indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"
+prefill_topk_family = "top_k_per_row_prefill"
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]
+topk = 2048
+logits_bytes = 4
+logits_budget_mb = 512
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+layers = 21
+bytes_per_token = 132
+per = "request"
+
+[[kv_groups]]
+name = "mtp-sparse-latent"
+attn_family = "attn_aiter_mla_fp8"
+attn_kind = "mla"
+attn_head_dim = 576
+attn_v_dim = 512
+kernels = 2
+q_heads = 64
+flops_per_head_token = 2176
+attn_format = "fp8"
+section = "draft"
+layers = 1
+bytes_per_token = 576
+span = 2048
+per = "row"
+
+[[kv_groups]]
+name = "mtp-indexer-scan"
+prefill_family = "flydsl_fp8_mqa_logits"
+prefill_topk_family = "top_k_per_row_prefill"
+prefill_gather = [{family = "cp_gather_indexer_k_quant_cache", block_size = 64}]
+topk = 2048
+logits_bytes = 4
+logits_budget_mb = 512
+attn_family = "attn_indexer_fp8"
+attn_kind = "indexer"
+attn_head_dim = 128
+kernels = 3
+q_heads = 32
+q_heads_split = false
+flops_per_head_token = 256
+attn_format = "fp8"
+section = "draft"
+layers = 1
+bytes_per_token = 132
+per = "request"

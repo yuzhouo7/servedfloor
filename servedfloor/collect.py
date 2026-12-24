@@ -205,7 +205,8 @@ def attn_shapes(model: str, tp: int) -> list[dict]:
         seen.add(key)
         out.append({"kind": kind, "q_heads": qh, "kv_heads": kvh, "head_dim": hd, "v_dim": int(g.get("attn_v_dim", hd)),
                     "kv_bytes": kvb, "flops_per_head_token": float(g.get("flops_per_head_token", 4 * hd)),
-                    "label": f"{m.spec['name']}:{g.get('name', kind)}"})
+                    "label": f"{m.spec['name']}:{g.get('name', kind)}"}
+                   | ({"span": int(g["span"])} if "span" in g else {}))
     return out
 
 
@@ -1002,6 +1003,16 @@ def _main(argv: list[str] | None) -> int:
                 recs = [kernelbench._skipped("attn_prefill", "section", f"{e!r}")]
                 _write(rec_p, recs)
             print(f"prefill attention: {sum(r['type'] == 'attn_prefill' for r in recs)} points, "
+                  f"{sum(r['type'] == 'bench_skipped' for r in recs)} skipped", flush=True)
+        sparse = [s for s in shapes if s["kind"] == "mla" and s.get("span")]
+        if sparse and "attn-prefill" not in a.skip:
+            try:
+                recs = kernelbench.run_attn_prefill_sparse(b, sparse, a.attn_prefill_tokens, a.attn_prefill_cached,
+                                                           a.bench_time_cap, a.bench_impl, emit=lambda r: _write(rec_p, [r]))
+            except Exception as e:
+                recs = [kernelbench._skipped("attn_prefill_sparse", "section", f"{e!r}")]
+                _write(rec_p, recs)
+            print(f"sparse prefill attention: {sum(r['type'] == 'attn_prefill_sparse' for r in recs)} points, "
                   f"{sum(r['type'] == 'bench_skipped' for r in recs)} skipped", flush=True)
     if want_bmm:
         shapes = model_bmms + [parse_bmm_shape(t) for t in a.bmm_shape]
